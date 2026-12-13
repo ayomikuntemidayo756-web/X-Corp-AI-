@@ -1,0 +1,6 @@
+{
+  "name": "X-Corp AI",
+  "description": "Personal WhatsApp auto-reply bot studio and live Gemini AI endpoint for Android notification automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

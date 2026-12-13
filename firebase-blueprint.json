@@ -1,0 +1,262 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile scoped to the authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "BotSettings": {
+      "title": "BotSettings",
+      "description": "User-owned WhatsApp bot configuration, persona, recovery, and menu preferences.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "automationEnabled": { "type": "boolean" },
+        "enforceServerAllowlist": { "type": "boolean" },
+        "tone": {
+          "type": "string",
+          "enum": ["casual", "professional", "busy", "concise", "custom"]
+        },
+        "botName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "systemPrompt": { "type": "string", "maxLength": 2000 },
+        "maxWords": { "type": "number" },
+        "appendAutoTag": { "type": "boolean" },
+        "autoTagText": { "type": "string", "maxLength": 40 },
+        "useConversationMemory": { "type": "boolean" },
+        "ignoreGroupPattern": { "type": "boolean" },
+        "menuEnabled": { "type": "boolean" },
+        "menuPrefix": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "autoReplyPrivateChats": { "type": "boolean" },
+        "autoReplyGroups": { "type": "boolean" },
+        "botMode": {
+          "type": "string",
+          "enum": ["public", "private"]
+        },
+        "antiDeleteEnabled": { "type": "boolean" },
+        "antiViewOnceEnabled": { "type": "boolean" },
+        "forwardRecoveredToSelf": { "type": "boolean" },
+        "autoSaveMedia": { "type": "boolean" },
+        "autoViewStatus": { "type": "boolean" },
+        "autoReactStatus": { "type": "boolean" },
+        "statusReactEmoji": { "type": "string", "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "automationEnabled",
+        "enforceServerAllowlist",
+        "tone",
+        "botName",
+        "systemPrompt",
+        "maxWords",
+        "appendAutoTag",
+        "autoTagText",
+        "useConversationMemory",
+        "ignoreGroupPattern",
+        "menuEnabled",
+        "menuPrefix",
+        "autoReplyPrivateChats",
+        "autoReplyGroups",
+        "updatedAt"
+      ]
+    },
+    "ApprovedContact": {
+      "title": "ApprovedContact",
+      "description": "Approved WhatsApp contact with per-contact tone instructions.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "relationship": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "customInstruction": { "type": "string", "maxLength": 500 },
+        "enabled": { "type": "boolean" },
+        "messageCount": { "type": "number" },
+        "lastActiveAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "name",
+        "relationship",
+        "customInstruction",
+        "enabled",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReplyRule": {
+      "title": "ReplyRule",
+      "description": "Keyword trigger rule for instant replies or AI context hints.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "keywords": { "type": "array" },
+        "matchType": { "type": "string", "enum": ["contains", "exact"] },
+        "responseTemplate": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "mode": { "type": "string", "enum": ["instant", "ai_hint"] },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "name",
+        "keywords",
+        "matchType",
+        "responseTemplate",
+        "mode",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConversationThread": {
+      "title": "ConversationThread",
+      "description": "Persisted WhatsApp conversation history for a single contact or chat JID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "lastTimestamp": { "type": "string", "maxLength": 64 },
+        "messages": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "contactName", "lastMessage", "lastTimestamp", "messages", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Audit log entry for incoming WhatsApp messages and automatic replies.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "source": { "type": "string", "enum": ["whatsapp-linked", "whatsapp-cloud", "app"] },
+        "contact": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "incomingMessage": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "reply": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["replied", "skipped", "blocked", "error"] },
+        "reason": { "type": "string", "maxLength": 500 },
+        "engine": {
+          "type": "string",
+          "enum": ["gemini-4-hydrogen", "instant-rule", "bot-menu", "policy", "manual"]
+        },
+        "latencyMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "timestamp",
+        "source",
+        "contact",
+        "incomingMessage",
+        "status",
+        "reason",
+        "engine",
+        "latencyMs",
+        "createdAt"
+      ]
+    },
+    "VaultItem": {
+      "title": "VaultItem",
+      "description": "Recovered deleted messages, View-Once captures, and saved WhatsApp media metadata.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["deleted", "view_once", "media"] },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "mediaType": {
+          "type": "string",
+          "enum": ["text", "image", "video", "audio", "sticker", "document"]
+        },
+        "textContent": { "type": "string", "maxLength": 4000 },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "mediaId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "fileSize": { "type": "number" },
+        "timestamp": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "kind",
+        "contactName",
+        "mediaType",
+        "timestamp",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user account metadata (strictly owner-only)."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/BotSettings" },
+      "description": "User bot configuration document (`bot`)."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/ApprovedContact" },
+      "description": "User's approved WhatsApp contacts allowlist."
+    },
+    "/users/{userId}/rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/ReplyRule" },
+      "description": "User's keyword rules and AI knowledge hints."
+    },
+    "/users/{userId}/threads/{threadId}": {
+      "schema": { "$ref": "#/entities/ConversationThread" },
+      "description": "User's WhatsApp message threads."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "User's incoming WhatsApp message and reply logs."
+    },
+    "/users/{userId}/vault/{itemId}": {
+      "schema": { "$ref": "#/entities/VaultItem" },
+      "description": "User's recovered deleted messages, View-Once captures, and saved media metadata."
+    }
+  }
+}

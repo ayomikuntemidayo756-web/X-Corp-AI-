@@ -1,0 +1,298 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Entity validation blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBotSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
+          'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText', 'useConversationMemory',
+          'ignoreGroupPattern', 'menuEnabled', 'menuPrefix', 'autoReplyPrivateChats',
+          'autoReplyGroups', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
+          'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText', 'useConversationMemory',
+          'ignoreGroupPattern', 'menuEnabled', 'menuPrefix', 'autoReplyPrivateChats',
+          'autoReplyGroups', 'antiDeleteEnabled', 'antiViewOnceEnabled',
+          'forwardRecoveredToSelf', 'autoSaveMedia', 'autoViewStatus',
+          'autoReactStatus', 'statusReactEmoji', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.automationEnabled is bool
+        && data.enforceServerAllowlist is bool
+        && data.tone in ['casual', 'professional', 'busy', 'concise', 'custom']
+        && data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 60
+        && data.systemPrompt is string && data.systemPrompt.size() <= 2000
+        && data.maxWords is int && data.maxWords >= 8 && data.maxWords <= 200
+        && data.appendAutoTag is bool
+        && data.autoTagText is string && data.autoTagText.size() <= 40
+        && data.useConversationMemory is bool
+        && data.ignoreGroupPattern is bool
+        && data.menuEnabled is bool
+        && data.menuPrefix is string && data.menuPrefix.size() >= 1 && data.menuPrefix.size() <= 4
+        && data.autoReplyPrivateChats is bool
+        && data.autoReplyGroups is bool
+        && (!('antiDeleteEnabled' in data) || data.antiDeleteEnabled is bool)
+        && (!('antiViewOnceEnabled' in data) || data.antiViewOnceEnabled is bool)
+        && (!('forwardRecoveredToSelf' in data) || data.forwardRecoveredToSelf is bool)
+        && (!('autoSaveMedia' in data) || data.autoSaveMedia is bool)
+        && (!('autoViewStatus' in data) || data.autoViewStatus is bool)
+        && (!('autoReactStatus' in data) || data.autoReactStatus is bool)
+        && (!('statusReactEmoji' in data) || (data.statusReactEmoji is string && data.statusReactEmoji.size() <= 16))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContact(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'name', 'relationship', 'customInstruction',
+          'enabled', 'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'name', 'phone', 'relationship', 'customInstruction',
+          'enabled', 'messageCount', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && data.relationship is string && data.relationship.size() >= 1 && data.relationship.size() <= 60
+        && data.customInstruction is string && data.customInstruction.size() <= 500
+        && data.enabled is bool
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 1000000
+        && (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRule(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'name', 'keywords', 'matchType', 'responseTemplate',
+          'mode', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'name', 'keywords', 'matchType', 'responseTemplate',
+          'mode', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.keywords is list && data.keywords.size() >= 1 && data.keywords.size() <= 25
+        && data.keywords[0] is string && data.keywords[0].size() >= 1 && data.keywords[0].size() <= 60
+        && data.matchType in ['contains', 'exact']
+        && data.responseTemplate is string && data.responseTemplate.size() >= 1 && data.responseTemplate.size() <= 1000
+        && data.mode in ['instant', 'ai_hint']
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidThread(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'contactName', 'lastMessage', 'lastTimestamp', 'messages', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'contactName', 'phone', 'lastMessage', 'lastTimestamp', 'messages', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.lastMessage is string && data.lastMessage.size() <= 1000
+        && data.lastTimestamp is string && data.lastTimestamp.size() <= 64
+        && data.messages is list && data.messages.size() <= 40
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'timestamp', 'source', 'contact', 'incomingMessage',
+          'status', 'reason', 'engine', 'latencyMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'timestamp', 'source', 'contact', 'phone', 'incomingMessage',
+          'reply', 'status', 'reason', 'engine', 'latencyMs', 'createdAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.source in ['whatsapp-linked', 'whatsapp-cloud', 'app']
+        && data.contact is string && data.contact.size() >= 1 && data.contact.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.incomingMessage is string && data.incomingMessage.size() >= 1 && data.incomingMessage.size() <= 2000
+        && (!('reply' in data) || data.reply == null || (data.reply is string && data.reply.size() <= 2000))
+        && data.status in ['replied', 'skipped', 'blocked', 'error']
+        && data.reason is string && data.reason.size() <= 500
+        && data.engine in ['gemini-4-hydrogen', 'instant-rule', 'bot-menu', 'policy', 'manual']
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 300000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVaultItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'kind', 'contactName', 'mediaType', 'timestamp', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'kind', 'contactName', 'phone', 'mediaType',
+          'textContent', 'caption', 'mediaId', 'mimeType', 'fileSize', 'timestamp', 'createdAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.kind in ['deleted', 'view_once', 'media']
+        && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.mediaType in ['text', 'image', 'video', 'audio', 'sticker', 'document']
+        && (!('textContent' in data) || (data.textContent is string && data.textContent.size() <= 4000))
+        && (!('caption' in data) || (data.caption is string && data.caption.size() <= 1000))
+        && (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128 && data.mediaId.matches('^[a-zA-Z0-9_\\.\\-]+$')))
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 120))
+        && (!('fileSize' in data) || (data.fileSize is int && data.fileSize >= 0 && data.fileSize <= 104857600))
+        && data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // Connection check document (read-only for signed-in users)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Strictly owner-isolated user profiles & subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && settingId == 'bot' && isOwner(userId);
+        allow create: if isValidId(userId) && settingId == 'bot' && isOwner(userId)
+          && isValidBotSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && settingId == 'bot' && isOwner(userId)
+          && isValidBotSettings(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
+            'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText',
+            'useConversationMemory', 'ignoreGroupPattern', 'menuEnabled',
+            'menuPrefix', 'autoReplyPrivateChats', 'autoReplyGroups',
+            'antiDeleteEnabled', 'antiViewOnceEnabled', 'forwardRecoveredToSelf',
+            'autoSaveMedia', 'autoViewStatus', 'autoReactStatus', 'statusReactEmoji',
+            'updatedAt'
+          ]);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(contactId) && isOwner(userId)
+          && isValidContact(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(contactId) && isOwner(userId)
+          && isValidContact(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'relationship', 'customInstruction',
+            'enabled', 'messageCount', 'lastActiveAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+      }
+
+      match /rules/{ruleId} {
+        allow get: if isValidId(userId) && isValidId(ruleId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(ruleId) && isOwner(userId)
+          && isValidRule(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(ruleId) && isOwner(userId)
+          && isValidRule(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'keywords', 'matchType', 'responseTemplate',
+            'mode', 'enabled', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(ruleId) && isOwner(userId);
+      }
+
+      match /threads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(threadId) && isOwner(userId)
+          && isValidThread(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(threadId) && isOwner(userId)
+          && isValidThread(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'contactName', 'phone', 'lastMessage', 'lastTimestamp', 'messages', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId);
+      }
+
+      match /logs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(logId) && isOwner(userId)
+          && isValidLog(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+      }
+
+      match /vault/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidVaultItem(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+    }
+  }
+}
