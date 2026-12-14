@@ -2232,6 +2232,15 @@ async function startWhatsAppSocket(
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
+    if (connection === 'close' && runtime.sock !== sock) {
+      // Stale socket (replaced or closed on purpose): never touch shared state or reconnect.
+      return;
+    }
+    if (connection === 'close') {
+      const code = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output
+        ?.statusCode;
+      console.log(`[WA:${runtime.uid}] Connection closed, status code: ${code ?? 'unknown'}`);
+    }
     if (connection === 'open') {
       runtime.status = 'connected';
       runtime.pairingCode = null;
