@@ -10,7 +10,7 @@ import {
   Archive,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
-import { apiUrl, readApiJson } from './lib/api';
+import { readApiJson } from './lib/api';
 import {
   addContactDoc,
   addRuleDoc,
@@ -176,7 +176,7 @@ export default function App() {
         for (const [contactName, thread] of Object.entries(threads)) {
           memory[contactName] = thread.messages;
         }
-        await fetch(apiUrl('/api/sync-config'), {
+        await fetch('/api/sync-config', {
           method: 'POST',
           headers,
           body: JSON.stringify({ config, contacts, rules, memory }),
@@ -195,7 +195,7 @@ export default function App() {
     if (!current) return;
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(apiUrl('/api/wa/status'), { headers });
+      const res = await fetch('/api/wa/status', { headers });
       if (!res.ok) return;
       const data = (await res.json()) as WhatsAppLinkStatus & {
         events?: PendingWhatsAppEvent[];
@@ -289,7 +289,7 @@ export default function App() {
 
   async function handleRequestPairingCode(phone: string) {
     const headers = await getAuthHeaders();
-    const res = await fetch(apiUrl('/api/wa/pair'), {
+    const res = await fetch('/api/wa/pair', {
       method: 'POST',
       headers,
       body: JSON.stringify({ phoneNumber: phone }),
@@ -314,7 +314,7 @@ export default function App() {
 
   async function handleDisconnectWhatsApp() {
     const headers = await getAuthHeaders();
-    const res = await fetch(apiUrl('/api/wa/disconnect'), {
+    const res = await fetch('/api/wa/disconnect', {
       method: 'POST',
       headers,
     });
@@ -342,7 +342,7 @@ export default function App() {
     if (item.mediaId) {
       try {
         const headers = await getAuthHeaders();
-        await fetch(apiUrl(`/api/wa/media/${encodeURIComponent(item.mediaId)}`), {
+        await fetch(`/api/wa/media/${encodeURIComponent(item.mediaId)}`, {
           method: 'DELETE',
           headers,
         });
@@ -363,7 +363,7 @@ export default function App() {
         const headers = await getAuthHeaders();
         await Promise.all(
           mediaIds.map((mediaId) =>
-            fetch(apiUrl(`/api/wa/media/${encodeURIComponent(mediaId)}`), {
+            fetch(`/api/wa/media/${encodeURIComponent(mediaId)}`, {
               method: 'DELETE',
               headers,
             }).catch(() => undefined)

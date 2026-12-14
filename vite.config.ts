@@ -6,9 +6,7 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  const base = process.env.VITE_BASE_PATH ?? '/';
   return {
-    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -16,30 +14,30 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['apple-touch-icon.png', 'icon.svg'],
         manifest: {
-          id: base,
+          id: '/',
           name: 'X-Corp AI',
           short_name: 'X-Corp AI',
           description: 'Personal WhatsApp auto-reply assistant powered by Gemini AI.',
           theme_color: '#080D18',
           background_color: '#080D18',
           display: 'standalone',
-          start_url: base,
-          scope: base,
+          start_url: '/',
+          scope: '/',
           icons: [
             {
-              src: `${base}pwa-192x192.png`,
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-512x512.png`,
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-maskable-512x512.png`,
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
