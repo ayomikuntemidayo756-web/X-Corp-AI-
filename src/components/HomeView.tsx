@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Power,
   ChevronRight,
@@ -12,13 +12,23 @@ import {
   Archive,
   Globe,
   Lock,
+  Upload,
+  Image as ImageIcon,
+  Type,
+  Users,
+  Send,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 import type {
   ActivityLogEntry,
   ApprovedContact,
   BotConfig,
+  PostWhatsAppStatusPayload,
   ReplyRule,
+  SendGroupReplyPayload,
   TonePreset,
+  WhatsAppGroupInfo,
   WhatsAppLinkStatus,
 } from '../types/bot';
 
@@ -31,6 +41,9 @@ interface HomeViewProps {
   waStatus: WhatsAppLinkStatus;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onNavigate: (tab: 'vault' | 'rules' | 'connect') => void;
+  onPostStatus: (payload: PostWhatsAppStatusPayload) => Promise<{ summary: string }>;
+  onFetchGroups: () => Promise<WhatsAppGroupInfo[]>;
+  onSendGroupReply: (payload: SendGroupReplyPayload) => Promise<{ summary: string }>;
 }
 
 const QUICK_MODES: Array<{ value: TonePreset; label: string; desc: string }> = [
@@ -39,6 +52,26 @@ const QUICK_MODES: Array<{ value: TonePreset; label: string; desc: string }> = [
   { value: 'busy', label: 'Driving / Busy', desc: 'Quick heads-up' },
   { value: 'concise', label: 'Ultra-Short', desc: 'Brief direct answers' },
   { value: 'custom', label: 'Custom', desc: 'Your system prompt' },
+];
+
+const STATUS_BG_COLORS: Array<{ value: string; label: string }> = [
+  { value: '#0D9488', label: 'Teal' },
+  { value: '#1E293B', label: 'Slate' },
+  { value: '#7C3AED', label: 'Violet' },
+  { value: '#DB2777', label: 'Rose' },
+  { value: '#D97706', label: 'Amber' },
+];
+
+const GROUP_GIF_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: 'Text only (no GIF)' },
+  { value: 'wave', label: 'Attach Wave GIF' },
+  { value: 'laugh', label: 'Attach Laugh GIF' },
+  { value: 'clap', label: 'Attach Clap GIF' },
+  { value: 'hug', label: 'Attach Hug GIF' },
+  { value: 'dance', label: 'Attach Dance GIF' },
+  { value: 'thumbsup', label: 'Attach Thumbs Up GIF' },
+  { value: 'smile', label: 'Attach Smile GIF' },
+  { value: 'cheers', label: 'Attach Cheers GIF' },
 ];
 
 export default function HomeView({
@@ -50,6 +83,9 @@ export default function HomeView({
   waStatus,
   onUpdateConfig,
   onNavigate,
+  onPostStatus,
+  onFetchGroups,
+  onSendGroupReply,
 }: HomeViewProps) {
   const repliedLogs = logs.filter((l) => l.status === 'replied');
   const activeContacts = contacts.filter((c) => c.enabled);
@@ -60,6 +96,187 @@ export default function HomeView({
       : 0;
   const isLinked = waStatus.status === 'connected';
   const botMode = config.botMode || 'public';
+
+  // Status uploader state
+  const [statusMode, setStatusMode] = useState<'media' | 'text'>('media');
+  const [statusMediaPreview, setStatusMediaPreview] = useState<string | null>(null);
+  const [statusMediaType, setStatusMediaType] = useState<'image' | 'video'>('image');
+  const [statusMimeType, setStatusMimeType] = useState<string>('image/jpeg');
+  const [statusFileName, setStatusFileName] = useState<string>('');
+  const [statusCaption, setStatusCaption] = useState<string>('');
+  const [statusText, setStatusText] = useState<string>('');
+  const [statusColor, setStatusColor] = useState<string>('#0D9488');
+  const [statusUploading, setStatusUploading] = useState(false);
+  const [statusFeedback, setStatusFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const statusFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Group reply state
+  const [groups, setGroups] = useState<WhatsAppGroupInfo[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  const [replyToMsgId, setReplyToMsgId] = useState<string>('');
+  const [groupReplyText, setGroupReplyText] = useState<string>('');
+  const [groupGifTag, setGroupGifTag] = useState<string>('');
+  const [groupSending, setGroupSending] = useState(false);
+  const [groupFeedback, setGroupFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const loadGroups = useCallback(async () => {
+    if (!isLinked) {
+      setGroups([]);
+      return;
+    }
+    setGroupsLoading(true);
+    try {
+      const fetched = await onFetchGroups();
+      setGroups(fetched);
+      if (fetched.length > 0) {
+        setSelectedGroupId((prev) =>
+          prev && fetched.some((g) => g.id === prev) ? prev : fetched[0].id
+        );
+      }
+    } catch (err) {
+      setGroupFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load WhatsApp groups.',
+      });
+    } finally {
+      setGroupsLoading(false);
+    }
+  }, [isLinked, onFetchGroups]);
+
+  useEffect(() => {
+    if (isLinked) {
+      void loadGroups();
+    } else {
+      setGroups([]);
+      setSelectedGroupId('');
+      setReplyToMsgId('');
+    }
+  }, [isLinked, loadGroups]);
+
+  function handleStatusFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setStatusFeedback(null);
+
+    const isVideo = file.type.startsWith('video/');
+    const isImage = file.type.startsWith('image/');
+    if (!isImage && !isVideo) {
+      setStatusFeedback({ type: 'err', text: 'Please select an image or video file.' });
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 16 * 1024 * 1024) {
+      setStatusFeedback({
+        type: 'err',
+        text: 'File is too large (max 16 MB for WhatsApp Status upload).',
+      });
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setStatusMediaPreview(reader.result);
+        setStatusMediaType(isVideo ? 'video' : 'image');
+        setStatusMimeType(file.type || (isVideo ? 'video/mp4' : 'image/jpeg'));
+        setStatusFileName(file.name);
+      }
+    };
+    reader.onerror = () => {
+      setStatusFeedback({ type: 'err', text: 'Could not read the selected file.' });
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearStatusMedia() {
+    setStatusMediaPreview(null);
+    setStatusFileName('');
+    if (statusFileInputRef.current) {
+      statusFileInputRef.current.value = '';
+    }
+  }
+
+  async function handleStatusSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isLinked || statusUploading) return;
+    setStatusFeedback(null);
+    setStatusUploading(true);
+    try {
+      if (statusMode === 'media') {
+        if (!statusMediaPreview) {
+          throw new Error('Choose a picture or video to upload first.');
+        }
+        const res = await onPostStatus({
+          mediaBase64: statusMediaPreview,
+          mediaType: statusMediaType,
+          mimeType: statusMimeType,
+          caption: statusCaption.trim() || undefined,
+        });
+        setStatusFeedback({ type: 'ok', text: res.summary });
+        clearStatusMedia();
+        setStatusCaption('');
+      } else {
+        if (!statusText.trim()) {
+          throw new Error('Enter status text first.');
+        }
+        const res = await onPostStatus({
+          text: statusText.trim(),
+          backgroundColor: statusColor,
+        });
+        setStatusFeedback({ type: 'ok', text: res.summary });
+        setStatusText('');
+      }
+    } catch (err) {
+      setStatusFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Status upload failed.',
+      });
+    } finally {
+      setStatusUploading(false);
+    }
+  }
+
+  async function handleGroupReplySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isLinked || groupSending) return;
+    if (!selectedGroupId) {
+      setGroupFeedback({ type: 'err', text: 'Select a WhatsApp group first.' });
+      return;
+    }
+    if (!groupReplyText.trim()) {
+      setGroupFeedback({ type: 'err', text: 'Enter the exact message you want sent.' });
+      return;
+    }
+
+    setGroupFeedback(null);
+    setGroupSending(true);
+    try {
+      const res = await onSendGroupReply({
+        group: selectedGroupId,
+        message: groupReplyText.trim(),
+        replyToMessageId: replyToMsgId || undefined,
+        gifReaction: groupGifTag || undefined,
+      });
+      setGroupFeedback({ type: 'ok', text: res.summary });
+      setGroupReplyText('');
+      setReplyToMsgId('');
+    } catch (err) {
+      setGroupFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to send group reply.',
+      });
+    } finally {
+      setGroupSending(false);
+    }
+  }
+
+  const selectedGroup = groups.find((g) => g.id === selectedGroupId);
 
   return (
     <div className="space-y-6 min-w-0">
@@ -404,6 +621,309 @@ export default function HomeView({
             );
           })}
         </div>
+      </div>
+
+      {/* Quick Actions: Status Upload + Exact Group Chat Reply */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start min-w-0">
+        {/* Upload Picture / Video / Text to WhatsApp Status */}
+        <form
+          onSubmit={handleStatusSubmit}
+          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Upload className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-100">Upload to WhatsApp Status</h3>
+            </div>
+            <div className="inline-flex rounded-xl bg-[#080D18] border border-slate-800 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusMode('media');
+                  setStatusFeedback(null);
+                }}
+                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  statusMode === 'media'
+                    ? 'bg-[#6EF7D2] text-[#07131C]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                Photo / Video
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusMode('text');
+                  setStatusFeedback(null);
+                }}
+                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  statusMode === 'text'
+                    ? 'bg-[#6EF7D2] text-[#07131C]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Type className="w-3.5 h-3.5" />
+                Text
+              </button>
+            </div>
+          </div>
+
+          {statusMode === 'media' ? (
+            <div className="space-y-3">
+              <input
+                ref={statusFileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                onChange={handleStatusFileChange}
+                className="hidden"
+                id="wa-status-file-input"
+              />
+
+              {statusMediaPreview ? (
+                <div className="relative rounded-xl bg-[#080D18] border border-slate-800 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                    <span className="truncate">{statusFileName || 'Selected media'}</span>
+                    <button
+                      type="button"
+                      onClick={clearStatusMedia}
+                      className="min-h-[28px] px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Clear
+                    </button>
+                  </div>
+                  {statusMediaType === 'video' ? (
+                    <video
+                      src={statusMediaPreview}
+                      controls
+                      playsInline
+                      className="max-h-52 w-full rounded-lg bg-black"
+                    />
+                  ) : (
+                    <img
+                      src={statusMediaPreview}
+                      alt="WhatsApp status preview"
+                      className="max-h-52 w-auto max-w-full mx-auto rounded-lg object-contain"
+                    />
+                  )}
+                </div>
+              ) : (
+                <label
+                  htmlFor="wa-status-file-input"
+                  className="min-h-[110px] rounded-xl bg-[#080D18] hover:bg-slate-900/90 border border-dashed border-slate-700 hover:border-[#6EF7D2]/50 flex flex-col items-center justify-center gap-2 p-4 text-center cursor-pointer transition-colors"
+                >
+                  <ImageIcon className="w-6 h-6 text-[#6EF7D2]" />
+                  <span className="text-xs font-semibold text-slate-200">
+                    Choose a Picture or Video (up to 16 MB)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Or open your Recovery Vault to post saved images/videos
+                  </span>
+                </label>
+              )}
+
+              <input
+                type="text"
+                value={statusCaption}
+                onChange={(e) => setStatusCaption(e.target.value)}
+                placeholder="Add a caption (optional)..."
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60"
+              />
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <textarea
+                rows={3}
+                value={statusText}
+                onChange={(e) => setStatusText(e.target.value)}
+                placeholder="Type what you want posted to your WhatsApp Status..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60 resize-y"
+              />
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-400">Background color</span>
+                <div className="flex items-center gap-2">
+                  {STATUS_BG_COLORS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      aria-label={c.label}
+                      onClick={() => setStatusColor(c.value)}
+                      style={{ backgroundColor: c.value }}
+                      className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${
+                        statusColor === c.value
+                          ? 'border-white scale-110'
+                          : 'border-transparent opacity-80 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {statusFeedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+                statusFeedback.type === 'ok'
+                  ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                  : 'bg-red-950/50 border-red-800/60 text-red-200'
+              }`}
+            >
+              {statusFeedback.text}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={
+              !isLinked ||
+              statusUploading ||
+              (statusMode === 'media' ? !statusMediaPreview : !statusText.trim())
+            }
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:bg-slate-800 disabled:text-slate-500 text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <Upload className="w-4 h-4" />
+            <span>
+              {!isLinked
+                ? 'Link WhatsApp to Post Status'
+                : statusUploading
+                  ? 'Uploading Status...'
+                  : 'Upload to WhatsApp Status'}
+            </span>
+          </button>
+        </form>
+
+        {/* Exact Group Chat Reply Panel */}
+        <form
+          onSubmit={handleGroupReplySubmit}
+          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Users className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-100">Reply in Group Chat</h3>
+            </div>
+            <button
+              type="button"
+              disabled={!isLinked || groupsLoading}
+              onClick={() => void loadGroups()}
+              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#080D18] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${groupsLoading ? 'animate-spin' : ''}`} />
+              <span>{groupsLoading ? 'Loading...' : 'Refresh Groups'}</span>
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Select WhatsApp group</label>
+              <select
+                value={selectedGroupId}
+                onChange={(e) => {
+                  setSelectedGroupId(e.target.value);
+                  setReplyToMsgId('');
+                }}
+                disabled={!isLinked || groups.length === 0}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white focus:outline-none focus:border-[#6EF7D2]/60 disabled:text-slate-500"
+              >
+                {groups.length === 0 ? (
+                  <option value="">
+                    {isLinked
+                      ? groupsLoading
+                        ? 'Loading your WhatsApp groups...'
+                        : 'No joined groups found'
+                      : 'Link WhatsApp first'}
+                  </option>
+                ) : (
+                  groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.subject} ({g.participantsCount} members)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            {selectedGroup && selectedGroup.recentMessages.length > 0 && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Quote-reply to a recent message (optional)
+                </label>
+                <select
+                  value={replyToMsgId}
+                  onChange={(e) => setReplyToMsgId(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]/60"
+                >
+                  <option value="">Send as new message in group</option>
+                  {selectedGroup.recentMessages
+                    .slice()
+                    .reverse()
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.fromMe ? 'You' : m.sender}: {m.text}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Exact message to send (sent word-for-word)
+              </label>
+              <textarea
+                rows={3}
+                value={groupReplyText}
+                onChange={(e) => setGroupReplyText(e.target.value)}
+                placeholder="Type the exact text you want the bot to send in this group..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60 resize-y"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Optional GIF reaction</label>
+              <select
+                value={groupGifTag}
+                onChange={(e) => setGroupGifTag(e.target.value)}
+                className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]/60"
+              >
+                {GROUP_GIF_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {groupFeedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+                groupFeedback.type === 'ok'
+                  ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                  : 'bg-red-950/50 border-red-800/60 text-red-200'
+              }`}
+            >
+              {groupFeedback.text}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={!isLinked || groupSending || !selectedGroupId || !groupReplyText.trim()}
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:bg-slate-800 disabled:text-slate-500 text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <Send className="w-4 h-4" />
+            <span>
+              {!isLinked
+                ? 'Link WhatsApp to Reply in Groups'
+                : groupSending
+                  ? 'Sending to Group...'
+                  : 'Send Exact Reply'}
+            </span>
+          </button>
+        </form>
       </div>
     </div>
   );

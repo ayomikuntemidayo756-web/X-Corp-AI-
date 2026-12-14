@@ -34,8 +34,11 @@ import type {
   ChatMessage,
   ConversationThread,
   PendingWhatsAppEvent,
+  PostWhatsAppStatusPayload,
   ReplyRule,
+  SendGroupReplyPayload,
   VaultItem,
+  WhatsAppGroupInfo,
   WhatsAppLinkStatus,
 } from './types/bot';
 import AuthGate from './components/AuthGate';
@@ -400,6 +403,48 @@ export default function App() {
     }
   }
 
+  async function handlePostWhatsAppStatus(
+    payload: PostWhatsAppStatusPayload
+  ): Promise<{ summary: string }> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/wa/status-post', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await readApiJson<{ ok?: boolean; summary?: string; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to upload WhatsApp Status.');
+    }
+    return { summary: data.summary || 'Uploaded to WhatsApp Status.' };
+  }
+
+  const handleFetchWhatsAppGroups = useCallback(async (): Promise<WhatsAppGroupInfo[]> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/wa/groups', { headers });
+    const data = await readApiJson<{ groups?: WhatsAppGroupInfo[]; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to load WhatsApp groups.');
+    }
+    return Array.isArray(data.groups) ? data.groups : [];
+  }, [getAuthHeaders]);
+
+  async function handleSendGroupReply(
+    payload: SendGroupReplyPayload
+  ): Promise<{ summary: string }> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/wa/group-reply', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await readApiJson<{ ok?: boolean; summary?: string; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to send group message.');
+    }
+    return { summary: data.summary || 'Sent message to WhatsApp group.' };
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
@@ -572,15 +617,22 @@ export default function App() {
                   waStatus={waStatus}
                   onUpdateConfig={handleUpdateConfig}
                   onNavigate={(tab) => setActiveTab(tab)}
+                  onPostStatus={handlePostWhatsAppStatus}
+                  onFetchGroups={handleFetchWhatsAppGroups}
+                  onSendGroupReply={handleSendGroupReply}
                 />
               )}
               {activeTab === 'vault' && (
                 <VaultView
                   config={config}
                   vaultItems={vaultItems}
+                  waConnected={waStatus.status === 'connected'}
                   onUpdateConfig={handleUpdateConfig}
                   onDeleteItem={handleDeleteVaultItem}
                   onClearVault={handleClearVault}
+                  onPostToStatus={(item, caption) =>
+                    handlePostWhatsAppStatus({ vaultMediaId: item.mediaId, caption })
+                  }
                 />
               )}
               {activeTab === 'rules' && (

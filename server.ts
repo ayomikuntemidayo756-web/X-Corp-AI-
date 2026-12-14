@@ -124,7 +124,10 @@ const MENU_COMMANDS = [
   // AI Realm & Direct Assistant
   { command: 'bot', description: 'Tell the bot to do anything (!bot text John hi)', category: 'AI Realm' },
   { command: 'send', description: 'Send a WhatsApp message (!send Name | message)', category: 'Core' },
-  { command: 'poststatus', description: 'Post a WhatsApp Status (text or quoted media)', category: 'Core' },
+  { command: 'sendgroup', description: 'Send exact message to a group (!sendgroup Group | msg)', category: 'Core' },
+  { command: 'replygroup', description: 'Quote-reply a group member (!replygroup Group | who | msg)', category: 'Core' },
+  { command: 'say', description: 'Make the bot repeat your exact message here', category: 'Core' },
+  { command: 'poststatus', description: 'Post a WhatsApp Status (text or photo/video)', category: 'Core' },
   { command: 'ai', description: 'Ask AI anything (!ai explain quantum physics)', category: 'AI Realm' },
   { command: 'gemini', description: 'Direct Gemini AI assistant', category: 'AI Realm' },
   { command: 'summarize', description: 'Summarize recent chat or quoted text', category: 'AI Realm' },
@@ -175,29 +178,29 @@ const MENU_COMMANDS = [
   { command: 'binary', description: 'Encode/decode binary text (!binary enc hi)', category: 'Power Tools' },
   { command: 'uuid', description: 'Generate a unique UUID v4', category: 'Power Tools' },
 
-  // Fun, Games & Reactions
+  // Fun, Games & Reactions (with Animated GIFs)
   { command: 'poll', description: 'Create a WhatsApp poll (!poll Lunch? | Pizza | Tacos)', category: 'Fun & Games' },
-  { command: 'joke', description: 'Get a fresh joke every time', category: 'Fun & Games' },
-  { command: 'dadjoke', description: 'Get a classic dad joke', category: 'Fun & Games' },
-  { command: 'fact', description: 'Discover a surprising verified fact', category: 'Fun & Games' },
-  { command: 'quote', description: 'Get a fresh quote or perspective', category: 'Fun & Games' },
-  { command: 'motivation', description: 'Get a quick motivational boost', category: 'Fun & Games' },
-  { command: 'compliment', description: 'Send a warm personalized compliment', category: 'Fun & Games' },
-  { command: 'advice', description: 'Get a practical piece of life advice', category: 'Fun & Games' },
-  { command: 'pickup', description: 'Get a clever, lighthearted line', category: 'Fun & Games' },
-  { command: 'roast', description: 'Playful friendly roast (!roast Alex)', category: 'Fun & Games' },
+  { command: 'joke', description: 'Get a fresh joke with animated GIF', category: 'Fun & Games' },
+  { command: 'dadjoke', description: 'Get a classic dad joke with animated GIF', category: 'Fun & Games' },
+  { command: 'fact', description: 'Discover a surprising verified fact with GIF', category: 'Fun & Games' },
+  { command: 'quote', description: 'Get a fresh quote with animated GIF', category: 'Fun & Games' },
+  { command: 'motivation', description: 'Get a motivational boost with animated GIF', category: 'Fun & Games' },
+  { command: 'compliment', description: 'Send a warm compliment with animated GIF', category: 'Fun & Games' },
+  { command: 'advice', description: 'Get practical life advice with animated GIF', category: 'Fun & Games' },
+  { command: 'pickup', description: 'Get a clever lighthearted line with GIF', category: 'Fun & Games' },
+  { command: 'roast', description: 'Playful friendly roast with GIF (!roast Alex)', category: 'Fun & Games' },
   { command: 'story', description: 'Generate a micro-story (!story space cat)', category: 'Fun & Games' },
-  { command: 'trivia', description: 'Play a quick trivia question', category: 'Fun & Games' },
-  { command: 'riddle', description: 'Get a brain-teaser riddle', category: 'Fun & Games' },
-  { command: '8ball', description: 'Ask the Magic 8-Ball any yes/no question', category: 'Fun & Games' },
-  { command: 'rps', description: 'Play Rock Paper Scissors (!rps rock)', category: 'Fun & Games' },
-  { command: 'slot', description: 'Spin the emoji slot machine', category: 'Fun & Games' },
-  { command: 'dice', description: 'Roll a 6-sided die', category: 'Fun & Games' },
-  { command: 'flip', description: 'Flip a coin (Heads or Tails)', category: 'Fun & Games' },
-  { command: 'truth', description: 'Get a fun Truth question', category: 'Fun & Games' },
-  { command: 'dare', description: 'Get a harmless Dare challenge', category: 'Fun & Games' },
-  { command: 'ship', description: 'Check compatibility score (!ship Alice & Bob)', category: 'Fun & Games' },
-  { command: 'aura', description: 'Check your daily aura vibe score', category: 'Fun & Games' },
+  { command: 'trivia', description: 'Play a quick trivia question with GIF', category: 'Fun & Games' },
+  { command: 'riddle', description: 'Get a brain-teaser riddle with GIF', category: 'Fun & Games' },
+  { command: '8ball', description: 'Ask the Magic 8-Ball with animated GIF', category: 'Fun & Games' },
+  { command: 'rps', description: 'Play Rock Paper Scissors with GIF (!rps rock)', category: 'Fun & Games' },
+  { command: 'slot', description: 'Spin the emoji slot machine with GIF', category: 'Fun & Games' },
+  { command: 'dice', description: 'Roll a 6-sided die with animated GIF', category: 'Fun & Games' },
+  { command: 'flip', description: 'Flip a coin with animated GIF', category: 'Fun & Games' },
+  { command: 'truth', description: 'Get a fun Truth question with GIF', category: 'Fun & Games' },
+  { command: 'dare', description: 'Get a harmless Dare challenge with GIF', category: 'Fun & Games' },
+  { command: 'ship', description: 'Check compatibility score with GIF (!ship A & B)', category: 'Fun & Games' },
+  { command: 'aura', description: 'Check your daily aura vibe score with GIF', category: 'Fun & Games' },
   { command: 'hug', description: 'Send an animated hug GIF reaction (reply or @tag)', category: 'Reactions' },
   { command: 'pat', description: 'Send an animated headpat GIF reaction (reply or @tag)', category: 'Reactions' },
   { command: 'slap', description: 'Send an animated slap GIF reaction (reply or @tag)', category: 'Reactions' },
@@ -207,6 +210,17 @@ const MENU_COMMANDS = [
   { command: 'cheer', description: 'Send an animated cheer GIF (reply or @tag)', category: 'Reactions' },
   { command: 'dance', description: 'Send an animated dance GIF celebration', category: 'Reactions' },
   { command: 'salute', description: 'Send an animated salute GIF reaction', category: 'Reactions' },
+  { command: 'kiss', description: 'Send an animated kiss GIF reaction', category: 'Reactions' },
+  { command: 'cuddle', description: 'Send an animated cuddle GIF reaction', category: 'Reactions' },
+  { command: 'laugh', description: 'Send an animated laugh GIF reaction', category: 'Reactions' },
+  { command: 'cry', description: 'Send an animated cry GIF reaction', category: 'Reactions' },
+  { command: 'blush', description: 'Send an animated blush GIF reaction', category: 'Reactions' },
+  { command: 'punch', description: 'Send an animated punch GIF reaction', category: 'Reactions' },
+  { command: 'poke', description: 'Send an animated poke GIF reaction', category: 'Reactions' },
+  { command: 'smile', description: 'Send an animated smile GIF reaction', category: 'Reactions' },
+  { command: 'facepalm', description: 'Send an animated facepalm GIF reaction', category: 'Reactions' },
+  { command: 'shrug', description: 'Send an animated shrug GIF reaction', category: 'Reactions' },
+  { command: 'clap', description: 'Send an animated clap GIF reaction', category: 'Reactions' },
   { command: 'gif', description: 'Send any reaction GIF (!gif happy, laugh, clap...)', category: 'Reactions' },
 ];
 
@@ -1155,22 +1169,37 @@ async function sendMediaOrTextToJid(
   sock: WASocket,
   jid: string,
   payload: AnyMessageContent,
-  quoted?: WAMessage
-): Promise<void> {
+  quoted?: WAMessage,
+  fallbackJid?: string
+): Promise<boolean> {
   let sent;
   try {
     sent = await sock.sendMessage(jid, payload, quoted ? { quoted } : undefined);
-  } catch {
-    sent = await sock.sendMessage(jid, payload);
+  } catch (err) {
+    console.warn(`[WA:${runtime.uid}] Quoted/primary send failed to ${jid}:`, err instanceof Error ? err.message : err);
+    try {
+      sent = await sock.sendMessage(jid, payload);
+    } catch (secondErr) {
+      if (fallbackJid && fallbackJid !== jid) {
+        console.warn(`[WA:${runtime.uid}] Retrying send on fallback JID ${fallbackJid}`);
+        sent = await sock.sendMessage(fallbackJid, payload);
+      } else {
+        console.error(`[WA:${runtime.uid}] sendMediaOrTextToJid failed to ${jid}:`, secondErr);
+        throw secondErr;
+      }
+    }
   }
   if (sent?.key?.id) {
     runtime.sentBotMessageIds.add(sent.key.id);
+    return true;
   }
+  return Boolean(sent);
 }
 
 interface CommandExecutionContext {
   sock?: WASocket | null;
   remoteJid?: string;
+  fallbackJid?: string;
   rawMsg?: WAMessage;
   threadKey: string;
   isOwnerSender?: boolean;
@@ -1184,6 +1213,9 @@ const OWNER_ONLY_COMMANDS = new Set([
   'send',
   'msg',
   'dm',
+  'sendgroup',
+  'replygroup',
+  'say',
   'poststatus',
   'statuspost',
   'mystatus',
@@ -1278,22 +1310,43 @@ const REACTION_GIF_ALIASES: Record<string, string> = {
   salute: 'thumbsup',
   joke: 'laugh',
   dadjoke: 'laugh',
+  fact: 'woah',
+  quote: 'smile',
+  motivation: 'thumbsup',
+  advice: 'thumbsup',
+  pickup: 'wink',
+  trivia: 'confused',
+  riddle: 'huh',
+  '8ball': 'huh',
+  truth: 'nervous',
+  dare: 'smug',
+  ship: 'love',
+  aura: 'cool',
   dice: 'roll',
   flip: 'happy',
+  slot_spin: 'nervous',
   slot_win: 'celebrate',
   slot_match: 'yay',
-  rps_win: 'cheers',
+  rps_win: 'celebrate',
+  rps_lose: 'smug',
+  rps_tie: 'shrug',
   roast: 'smug',
   compliment: 'blush',
 };
 
-const reactionGifMp4Cache = new Map<string, Buffer[]>();
+interface CachedGifItem {
+  mp4: Buffer;
+  jpegThumbnail?: string;
+}
 
-function convertGifToMp4Buffer(gifBuffer: Buffer): Promise<Buffer> {
+const reactionGifMp4Cache = new Map<string, CachedGifItem[]>();
+
+function convertGifToMp4Buffer(gifBuffer: Buffer): Promise<CachedGifItem> {
   return new Promise((resolve, reject) => {
     const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const tmpIn = path.join(os.tmpdir(), `xcorp_${id}.gif`);
     const tmpOut = path.join(os.tmpdir(), `xcorp_${id}.mp4`);
+    const tmpThumb = path.join(os.tmpdir(), `xcorp_${id}.jpg`);
     fs.promises
       .writeFile(tmpIn, gifBuffer)
       .then(() => {
@@ -1308,32 +1361,54 @@ function convertGifToMp4Buffer(gifBuffer: Buffer): Promise<Buffer> {
             '-pix_fmt',
             'yuv420p',
             '-vf',
-            'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+            "fps=15,scale='min(480,trunc(iw/2)*2)':-2:flags=lanczos",
             '-c:v',
             'libx264',
+            '-profile:v',
+            'baseline',
+            '-level',
+            '3.0',
             '-preset',
             'ultrafast',
             '-crf',
-            '28',
+            '27',
             '-t',
             '6',
             '-an',
             tmpOut,
           ],
-          { timeout: 8000 },
+          { timeout: 12000 },
           async (err, _stdout, stderr) => {
+            if (err) {
+              fs.promises.unlink(tmpIn).catch(() => {});
+              fs.promises.unlink(tmpOut).catch(() => {});
+              reject(new Error(stderr || err.message));
+              return;
+            }
             try {
-              if (err) {
-                reject(new Error(stderr || err.message));
-                return;
-              }
               const mp4 = await fs.promises.readFile(tmpOut);
-              resolve(mp4);
+              let jpegThumbnail: string | undefined;
+              await new Promise<void>((resThumb) => {
+                execFile(
+                  'ffmpeg',
+                  ['-y', '-i', tmpOut, '-vframes', '1', '-vf', 'scale=160:-2', '-q:v', '6', tmpThumb],
+                  { timeout: 4000 },
+                  () => resThumb()
+                );
+              });
+              try {
+                const thumbBuf = await fs.promises.readFile(tmpThumb);
+                if (thumbBuf.length > 0) jpegThumbnail = thumbBuf.toString('base64');
+              } catch {
+                // Optional thumbnail fallback
+              }
+              resolve({ mp4, jpegThumbnail });
             } catch (readErr) {
               reject(readErr);
             } finally {
               fs.promises.unlink(tmpIn).catch(() => {});
               fs.promises.unlink(tmpOut).catch(() => {});
+              fs.promises.unlink(tmpThumb).catch(() => {});
             }
           }
         );
@@ -1342,15 +1417,78 @@ function convertGifToMp4Buffer(gifBuffer: Buffer): Promise<Buffer> {
   });
 }
 
-async function fetchReactionGifAsMp4(rawTag: string): Promise<Buffer | null> {
+function normalizeVideoBufferForStatus(videoBuffer: Buffer, mimeType: string): Promise<Buffer> {
+  // Already standard H264/MP4 small enough — only re-encode if non-mp4 (e.g. webm/mov/quicktime)
+  const lower = mimeType.toLowerCase();
+  if (lower === 'video/mp4') return Promise.resolve(videoBuffer);
+  return new Promise((resolve) => {
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const tmpIn = path.join(os.tmpdir(), `xcorp_st_${id}.vid`);
+    const tmpOut = path.join(os.tmpdir(), `xcorp_st_${id}.mp4`);
+    fs.promises
+      .writeFile(tmpIn, videoBuffer)
+      .then(() => {
+        execFile(
+          'ffmpeg',
+          [
+            '-y',
+            '-i',
+            tmpIn,
+            '-movflags',
+            'faststart',
+            '-pix_fmt',
+            'yuv420p',
+            '-vf',
+            "scale='min(1280,trunc(iw/2)*2)':-2",
+            '-c:v',
+            'libx264',
+            '-profile:v',
+            'baseline',
+            '-level',
+            '3.1',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            '26',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '128k',
+            '-t',
+            '30',
+            tmpOut,
+          ],
+          { timeout: 25000 },
+          async (err) => {
+            try {
+              if (!err) {
+                const outBuf = await fs.promises.readFile(tmpOut);
+                if (outBuf.length > 0) {
+                  resolve(outBuf);
+                  return;
+                }
+              }
+            } catch {
+              // fallback to raw buffer
+            } finally {
+              fs.promises.unlink(tmpIn).catch(() => {});
+              fs.promises.unlink(tmpOut).catch(() => {});
+            }
+            resolve(videoBuffer);
+          }
+        );
+      })
+      .catch(() => resolve(videoBuffer));
+  });
+}
+
+async function fetchReactionGifAsMp4(rawTag: string): Promise<CachedGifItem | null> {
   const mapped = REACTION_GIF_ALIASES[rawTag.toLowerCase()] ?? rawTag.toLowerCase();
   const tag = VALID_GIF_REACTIONS.has(mapped) ? mapped : 'happy';
 
   const cachedPool = reactionGifMp4Cache.get(tag) ?? [];
   if (cachedPool.length >= 2) {
-    // Rotate cached variants immediately for sub-10ms delivery
     const picked = cachedPool[Math.floor(Math.random() * cachedPool.length)];
-    // Refresh one new variant lazily in the background if under 4
     if (cachedPool.length < 4) {
       void fetchFreshReactionGif(tag).catch(() => {});
     }
@@ -1362,34 +1500,52 @@ async function fetchReactionGifAsMp4(rawTag: string): Promise<Buffer | null> {
   return cachedPool[0] ?? null;
 }
 
-async function fetchFreshReactionGif(tag: string): Promise<Buffer | null> {
+async function fetchFreshReactionGif(tag: string): Promise<CachedGifItem | null> {
   try {
     const apiRes = await fetch(`https://api.otakugifs.xyz/gif?reaction=${encodeURIComponent(tag)}`, {
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(7000),
     });
-    if (!apiRes.ok) return null;
+    if (!apiRes.ok) {
+      console.warn(`[GIF] otakugifs API status ${apiRes.status} for tag "${tag}"`);
+      return null;
+    }
     const payload = (await apiRes.json()) as { url?: string };
     if (!payload.url) return null;
 
-    const gifRes = await fetch(payload.url, { signal: AbortSignal.timeout(5000) });
-    if (!gifRes.ok) return null;
+    const gifRes = await fetch(payload.url, { signal: AbortSignal.timeout(10000) });
+    if (!gifRes.ok) {
+      console.warn(`[GIF] CDN fetch status ${gifRes.status} for ${payload.url}`);
+      return null;
+    }
     const gifBuf = Buffer.from(await gifRes.arrayBuffer());
-    if (gifBuf.length === 0 || gifBuf.length > 5 * 1024 * 1024) return null;
+    if (gifBuf.length === 0 || gifBuf.length > 8 * 1024 * 1024) return null;
 
-    const mp4Buf = await convertGifToMp4Buffer(gifBuf);
-    if (!mp4Buf || mp4Buf.length === 0) return null;
+    const converted = await convertGifToMp4Buffer(gifBuf);
+    if (!converted?.mp4 || converted.mp4.length === 0) return null;
 
     const pool = reactionGifMp4Cache.get(tag) ?? [];
-    const nextPool = [...pool, mp4Buf].slice(-4);
+    const nextPool = [...pool, converted].slice(-4);
     reactionGifMp4Cache.set(tag, nextPool);
-    if (reactionGifMp4Cache.size > 40) {
+    if (reactionGifMp4Cache.size > 45) {
       const oldestKey = reactionGifMp4Cache.keys().next().value;
       if (oldestKey) reactionGifMp4Cache.delete(oldestKey);
     }
-    return mp4Buf;
-  } catch {
+    return converted;
+  } catch (err) {
+    console.warn(`[GIF] fetchFreshReactionGif("${tag}") error:`, err instanceof Error ? err.message : err);
     return null;
   }
+}
+
+function prewarmReactionGifs(): void {
+  const hotTags = ['hug', 'happy', 'laugh', 'celebrate', 'cheers', 'roll', 'yay', 'wink', 'smug', 'dance'];
+  void (async () => {
+    for (const tag of hotTags) {
+      if ((reactionGifMp4Cache.get(tag)?.length ?? 0) === 0) {
+        await fetchFreshReactionGif(tag).catch(() => {});
+      }
+    }
+  })();
 }
 
 async function sendGifOrTextOnWhatsApp(
@@ -1401,24 +1557,28 @@ async function sendGifOrTextOnWhatsApp(
 ): Promise<boolean> {
   if (!ctx?.sock || !ctx.remoteJid) return false;
   try {
-    const mp4 = await fetchReactionGifAsMp4(reactionTag);
-    if (mp4) {
+    const item = await fetchReactionGifAsMp4(reactionTag);
+    if (item?.mp4) {
       await sendMediaOrTextToJid(
         runtime,
         ctx.sock,
         ctx.remoteJid,
         {
-          video: mp4,
+          video: item.mp4,
+          mimetype: 'video/mp4',
           gifPlayback: true,
+          ...(item.jpegThumbnail ? { jpegThumbnail: item.jpegThumbnail } : {}),
           caption: captionText,
           ...(mentions && mentions.length > 0 ? { mentions } : {}),
         },
-        ctx.rawMsg
+        ctx.rawMsg,
+        ctx.fallbackJid
       );
       return true;
     }
-  } catch {
-    // Fall back cleanly to text if GIF conversion or send fails
+    console.warn(`[WA:${runtime.uid}] No GIF buffer for tag "${reactionTag}", sending text fallback.`);
+  } catch (err) {
+    console.error(`[WA:${runtime.uid}] Failed sending GIF (${reactionTag}) to ${ctx.remoteJid}:`, err);
   }
   await sendMediaOrTextToJid(
     runtime,
@@ -1428,12 +1588,13 @@ async function sendGifOrTextOnWhatsApp(
       text: captionText,
       ...(mentions && mentions.length > 0 ? { mentions } : {}),
     },
-    ctx.rawMsg
+    ctx.rawMsg,
+    ctx.fallbackJid
   );
   return true;
 }
 
-function collectStatusRecipientJids(runtime: UserBotRuntime, sock: WASocket): string[] {
+async function collectStatusRecipientJids(runtime: UserBotRuntime, sock: WASocket): Promise<string[]> {
   const jids = new Set<string>();
   const ownJid = getOwnWhatsAppJid(sock);
   if (ownJid) jids.add(ownJid);
@@ -1448,28 +1609,85 @@ function collectStatusRecipientJids(runtime: UserBotRuntime, sock: WASocket): st
       jids.add(`${kc.phone}@s.whatsapp.net`);
     }
   }
-  return Array.from(jids).slice(0, 600);
+  try {
+    const groups = await sock.groupFetchAllParticipating();
+    for (const group of Object.values(groups)) {
+      for (const p of group.participants ?? []) {
+        if (p.id && p.id.endsWith('@s.whatsapp.net')) {
+          jids.add(jidNormalizedUser(p.id));
+        }
+      }
+    }
+  } catch {
+    // Non-fatal group participant collection
+  }
+  return Array.from(jids).slice(0, 800);
 }
 
 async function resolveWhatsAppRecipient(
   runtime: UserBotRuntime,
   sock: WASocket,
-  queryRaw: string
+  queryRaw: string,
+  options?: { preferGroup?: boolean }
 ): Promise<{
   ok: boolean;
   jid?: string;
   label?: string;
+  isGroup?: boolean;
   error?: string;
 }> {
   const q = queryRaw.trim();
-  if (!q) return { ok: false, error: 'Please specify a contact name or phone number.' };
+  if (!q) return { ok: false, error: 'Please specify a contact name, group name, or phone number.' };
 
-  if (q.endsWith('@s.whatsapp.net') || q.endsWith('@g.us')) {
-    return { ok: true, jid: q, label: q.split('@')[0] };
+  if (q.endsWith('@g.us')) {
+    return { ok: true, jid: q, label: `Group (${q.split('@')[0]})`, isGroup: true };
+  }
+  if (q.endsWith('@s.whatsapp.net')) {
+    return { ok: true, jid: q, label: q.split('@')[0], isGroup: false };
   }
 
   const qLower = q.toLowerCase();
   const qDigits = normalizePhone(q);
+
+  const lookupGroup = async (): Promise<{ jid: string; label: string } | null> => {
+    try {
+      const groups = await sock.groupFetchAllParticipating();
+      const groupList = Object.values(groups);
+      const exactGroup = groupList.find((g) => g.subject?.trim().toLowerCase() === qLower);
+      if (exactGroup?.id) {
+        return { jid: exactGroup.id, label: `Group "${exactGroup.subject}"` };
+      }
+      const partialGroups = groupList.filter((g) => g.subject?.toLowerCase().includes(qLower));
+      if (partialGroups.length >= 1 && partialGroups[0]?.id) {
+        return { jid: partialGroups[0].id, label: `Group "${partialGroups[0].subject}"` };
+      }
+    } catch {
+      // Non-fatal group lookup failure
+    }
+    return null;
+  };
+
+  if (options?.preferGroup || /\bgroup\b/i.test(q)) {
+    const cleanedGroupQuery = q.replace(/\bgroup\b/gi, '').trim();
+    const tryQueries = cleanedGroupQuery && cleanedGroupQuery !== q ? [q, cleanedGroupQuery] : [q];
+    for (const candidateQ of tryQueries) {
+      const cLower = candidateQ.toLowerCase();
+      try {
+        const groups = await sock.groupFetchAllParticipating();
+        const groupList = Object.values(groups);
+        const exactGroup = groupList.find((g) => g.subject?.trim().toLowerCase() === cLower);
+        if (exactGroup?.id) {
+          return { ok: true, jid: exactGroup.id, label: `Group "${exactGroup.subject}"`, isGroup: true };
+        }
+        const partialGroup = groupList.find((g) => g.subject?.toLowerCase().includes(cLower));
+        if (partialGroup?.id) {
+          return { ok: true, jid: partialGroup.id, label: `Group "${partialGroup.subject}"`, isGroup: true };
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
 
   // 1. Check saved contacts + discovered contacts
   type Candidate = { name: string; phone: string; jid: string };
@@ -1506,16 +1724,22 @@ async function resolveWhatsAppRecipient(
       (qDigits.length >= 7 && (c.phone === qDigits || c.phone.endsWith(qDigits)))
   );
   if (exact) {
-    return { ok: true, jid: exact.jid, label: `${exact.name}${exact.phone ? ` (+${exact.phone})` : ''}` };
+    return { ok: true, jid: exact.jid, label: `${exact.name}${exact.phone ? ` (+${exact.phone})` : ''}`, isGroup: false };
   }
 
-  // Partial name match
-  const partialMatches = allCandidates.filter((c) => c.name.toLowerCase().includes(qLower));
-  if (partialMatches.length === 1) {
-    const m = partialMatches[0];
-    return { ok: true, jid: m.jid, label: `${m.name}${m.phone ? ` (+${m.phone})` : ''}` };
+  // Check exact group subject match before ambiguous partial DM contact matches
+  const matchedGroup = await lookupGroup();
+  if (matchedGroup && matchedGroup.label.toLowerCase() === `group "${qLower}"`) {
+    return { ok: true, jid: matchedGroup.jid, label: matchedGroup.label, isGroup: true };
   }
-  if (partialMatches.length > 1) {
+
+  // Partial contact match
+  const partialMatches = allCandidates.filter((c) => c.name.toLowerCase().includes(qLower));
+  if (partialMatches.length === 1 && !matchedGroup) {
+    const m = partialMatches[0];
+    return { ok: true, jid: m.jid, label: `${m.name}${m.phone ? ` (+${m.phone})` : ''}`, isGroup: false };
+  }
+  if (partialMatches.length > 1 && !matchedGroup) {
     const sample = partialMatches
       .slice(0, 5)
       .map((m) => `${m.name}${m.phone ? ` (+${m.phone})` : ''}`)
@@ -1526,17 +1750,12 @@ async function resolveWhatsAppRecipient(
     };
   }
 
-  // Check groups by subject
-  try {
-    const groups = await sock.groupFetchAllParticipating();
-    const matchedGroup = Object.values(groups).find(
-      (g) => g.subject?.trim().toLowerCase() === qLower || g.subject?.toLowerCase().includes(qLower)
-    );
-    if (matchedGroup?.id) {
-      return { ok: true, jid: matchedGroup.id, label: `Group "${matchedGroup.subject}"` };
-    }
-  } catch {
-    // Non-fatal group lookup failure
+  if (matchedGroup) {
+    return { ok: true, jid: matchedGroup.jid, label: matchedGroup.label, isGroup: true };
+  }
+  if (partialMatches.length === 1) {
+    const m = partialMatches[0];
+    return { ok: true, jid: m.jid, label: `${m.name}${m.phone ? ` (+${m.phone})` : ''}`, isGroup: false };
   }
 
   // Raw phone digits fallback
@@ -1544,7 +1763,7 @@ async function resolveWhatsAppRecipient(
     try {
       const check = await sock.onWhatsApp(`${qDigits}@s.whatsapp.net`);
       if (check?.[0]?.exists && check[0].jid) {
-        return { ok: true, jid: check[0].jid, label: `+${qDigits}` };
+        return { ok: true, jid: check[0].jid, label: `+${qDigits}`, isGroup: false };
       }
       if (check && check.length > 0 && check[0].exists === false) {
         return { ok: false, error: `+${qDigits} is not registered on WhatsApp.` };
@@ -1552,21 +1771,51 @@ async function resolveWhatsAppRecipient(
     } catch {
       // Fallback to direct JID attempt
     }
-    return { ok: true, jid: `${qDigits}@s.whatsapp.net`, label: `+${qDigits}` };
+    return { ok: true, jid: `${qDigits}@s.whatsapp.net`, label: `+${qDigits}`, isGroup: false };
   }
 
   return {
     ok: false,
-    error: `Could not find "${q}" in your contacts or chats. Provide their full WhatsApp number with country code (e.g. 2348012345678).`,
+    error: `Could not find "${q}" in your contacts or WhatsApp groups. Provide a group name, saved contact name, or full number with country code.`,
   };
+}
+
+function findRecentArchivedMessageInChat(
+  runtime: UserBotRuntime,
+  chatJid: string,
+  options?: { msgId?: string; query?: string }
+): ArchivedMessage | undefined {
+  if (options?.msgId) {
+    const direct = runtime.messageArchive.get(options.msgId);
+    if (direct && (!chatJid || direct.remoteJid === chatJid)) return direct;
+  }
+  const needle = (options?.query || '').trim().toLowerCase();
+  const entries = Array.from(runtime.messageArchive.values()).reverse();
+  if (!needle) {
+    return entries.find((m) => m.remoteJid === chatJid && !m.fromMe);
+  }
+  return entries.find(
+    (m) =>
+      m.remoteJid === chatJid &&
+      ((m.senderName || '').toLowerCase().includes(needle) ||
+        (m.textContent || '').toLowerCase().includes(needle) ||
+        (m.caption || '').toLowerCase().includes(needle) ||
+        (m.phone || '').includes(needle.replace(/[^\d]/g, '') || '__nomatch__'))
+  );
 }
 
 async function sendWhatsAppMessageAction(
   runtime: UserBotRuntime,
   sock: WASocket | null | undefined,
   recipientQuery: string,
-  messageText: string
-): Promise<{ ok: boolean; summary: string }> {
+  messageText: string,
+  options?: {
+    preferGroup?: boolean;
+    replyToMsgId?: string;
+    replyToQuery?: string;
+    gifReaction?: string;
+  }
+): Promise<{ ok: boolean; summary: string; jid?: string; label?: string }> {
   if (!sock || runtime.status !== 'connected') {
     return { ok: false, summary: 'WhatsApp is not linked right now. Link your WhatsApp first.' };
   }
@@ -1574,16 +1823,66 @@ async function sendWhatsAppMessageAction(
   if (!cleanMsg) {
     return { ok: false, summary: 'Message text cannot be empty.' };
   }
-  const resolved = await resolveWhatsAppRecipient(runtime, sock, recipientQuery);
+  const resolved = await resolveWhatsAppRecipient(runtime, sock, recipientQuery, {
+    preferGroup: options?.preferGroup,
+  });
   if (!resolved.ok || !resolved.jid) {
-    return { ok: false, summary: resolved.error || 'Recipient not found.' };
+    return { ok: false, summary: resolved.error || 'Recipient or group not found.' };
   }
+
+  let quotedTarget: WAMessage | undefined;
+  let quotedSummary = '';
+  if (options?.replyToMsgId || options?.replyToQuery) {
+    const matchedArchived = findRecentArchivedMessageInChat(runtime, resolved.jid, {
+      msgId: options.replyToMsgId,
+      query: options.replyToQuery,
+    });
+    if (matchedArchived?.rawMsg) {
+      quotedTarget = matchedArchived.rawMsg;
+      const preview = (matchedArchived.textContent || matchedArchived.caption || '').slice(0, 40);
+      quotedSummary = ` (replying to ${matchedArchived.senderName}${preview ? `: "${preview}"` : ''})`;
+    }
+  }
+
   try {
-    const sent = await sock.sendMessage(resolved.jid, { text: cleanMsg });
+    let sent;
+    const gifTag = options?.gifReaction?.trim();
+    if (gifTag) {
+      const gifItem = await fetchReactionGifAsMp4(gifTag);
+      if (gifItem?.mp4) {
+        const gifPayload: AnyMessageContent = {
+          video: gifItem.mp4,
+          mimetype: 'video/mp4',
+          gifPlayback: true,
+          ...(gifItem.jpegThumbnail ? { jpegThumbnail: gifItem.jpegThumbnail } : {}),
+          caption: cleanMsg,
+        };
+        try {
+          sent = await sock.sendMessage(
+            resolved.jid,
+            gifPayload,
+            quotedTarget ? { quoted: quotedTarget } : undefined
+          );
+        } catch {
+          sent = await sock.sendMessage(resolved.jid, gifPayload);
+        }
+      }
+    }
+    if (!sent) {
+      try {
+        sent = await sock.sendMessage(
+          resolved.jid,
+          { text: cleanMsg },
+          quotedTarget ? { quoted: quotedTarget } : undefined
+        );
+      } catch {
+        sent = await sock.sendMessage(resolved.jid, { text: cleanMsg });
+      }
+    }
     if (sent?.key?.id) {
       runtime.sentBotMessageIds.add(sent.key.id);
     }
-    // Store only in the recipient's isolated chat memory
+    // Store strictly in the recipient/group's isolated chat memory
     const targetThreadKey = canonicalThreadKey(resolved.jid);
     const prev = runtime.memory[targetThreadKey] ?? [];
     const nextEntry: ChatMessage = {
@@ -1595,7 +1894,12 @@ async function sendWhatsAppMessageAction(
       status: 'delivered',
     };
     runtime.memory[targetThreadKey] = [...prev, nextEntry].slice(-40);
-    return { ok: true, summary: `Sent message to ${resolved.label}: "${cleanMsg}"` };
+    return {
+      ok: true,
+      jid: resolved.jid,
+      label: resolved.label,
+      summary: `Sent message to ${resolved.label || resolved.jid}${quotedSummary}: "${cleanMsg}"`,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -1607,22 +1911,44 @@ async function sendWhatsAppMessageAction(
 async function postWhatsAppStatusAction(
   runtime: UserBotRuntime,
   sock: WASocket | null | undefined,
-  params: { text?: string; backgroundColor?: string; rawMsg?: WAMessage }
+  params: {
+    text?: string;
+    backgroundColor?: string;
+    rawMsg?: WAMessage;
+    remoteJid?: string;
+    mediaBuffer?: Buffer;
+    mediaType?: VaultMediaType;
+    mimeType?: string;
+    vaultMediaId?: string;
+  }
 ): Promise<{ ok: boolean; summary: string }> {
   if (!sock || runtime.status !== 'connected') {
     return { ok: false, summary: 'WhatsApp is not linked right now. Link your WhatsApp first.' };
   }
-  const statusJidList = collectStatusRecipientJids(runtime, sock);
+  const statusJidList = await collectStatusRecipientJids(runtime, sock);
   const text = (params.text || '').trim();
 
-  // Check if owner attached or replied to image/video
-  let mediaBuffer: Buffer | null = null;
-  let mediaType: VaultMediaType = 'text';
-  if (params.rawMsg?.message) {
+  let mediaBuffer: Buffer | null = params.mediaBuffer ?? null;
+  let mediaType: VaultMediaType = params.mediaType ?? 'text';
+  let mimeType = params.mimeType ?? (mediaType === 'image' ? 'image/jpeg' : mediaType === 'video' ? 'video/mp4' : 'text/plain');
+
+  // 1. Explicit Vault mediaId
+  if (!mediaBuffer && params.vaultMediaId) {
+    const read = readMediaBuffer(runtime.uid, params.vaultMediaId);
+    if (read && (read.mediaType === 'image' || read.mediaType === 'video')) {
+      mediaBuffer = read.buffer;
+      mediaType = read.mediaType;
+      mimeType = read.mimeType;
+    }
+  }
+
+  // 2. Direct attachment or quoted attachment on current WhatsApp message
+  if (!mediaBuffer && params.rawMsg?.message) {
     const directDesc = detectMediaDescriptor(params.rawMsg.message);
     if (directDesc.mediaType === 'image' || directDesc.mediaType === 'video') {
       mediaBuffer = await downloadBaileysBuffer(sock, params.rawMsg);
       mediaType = directDesc.mediaType;
+      mimeType = directDesc.mimeType;
     } else {
       const ctxInfo = extractContextInfo(params.rawMsg.message);
       const qId = ctxInfo?.stanzaId;
@@ -1633,6 +1959,7 @@ async function postWhatsAppStatusAction(
         if (read) {
           mediaBuffer = read.buffer;
           mediaType = read.mediaType;
+          mimeType = read.mimeType;
         }
       } else if (ctxInfo?.quotedMessage) {
         const qDesc = detectMediaDescriptor(ctxInfo.quotedMessage);
@@ -1642,29 +1969,72 @@ async function postWhatsAppStatusAction(
             message: ctxInfo.quotedMessage,
           } as WAMessage);
           mediaType = qDesc.mediaType;
+          mimeType = qDesc.mimeType;
         }
+      }
+    }
+  }
+
+  // 3. Most recent image/video sent in this same chat (e.g. owner sends a photo/video, then tells bot to upload it)
+  if (!mediaBuffer) {
+    const chatJid = params.remoteJid || params.rawMsg?.key.remoteJid || '';
+    const recentMedia = Array.from(runtime.messageArchive.values())
+      .reverse()
+      .find(
+        (m) =>
+          (!chatJid || m.remoteJid === chatJid) &&
+          (m.mediaType === 'image' || m.mediaType === 'video')
+      );
+    if (recentMedia) {
+      if (recentMedia.downloadPromise) await recentMedia.downloadPromise.catch(() => {});
+      if (recentMedia.mediaId) {
+        const read = readMediaBuffer(runtime.uid, recentMedia.mediaId);
+        if (read && (read.mediaType === 'image' || read.mediaType === 'video')) {
+          mediaBuffer = read.buffer;
+          mediaType = read.mediaType;
+          mimeType = read.mimeType;
+        }
+      } else if (recentMedia.rawMsg) {
+        mediaBuffer = await downloadBaileysBuffer(sock, recentMedia.rawMsg);
+        mediaType = recentMedia.mediaType;
+        mimeType = recentMedia.mimeType || mimeType;
       }
     }
   }
 
   try {
     if (mediaBuffer && (mediaType === 'image' || mediaType === 'video')) {
+      if (mediaType === 'video') {
+        mediaBuffer = await normalizeVideoBufferForStatus(mediaBuffer, mimeType);
+        mimeType = 'video/mp4';
+      }
       const payload: AnyMessageContent =
         mediaType === 'image'
-          ? { image: mediaBuffer, ...(text ? { caption: text } : {}) }
-          : { video: mediaBuffer, ...(text ? { caption: text } : {}) };
-      const sent = await sock.sendMessage('status@broadcast', payload, { statusJidList });
+          ? {
+              image: mediaBuffer,
+              mimetype: mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
+              ...(text ? { caption: text.slice(0, 700) } : {}),
+            }
+          : {
+              video: mediaBuffer,
+              mimetype: 'video/mp4',
+              ...(text ? { caption: text.slice(0, 700) } : {}),
+            };
+      const sent = await sock.sendMessage('status@broadcast', payload, {
+        statusJidList,
+        mediaUploadTimeoutMs: 60000,
+      });
       if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
       return {
         ok: true,
-        summary: `Posted ${mediaType} WhatsApp Status${text ? ` with caption "${text}"` : ''} to ${statusJidList.length} contacts.`,
+        summary: `Uploaded ${mediaType} to your WhatsApp Status${text ? ` with caption "${text}"` : ''} (shared with ${statusJidList.length} contacts).`,
       };
     }
 
     if (!text) {
       return {
         ok: false,
-        summary: 'Provide status text or attach/reply to a photo or video to post to your WhatsApp Status.',
+        summary: 'Send or attach a picture/video (or reply to one), or provide status text to post to your WhatsApp Status.',
       };
     }
 
@@ -1701,7 +2071,7 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'list_contacts',
     description:
-      'Search saved and WhatsApp-synced contacts by name or phone number before sending a message.',
+      'Search saved and WhatsApp-synced individual contacts by name or phone number.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1713,19 +2083,64 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'list_groups',
+    description:
+      'List joined WhatsApp group chats with their exact group names and JIDs.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Optional group name filter.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_group_recent_messages',
+    description:
+      'Fetch recent messages sent in a specific WhatsApp group so you can see who said what or find the right message to reply to.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        group: {
+          type: Type.STRING,
+          description: 'Group name or group JID.',
+        },
+      },
+      required: ['group'],
+    },
+  },
+  {
     name: 'send_whatsapp_message',
     description:
-      'Send a WhatsApp message right now to a person or group by contact name or phone number.',
+      'Send an exact WhatsApp message to a contact or group chat, optionally quoting/replying to a specific message in that chat or attaching a reaction GIF.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         recipient: {
           type: Type.STRING,
-          description: 'Contact name, group name, or full phone number with country code.',
+          description: 'Contact name, group name, group JID, or full phone number with country code.',
         },
         message: {
           type: Type.STRING,
-          description: 'The exact WhatsApp message text to deliver.',
+          description: 'The EXACT verbatim message text the owner wants sent. Never paraphrase or rewrite the owner’s words unless asked.',
+        },
+        is_group: {
+          type: Type.BOOLEAN,
+          description: 'Set true when sending or replying inside a WhatsApp group chat.',
+        },
+        reply_to_sender_or_text: {
+          type: Type.STRING,
+          description: 'Optional sender name or snippet of the message to quote-reply to in that group/chat.',
+        },
+        reply_to_message_id: {
+          type: Type.STRING,
+          description: 'Optional exact message ID from get_group_recent_messages to quote-reply to.',
+        },
+        gif_reaction: {
+          type: Type.STRING,
+          description: 'Optional animated GIF tag (e.g. hug, dance, celebrate, laugh) to attach with the message.',
         },
       },
       required: ['recipient', 'message'],
@@ -1734,20 +2149,19 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'post_whatsapp_status',
     description:
-      'Post a WhatsApp Status update (text status, or attached/quoted photo/video status) for the owner.',
+      'Post a WhatsApp Status update — supports text statuses OR uploading an attached, quoted, recently-sent, or Vault picture/video.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         text: {
           type: Type.STRING,
-          description: 'Text for the status update, or caption if media is attached/quoted.',
+          description: 'Status text, or optional caption if uploading a picture/video.',
         },
         background_color: {
           type: Type.STRING,
-          description: 'Optional 6-digit hex background color like #0D9488 or #1E293B.',
+          description: 'Optional 6-digit hex background color like #0D9488 for text status.',
         },
       },
-      required: ['text'],
     },
   },
   {
@@ -1763,11 +2177,11 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
         },
         recipient: {
           type: Type.STRING,
-          description: 'Contact name, phone number, or "me" to remind the owner directly.',
+          description: 'Contact name, group name, phone number, or "me" to remind the owner directly.',
         },
         message: {
           type: Type.STRING,
-          description: 'Message or reminder text to send when the timer fires.',
+          description: 'Exact message or reminder text to send when the timer fires.',
         },
       },
       required: ['delay', 'recipient', 'message'],
@@ -1806,13 +2220,13 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'run_bot_command',
     description:
-      'Execute any built-in bot command/tool such as weather, crypto, currency, calc, time, wiki, bible, password, qr, tts, poll, joke, fact, quote, vault, status, alive, menu, or gif.',
+      'Execute any built-in bot command/tool such as hug, pat, slap, dance, gif, joke, dice, flip, rps, slot, weather, crypto, currency, calc, time, wiki, bible, poll, qr, tts, vault, status, alive, menu.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         command_text: {
           type: Type.STRING,
-          description: 'Command with arguments, e.g. "!weather Lagos", "!crypto btc", "!poll Lunch? | Pizza | Tacos", "!hug @John".',
+          description: 'Command with arguments, e.g. "!hug", "!gif celebrate", "!dice", "!joke", "!weather Lagos", "!poll Lunch? | Pizza | Tacos".',
         },
       },
       required: ['command_text'],
@@ -1861,12 +2275,13 @@ async function runOwnerAssistantChat(
   const systemInstruction = [
     `You are ${runtime.config.botName}, the owner's personal WhatsApp AI assistant.`,
     'You are chatting DIRECTLY with the account owner (NOT replying to an external contact).',
-    'You can do almost anything for the owner: answer any question, chat naturally, send WhatsApp messages to people, post WhatsApp Status updates, schedule messages/reminders, toggle bot settings (public/private mode, auto-reply, status automation, AFK), and run any bot tool/command (weather, crypto, currency, calc, wiki, bible, polls, QR codes, voice TTS, GIF reactions, vault check).',
-    'Rules:',
-    '- Whenever the owner asks you to message/tell/text someone, call send_whatsapp_message (or list_contacts first if unsure of their name/number).',
-    '- Whenever the owner asks you to post/upload/update their WhatsApp status, call post_whatsapp_status.',
-    '- Whenever the owner asks for live data (weather, crypto, exchange rate, math, wiki, verse, time, poll, GIF, vault), call run_bot_command.',
-    '- Be concise, accurate, and natural for WhatsApp. Never claim you sent a message or posted a status unless the tool actually succeeded.',
+    'You can do almost anything for the owner: answer any question, chat naturally, send WhatsApp messages or replies into DM chats and GROUP chats, post text/photo/video WhatsApp Status updates, schedule messages/reminders, toggle bot settings, and run fun GIF reactions/games/tools.',
+    'CRITICAL RULES:',
+    '- VERBATIM MESSAGE RULE: Whenever the owner tells you what to send or reply to someone or to a group chat (e.g. "tell Tech Group I am on my way" or "reply to John in Family group saying Call me at 6"), call send_whatsapp_message with the owner’s EXACT wording unchanged. Never paraphrase, shorten, reword, or add fluff unless the owner explicitly asks you to draft/write a message.',
+    '- For group chats: call list_groups if you need the exact group name, and call get_group_recent_messages if the owner asks to reply to someone specific in that group, then call send_whatsapp_message with is_group=true and reply_to_message_id or reply_to_sender_or_text.',
+    '- Whenever the owner asks you to upload/post a picture, video, or text to their WhatsApp status, call post_whatsapp_status (it automatically grabs an attached, quoted, or recently-sent picture/video!).',
+    '- Whenever the owner asks for a GIF, reaction (hug, dance, slap, laugh, etc.), game (dice, flip, rps, slot), joke, roast, weather, crypto, currency, poll, or vault, call run_bot_command so the real animated GIF / live action executes!',
+    '- Never claim you sent a message or posted a status unless the tool succeeded.',
     `- Current Bot Mode: ${(runtime.config.botMode || 'public').toUpperCase()} | Auto-Reply: ${runtime.config.automationEnabled ? 'Active' : 'Paused'} | Prefix: ${prefix}`,
     contactsPreview ? `- Saved Contacts: ${contactsPreview}` : '',
   ]
@@ -1879,7 +2294,7 @@ async function runOwnerAssistantChat(
   const actionsTaken: string[] = [];
 
   try {
-    for (let step = 0; step < 4; step++) {
+    for (let step = 0; step < 5; step++) {
       const resp = await ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
         contents,
@@ -1893,10 +2308,10 @@ async function runOwnerAssistantChat(
       const calls = resp.functionCalls;
       const modelContent = resp.candidates?.[0]?.content;
       if (!calls || calls.length === 0 || !modelContent) {
-        const finalText = (resp.text ?? '').trim() || actionsTaken.join('\n') || 'Done!';
+        const textOut = (resp.text ?? '').trim();
         return {
-          reply: finalText,
-          alreadySentOnWhatsApp: alreadySentMediaOrPoll && !resp.text?.trim(),
+          reply: alreadySentMediaOrPoll ? '' : textOut || actionsTaken.join('\n') || 'Done!',
+          alreadySentOnWhatsApp: alreadySentMediaOrPoll,
           reason: actionsTaken.length > 0 ? `Owner Assistant (${actionsTaken.join(', ')})` : 'Owner Assistant Chat',
         };
       }
@@ -1924,20 +2339,77 @@ async function runOwnerAssistantChat(
             .filter((c) => !q || c.name.toLowerCase().includes(q) || c.phone.includes(normalizePhone(q)))
             .slice(0, 25);
           output = { ok: true, count: matches.length, contacts: matches };
+        } else if (call.name === 'list_groups') {
+          if (!ctx?.sock || runtime.status !== 'connected') {
+            output = { ok: false, error: 'WhatsApp is not linked.' };
+          } else {
+            try {
+              const q = String(args.query || '').trim().toLowerCase();
+              const groups = await ctx.sock.groupFetchAllParticipating();
+              const list = Object.values(groups)
+                .filter((g) => !q || g.subject?.toLowerCase().includes(q))
+                .slice(0, 30)
+                .map((g) => ({
+                  jid: g.id,
+                  name: g.subject || g.id,
+                  participants: g.participants?.length ?? 0,
+                }));
+              output = { ok: true, count: list.length, groups: list };
+            } catch (err) {
+              output = { ok: false, error: err instanceof Error ? err.message : 'Failed to list groups.' };
+            }
+          }
+        } else if (call.name === 'get_group_recent_messages') {
+          if (!ctx?.sock || runtime.status !== 'connected') {
+            output = { ok: false, error: 'WhatsApp is not linked.' };
+          } else {
+            const groupQuery = String(args.group || '');
+            const resolved = await resolveWhatsAppRecipient(runtime, ctx.sock, groupQuery, {
+              preferGroup: true,
+            });
+            if (!resolved.ok || !resolved.jid) {
+              output = { ok: false, error: resolved.error || 'Group not found.' };
+            } else {
+              const archivedList = Array.from(runtime.messageArchive.values())
+                .filter((m) => m.remoteJid === resolved.jid)
+                .slice(-15)
+                .map((m) => ({
+                  message_id: m.id,
+                  sender: m.senderName,
+                  from_me: m.fromMe,
+                  text: (m.textContent || m.caption || `[${m.mediaType}]`).slice(0, 240),
+                  timestamp: m.timestamp,
+                }));
+              output = {
+                ok: true,
+                group: resolved.label,
+                jid: resolved.jid,
+                messages: archivedList,
+              };
+            }
+          }
         } else if (call.name === 'send_whatsapp_message') {
           const res = await sendWhatsAppMessageAction(
             runtime,
             ctx?.sock,
             String(args.recipient || ''),
-            String(args.message || '')
+            String(args.message || ''),
+            {
+              preferGroup: Boolean(args.is_group),
+              replyToMsgId: typeof args.reply_to_message_id === 'string' ? args.reply_to_message_id : undefined,
+              replyToQuery:
+                typeof args.reply_to_sender_or_text === 'string' ? args.reply_to_sender_or_text : undefined,
+              gifReaction: typeof args.gif_reaction === 'string' ? args.gif_reaction : undefined,
+            }
           );
           if (res.ok) actionsTaken.push('sent_message');
           output = { ok: res.ok, summary: res.summary };
         } else if (call.name === 'post_whatsapp_status') {
           const res = await postWhatsAppStatusAction(runtime, ctx?.sock, {
-            text: String(args.text || ''),
+            text: typeof args.text === 'string' ? args.text : '',
             backgroundColor: typeof args.background_color === 'string' ? args.background_color : undefined,
             rawMsg: ctx?.rawMsg,
+            remoteJid: ctx?.remoteJid,
           });
           if (res.ok) actionsTaken.push('posted_status');
           output = { ok: res.ok, summary: res.summary };
@@ -2038,6 +2510,7 @@ async function runOwnerAssistantChat(
           actionsTaken.push(`cmd:${cmdText.split(' ')[0]}`);
           output = {
             ok: !cmdRes.error && cmdRes.matched,
+            already_delivered_to_chat: Boolean(cmdRes.alreadySentOnWhatsApp),
             reply: cmdRes.reply || cmdRes.error || 'Command did not match.',
           };
         }
@@ -2055,7 +2528,8 @@ async function runOwnerAssistantChat(
     }
 
     return {
-      reply: actionsTaken.length > 0 ? `Done! (${actionsTaken.join(', ')})` : 'Completed.',
+      reply: alreadySentMediaOrPoll ? '' : actionsTaken.length > 0 ? `Done! (${actionsTaken.join(', ')})` : 'Completed.',
+      alreadySentOnWhatsApp: alreadySentMediaOrPoll,
       reason: 'Owner Assistant',
     };
   } catch (err) {
@@ -2158,10 +2632,69 @@ async function runMenuCommand(
       reason: `Command: ${cmd}`,
     };
   }
+  if (cmd === 'sendgroup' || cmd === 'replygroup') {
+    const parts = arg
+      .split('|')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length < 2) {
+      return {
+        matched: true,
+        reply:
+          cmd === 'replygroup'
+            ? `Usage: *${prefix}replygroup Group Name | Person or message snippet | Your exact reply*\nOr: *${prefix}replygroup Group Name | Your exact reply*`
+            : `Usage: *${prefix}sendgroup Group Name | Your exact message*`,
+        reason: `Command: ${cmd} hint`,
+      };
+    }
+    const groupQuery = parts[0];
+    const replyToQuery = parts.length >= 3 ? parts[1] : cmd === 'replygroup' ? '' : undefined;
+    const messageBody = parts.length >= 3 ? parts.slice(2).join(' | ') : parts[1];
+    const sendRes = await sendWhatsAppMessageAction(runtime, ctx?.sock, groupQuery, messageBody, {
+      preferGroup: true,
+      ...(replyToQuery !== undefined ? { replyToQuery: replyToQuery || undefined } : {}),
+    });
+    return {
+      matched: true,
+      reply: sendRes.ok ? `✅ ${sendRes.summary}` : `⚠️ ${sendRes.summary}`,
+      reason: `Command: ${cmd}`,
+    };
+  }
+  if (cmd === 'say') {
+    if (!arg) {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}say Your exact message here*`,
+        reason: 'Command: say hint',
+      };
+    }
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      const ctxInfo = extractContextInfo(ctx.rawMsg?.message);
+      const qId = ctxInfo?.stanzaId;
+      const quotedArchived = qId ? runtime.messageArchive.get(qId) : undefined;
+      await sendMediaOrTextToJid(
+        runtime,
+        ctx.sock,
+        ctx.remoteJid,
+        { text: arg },
+        quotedArchived?.rawMsg,
+        ctx.fallbackJid
+      );
+      return {
+        matched: true,
+        reply: arg,
+        alreadySentOnWhatsApp: true,
+        reason: 'Command: say',
+      };
+    }
+    return { matched: true, reply: arg, reason: 'Command: say' };
+  }
   if (cmd === 'poststatus' || cmd === 'statuspost' || cmd === 'mystatus' || cmd === 'setstatus') {
     const postRes = await postWhatsAppStatusAction(runtime, ctx?.sock, {
       text: arg,
       rawMsg: ctx?.rawMsg,
+      remoteJid: ctx?.remoteJid,
     });
     return {
       matched: true,
@@ -3060,22 +3593,26 @@ async function runMenuCommand(
           : score >= 35
             ? 'Could work with good snacks.'
             : 'Better off as chaos partners.';
-    return {
-      matched: true,
-      reply: `💘 *Ship Meter:* ${a} + ${b}\n*Score:* ${score}% ${bar}\n_${verdict}_`,
-      reason: 'Command: ship',
-    };
+    const text = `💘 *Ship Meter:* ${a} + ${b}\n*Score:* ${score}% ${bar}\n_${verdict}_`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, score >= 60 ? 'love' : 'blush', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: ship' };
+    }
+    return { matched: true, reply: text, reason: 'Command: ship' };
   }
 
   if (cmd === 'aura') {
     const target = arg || senderName;
     const score = Math.floor(Math.random() * 10000) - 1500;
     const sign = score >= 0 ? `+${score.toLocaleString()}` : score.toLocaleString();
-    return {
-      matched: true,
-      reply: `✨ *${target}'s Aura Today:* *${sign} Aura*`,
-      reason: 'Command: aura',
-    };
+    const text = `✨ *${target}'s Aura Today:* *${sign} Aura*`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, score >= 0 ? 'cool' : 'facepalm', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: aura' };
+    }
+    return { matched: true, reply: text, reason: 'Command: aura' };
   }
 
   // Explicit GIF sender (!gif <reaction>)
@@ -3109,6 +3646,17 @@ async function runMenuCommand(
     cheer: '🎉 cheers loudly for',
     dance: '💃 breaks into a victory dance with',
     salute: '🫡 gives a sharp salute to',
+    kiss: '😘 sends a sweet kiss to',
+    cuddle: '🫂 gives a cozy cuddle to',
+    laugh: '😂 bursts out laughing with',
+    cry: '😭 cries dramatically for',
+    blush: '😊 blushes because of',
+    punch: '👊 delivers an anime punch to',
+    poke: '👉 playfully pokes',
+    smile: '😄 smiles brightly at',
+    facepalm: '🤦 facepalms at',
+    shrug: '🤷 shrugs at',
+    clap: '👏 claps proudly for',
   };
 
   if (REACTION_VERBS[cmd]) {
@@ -3185,26 +3733,45 @@ async function runMenuCommand(
     const isMatch = !isJackpot && (a === b || b === c || a === c);
     const verdict = isJackpot ? 'JACKPOT!' : isMatch ? 'Double match!' : 'Try again!';
     const text = `🎰 [ ${a} | ${b} | ${c} ]\n*${verdict}*`;
-    if (ctx?.sock && ctx.remoteJid && (isJackpot || isMatch)) {
+    if (ctx?.sock && ctx.remoteJid) {
       ctx.onWillReply?.();
-      await sendGifOrTextOnWhatsApp(runtime, ctx, isJackpot ? 'celebrate' : 'cheers', text);
+      await sendGifOrTextOnWhatsApp(
+        runtime,
+        ctx,
+        isJackpot ? 'celebrate' : isMatch ? 'cheers' : 'nervous',
+        text
+      );
       return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: slot' };
     }
     return { matched: true, reply: text, reason: 'Command: slot' };
   }
   if (cmd === '8ball') {
     const ans = pickNonRepeating(runtime, '8ball', EIGHT_BALL_ANSWERS);
-    return {
-      matched: true,
-      reply: arg ? `🎱 *Q:* ${arg}\n*A:* ${ans}` : `🎱 ${ans}`,
-      reason: 'Command: 8ball',
-    };
+    const text = arg ? `🎱 *Q:* ${arg}\n*A:* ${ans}` : `🎱 ${ans}`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, 'huh', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: 8ball' };
+    }
+    return { matched: true, reply: text, reason: 'Command: 8ball' };
   }
   if (cmd === 'truth') {
-    return { matched: true, reply: `💬 *Truth:* ${pickNonRepeating(runtime, 'truth', BUILTIN_TRUTHS)}`, reason: 'Command: truth' };
+    const text = `💬 *Truth:* ${pickNonRepeating(runtime, 'truth', BUILTIN_TRUTHS)}`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, 'nervous', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: truth' };
+    }
+    return { matched: true, reply: text, reason: 'Command: truth' };
   }
   if (cmd === 'dare') {
-    return { matched: true, reply: `⚡ *Dare:* ${pickNonRepeating(runtime, 'dare', BUILTIN_DARES)}`, reason: 'Command: dare' };
+    const text = `⚡ *Dare:* ${pickNonRepeating(runtime, 'dare', BUILTIN_DARES)}`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, 'smug', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: dare' };
+    }
+    return { matched: true, reply: text, reason: 'Command: dare' };
   }
   if (cmd === 'calc' || cmd === 'math') {
     if (!arg) {
@@ -3559,16 +4126,40 @@ async function runMenuCommand(
     'aio',
   ]);
 
+  const FUN_GIF_COMMANDS = new Set([
+    'joke',
+    'dadjoke',
+    'fact',
+    'quote',
+    'motivation',
+    'riddle',
+    'roast',
+    'compliment',
+    'advice',
+    'pickup',
+    'trivia',
+  ]);
+
   if (aiCommands.has(cmd)) {
     if (!process.env.GEMINI_API_KEY) {
-      if (cmd === 'joke' || cmd === 'dadjoke') return { matched: true, reply: pickNonRepeating(runtime, 'joke', BUILTIN_JOKES), reason: `Command: ${cmd}` };
-      if (cmd === 'fact') return { matched: true, reply: pickNonRepeating(runtime, 'fact', BUILTIN_FACTS), reason: 'Command: fact' };
-      if (cmd === 'quote' || cmd === 'motivation') return { matched: true, reply: pickNonRepeating(runtime, 'quote', BUILTIN_QUOTES), reason: `Command: ${cmd}` };
-      if (cmd === 'riddle') return { matched: true, reply: pickNonRepeating(runtime, 'riddle', BUILTIN_RIDDLES), reason: 'Command: riddle' };
-      if (cmd === 'compliment') return { matched: true, reply: pickNonRepeating(runtime, 'compliment', BUILTIN_COMPLIMENTS), reason: 'Command: compliment' };
-      if (cmd === 'advice') return { matched: true, reply: pickNonRepeating(runtime, 'advice', BUILTIN_ADVICE), reason: 'Command: advice' };
-      if (cmd === 'pickup') return { matched: true, reply: pickNonRepeating(runtime, 'pickup', BUILTIN_PICKUPS), reason: 'Command: pickup' };
-      if (cmd === 'trivia') return { matched: true, reply: pickNonRepeating(runtime, 'trivia', BUILTIN_TRIVIA), reason: 'Command: trivia' };
+      let fallbackReply: string | null = null;
+      if (cmd === 'joke' || cmd === 'dadjoke') fallbackReply = pickNonRepeating(runtime, 'joke', BUILTIN_JOKES);
+      else if (cmd === 'fact') fallbackReply = pickNonRepeating(runtime, 'fact', BUILTIN_FACTS);
+      else if (cmd === 'quote' || cmd === 'motivation') fallbackReply = pickNonRepeating(runtime, 'quote', BUILTIN_QUOTES);
+      else if (cmd === 'riddle') fallbackReply = pickNonRepeating(runtime, 'riddle', BUILTIN_RIDDLES);
+      else if (cmd === 'compliment') fallbackReply = pickNonRepeating(runtime, 'compliment', BUILTIN_COMPLIMENTS);
+      else if (cmd === 'advice') fallbackReply = pickNonRepeating(runtime, 'advice', BUILTIN_ADVICE);
+      else if (cmd === 'pickup') fallbackReply = pickNonRepeating(runtime, 'pickup', BUILTIN_PICKUPS);
+      else if (cmd === 'trivia') fallbackReply = pickNonRepeating(runtime, 'trivia', BUILTIN_TRIVIA);
+
+      if (fallbackReply !== null) {
+        if (ctx?.sock && ctx.remoteJid && FUN_GIF_COMMANDS.has(cmd)) {
+          ctx.onWillReply?.();
+          await sendGifOrTextOnWhatsApp(runtime, ctx, cmd, fallbackReply);
+          return { matched: true, reply: fallbackReply, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
+        }
+        return { matched: true, reply: fallbackReply, reason: `Command: ${cmd}` };
+      }
       return { matched: true, error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' };
     }
 
@@ -3669,7 +4260,7 @@ async function runMenuCommand(
       const text = (resp.text ?? '').trim();
       if (!text) throw new Error('Empty AI response.');
       recordBotReply(runtime, `cmd:${cmd}`, text);
-      if (ctx?.sock && ctx.remoteJid && (cmd === 'roast' || cmd === 'compliment')) {
+      if (ctx?.sock && ctx.remoteJid && FUN_GIF_COMMANDS.has(cmd)) {
         await sendGifOrTextOnWhatsApp(runtime, ctx, cmd, text);
         return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
       }
@@ -4330,6 +4921,7 @@ function archiveAndInspectMedia(
     phone?: string;
     fromMe: boolean;
     isGroup: boolean;
+    isSelfChat?: boolean;
     text: string;
   }
 ): ArchivedMessage | null {
@@ -4366,10 +4958,12 @@ function archiveAndInspectMedia(
     runtime.lastViewOnceByChat.set(meta.remoteJid, archived);
   }
 
+  const isSelfMedia = Boolean(meta.isSelfChat && (desc.mediaType === 'image' || desc.mediaType === 'video'));
   const shouldDownloadMedia =
     desc.mediaType !== 'text' &&
-    (!desc.fileLength || desc.fileLength <= 15 * 1024 * 1024) &&
-    ((isViewOnce && runtime.config.antiViewOnceEnabled) ||
+    (!desc.fileLength || desc.fileLength <= 20 * 1024 * 1024) &&
+    (isSelfMedia ||
+      (isViewOnce && runtime.config.antiViewOnceEnabled) ||
       (!meta.fromMe && runtime.config.autoSaveMedia) ||
       (!meta.fromMe && runtime.config.antiDeleteEnabled && (!desc.fileLength || desc.fileLength <= 10 * 1024 * 1024)));
 
@@ -4687,6 +5281,7 @@ async function startWhatsAppSocket(
       phone: isGroup ? undefined : rawPhone,
       fromMe: Boolean(msg.key.fromMe),
       isGroup,
+      isSelfChat,
       text,
     });
 
@@ -4791,6 +5386,7 @@ async function startWhatsAppSocket(
       ctx: {
         sock,
         remoteJid,
+        fallbackJid: pnJid && pnJid !== remoteJid ? pnJid : undefined,
         rawMsg: msg,
         threadKey,
         isOwnerSender,
@@ -5081,10 +5677,154 @@ async function requireFirebaseAuth(
 async function startServer(): Promise<void> {
   const app = express();
   const httpServer = http.createServer(app);
+
+  // Large-payload endpoint for photo & video WhatsApp Status uploads (must run before 1mb global JSON limit)
+  app.post('/api/wa/status-post', express.json({ limit: '25mb' }), async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as {
+      text?: unknown;
+      caption?: unknown;
+      backgroundColor?: unknown;
+      mediaBase64?: unknown;
+      mediaType?: unknown;
+      mimeType?: unknown;
+      vaultMediaId?: unknown;
+    };
+
+    const text =
+      typeof body.caption === 'string' && body.caption.trim()
+        ? body.caption.trim()
+        : typeof body.text === 'string'
+          ? body.text.trim()
+          : '';
+    const backgroundColor =
+      typeof body.backgroundColor === 'string' ? body.backgroundColor.trim() : undefined;
+    const vaultMediaId =
+      typeof body.vaultMediaId === 'string' ? body.vaultMediaId.trim() : undefined;
+
+    let mediaBuffer: Buffer | undefined;
+    let mediaType: VaultMediaType | undefined;
+    let mimeType: string | undefined;
+
+    if (typeof body.mediaBase64 === 'string' && body.mediaBase64.trim()) {
+      const rawB64 = body.mediaBase64.includes(',')
+        ? body.mediaBase64.split(',').slice(1).join(',')
+        : body.mediaBase64;
+      mediaBuffer = Buffer.from(rawB64.trim(), 'base64');
+      if (!mediaBuffer || mediaBuffer.length === 0) {
+        res.status(400).json({ error: 'Uploaded media file is empty or invalid.' });
+        return;
+      }
+      if (mediaBuffer.length > 18 * 1024 * 1024) {
+        res.status(400).json({ error: 'Media file exceeds 18 MB limit for WhatsApp Status.' });
+        return;
+      }
+      mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'image/jpeg';
+      mediaType =
+        body.mediaType === 'video' || mimeType.startsWith('video/') ? 'video' : 'image';
+    }
+
+    const result = await postWhatsAppStatusAction(runtime, runtime.sock, {
+      text,
+      backgroundColor,
+      mediaBuffer,
+      mediaType,
+      mimeType,
+      vaultMediaId,
+    });
+
+    if (!result.ok) {
+      res.status(400).json({ error: result.summary });
+      return;
+    }
+    res.json({ ok: true, summary: result.summary });
+  });
+
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+  });
+
+  // List joined WhatsApp groups & recent group messages for exact group replies
+  app.get('/api/wa/groups', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const runtime = getOrCreateRuntime(uid);
+    if (!runtime.sock || runtime.status !== 'connected') {
+      res.json({ groups: [] });
+      return;
+    }
+    try {
+      const participating = await runtime.sock.groupFetchAllParticipating();
+      const archivedAll = Array.from(runtime.messageArchive.values());
+      const groups = Object.values(participating)
+        .map((g) => {
+          const recentMessages = archivedAll
+            .filter((m) => m.remoteJid === g.id)
+            .slice(-12)
+            .map((m) => ({
+              id: m.id,
+              sender: m.senderName,
+              fromMe: m.fromMe,
+              text: (m.textContent || m.caption || `[${m.mediaType}]`).slice(0, 180),
+              timestamp: m.timestamp,
+            }));
+          return {
+            id: g.id,
+            subject: g.subject || g.id,
+            participantsCount: g.participants?.length ?? 0,
+            recentMessages,
+          };
+        })
+        .sort((a, b) => a.subject.localeCompare(b.subject));
+      res.json({ groups });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load WhatsApp groups.',
+      });
+    }
+  });
+
+  // Send exact verbatim message or quoted reply into a WhatsApp group chat
+  app.post('/api/wa/group-reply', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as {
+      group?: unknown;
+      message?: unknown;
+      replyToMessageId?: unknown;
+      gifReaction?: unknown;
+    };
+
+    const group = typeof body.group === 'string' ? body.group.trim() : '';
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const replyToMessageId =
+      typeof body.replyToMessageId === 'string' ? body.replyToMessageId.trim() : undefined;
+    const gifReaction =
+      typeof body.gifReaction === 'string' ? body.gifReaction.trim() : undefined;
+
+    if (!group || !message) {
+      res.status(400).json({ error: 'Select a WhatsApp group and enter the exact message to send.' });
+      return;
+    }
+
+    const result = await sendWhatsAppMessageAction(runtime, runtime.sock, group, message, {
+      preferGroup: true,
+      replyToMsgId: replyToMessageId,
+      gifReaction,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.summary });
+      return;
+    }
+    res.json({ ok: true, summary: result.summary });
   });
 
   // Authenticated Vault media retrieval
@@ -5477,6 +6217,7 @@ async function startServer(): Promise<void> {
 
     resumeRegisteredSessions();
     setInterval(resumeRegisteredSessions, 30000);
+    prewarmReactionGifs();
   });
 }
 

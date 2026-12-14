@@ -8,6 +8,7 @@ import {
   Mic,
   ShieldCheck,
   Trash2,
+  Upload,
   Video,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
@@ -16,9 +17,11 @@ import type { BotConfig, VaultItem, VaultItemKind } from '../types/bot';
 interface VaultViewProps {
   config: BotConfig;
   vaultItems: VaultItem[];
+  waConnected?: boolean;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onDeleteItem: (item: VaultItem) => Promise<void>;
   onClearVault: () => Promise<void>;
+  onPostToStatus?: (item: VaultItem, caption?: string) => Promise<{ summary: string }>;
 }
 
 type VaultFilter = 'all' | VaultItemKind;
@@ -158,11 +161,44 @@ function VaultMediaPreview({
 export default function VaultView({
   config,
   vaultItems,
+  waConnected = false,
   onUpdateConfig,
   onDeleteItem,
   onClearVault,
+  onPostToStatus,
 }: VaultViewProps) {
   const [filter, setFilter] = useState<VaultFilter>('all');
+  const [postingId, setPostingId] = useState<string | null>(null);
+  const [statusFeedbackById, setStatusFeedbackById] = useState<
+    Record<string, { type: 'ok' | 'err'; text: string }>
+  >({});
+
+  async function handlePostVaultItem(item: VaultItem) {
+    if (!onPostToStatus || postingId) return;
+    setPostingId(item.id);
+    setStatusFeedbackById((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    try {
+      const res = await onPostToStatus(item, item.caption || item.textContent || undefined);
+      setStatusFeedbackById((prev) => ({
+        ...prev,
+        [item.id]: { type: 'ok', text: res.summary },
+      }));
+    } catch (err) {
+      setStatusFeedbackById((prev) => ({
+        ...prev,
+        [item.id]: {
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Unable to upload to WhatsApp Status.',
+        },
+      }));
+    } finally {
+      setPostingId(null);
+    }
+  }
 
   const deletedCount = vaultItems.filter((i) => i.kind === 'deleted').length;
   const viewOnceCount = vaultItems.filter((i) => i.kind === 'view_once').length;
@@ -361,12 +397,44 @@ export default function VaultView({
               )}
 
               {item.mediaId && (
-                <VaultMediaPreview
-                  mediaId={item.mediaId}
-                  mediaType={item.mediaType}
-                  mimeType={item.mimeType}
-                  contactName={item.contactName}
-                />
+                <div className="space-y-2.5">
+                  <VaultMediaPreview
+                    mediaId={item.mediaId}
+                    mediaType={item.mediaType}
+                    mimeType={item.mimeType}
+                    contactName={item.contactName}
+                  />
+
+                  {onPostToStatus && (item.mediaType === 'image' || item.mediaType === 'video') && (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={!waConnected || postingId === item.id}
+                        onClick={() => void handlePostVaultItem(item)}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#6EF7D2]/15 hover:bg-[#6EF7D2]/25 border border-[#6EF7D2]/40 disabled:opacity-50 text-xs font-semibold text-[#6EF7D2] transition-colors cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {postingId === item.id
+                          ? 'Posting to Status...'
+                          : !waConnected
+                            ? 'Link WhatsApp to Post Status'
+                            : 'Post to Status'}
+                      </button>
+
+                      {statusFeedbackById[item.id] && (
+                        <p
+                          className={`text-xs ${
+                            statusFeedbackById[item.id].type === 'ok'
+                              ? 'text-emerald-300'
+                              : 'text-red-300'
+                          }`}
+                        >
+                          {statusFeedbackById[item.id].text}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ))

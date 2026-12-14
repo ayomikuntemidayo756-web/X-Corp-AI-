@@ -115,3 +115,35 @@ export interface PendingWhatsAppEvent {
   logEntry: ActivityLogEntry;
   skipThread?: boolean;
 }
+
+export interface WhatsAppGroupMessagePreview {
+  id: string;
+  sender: string;
+  fromMe: boolean;
+  text: string;
+  timestamp: string;
+}
+
+export interface WhatsAppGroupInfo {
+  id: string;
+  subject: string;
+  participantsCount: number;
+  recentMessages: WhatsAppGroupMessagePreview[];
+}
+
+export interface PostWhatsAppStatusPayload {
+  text?: string;
+  caption?: string;
+  backgroundColor?: string;
+  mediaBase64?: string;
+  mediaType?: 'image' | 'video';
+  mimeType?: string;
+  vaultMediaId?: string;
+}
+
+export interface SendGroupReplyPayload {
+  group: string;
+  message: string;
+  replyToMessageId?: string;
+  gifReaction?: string;
+}
