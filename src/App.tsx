@@ -174,8 +174,8 @@ export default function App() {
       try {
         const headers = await getAuthHeaders();
         const memory: Record<string, ChatMessage[]> = {};
-        for (const [contactName, thread] of Object.entries(threads)) {
-          memory[contactName] = thread.messages;
+        for (const [threadId, thread] of Object.entries(threads)) {
+          memory[thread.id || threadId] = thread.messages;
         }
         await fetch('/api/sync-config', {
           method: 'POST',
@@ -198,11 +198,13 @@ export default function App() {
       const headers = await getAuthHeaders();
       const res = await fetch('/api/wa/status', { headers });
       if (!res.ok) return;
-      const data = (await res.json()) as WhatsAppLinkStatus & {
-        events?: PendingWhatsAppEvent[];
-        vaultItems?: VaultItem[];
-        configPatch?: Partial<BotConfig>;
-      };
+      const data = await readApiJson<
+        WhatsAppLinkStatus & {
+          events?: PendingWhatsAppEvent[];
+          vaultItems?: VaultItem[];
+          configPatch?: Partial<BotConfig>;
+        }
+      >(res);
 
       setWaStatus({
         status: data.status,
@@ -224,8 +226,11 @@ export default function App() {
       if (Array.isArray(data.vaultItems) && data.vaultItems.length > 0) {
         await persistVaultItems(current.uid, data.vaultItems);
       }
-    } catch {
-      // Transient polling failures retry on next tick
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('permission') || msg.includes('Firestore Error')) {
+        setLoadError('Database permission error while saving WhatsApp activity. Check rules or sign in again.');
+      }
     }
   }, [getAuthHeaders]);
 
@@ -254,9 +259,18 @@ export default function App() {
 
   async function handleUpdateConfig(patch: Partial<BotConfig>) {
     if (!user) return;
+    const prev = config;
     const next = { ...config, ...patch };
     setConfig(next);
-    await saveBotConfig(user.uid, next);
+    try {
+      await saveBotConfig(user.uid, next);
+      setLoadError(null);
+    } catch (err) {
+      setConfig(prev);
+      setLoadError(
+        err instanceof Error ? err.message : 'Unable to save settings change to database.'
+      );
+    }
   }
 
   async function handleAddContact(data: {
@@ -352,7 +366,11 @@ export default function App() {
         // Non-fatal if already removed
       }
     }
-    await deleteVaultItemDoc(user.uid, item.id);
+    try {
+      await deleteVaultItemDoc(user.uid, item.id);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to delete vault item.');
+    }
   }
 
   async function handleClearVault() {
@@ -375,7 +393,11 @@ export default function App() {
         // Non-fatal
       }
     }
-    await clearVaultDocs(user.uid);
+    try {
+      await clearVaultDocs(user.uid);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to clear vault items.');
+    }
   }
 
   if (!authReady) {

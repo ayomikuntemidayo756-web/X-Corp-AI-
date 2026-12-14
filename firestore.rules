@@ -210,10 +210,10 @@ service cloud.firestore {
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId) && settingId == 'bot' && isOwner(userId)
           && isValidBotSettings(incoming(), userId)
-          && incoming().ownerUid == existing().ownerUid
+          && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid)
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
+            'ownerUid', 'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
             'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText',
             'useConversationMemory', 'ignoreGroupPattern', 'menuEnabled',
             'menuPrefix', 'autoReplyPrivateChats', 'autoReplyGroups', 'botMode',
@@ -221,6 +221,7 @@ service cloud.firestore {
             'autoSaveMedia', 'autoViewStatus', 'autoReactStatus', 'statusReactEmoji',
             'updatedAt'
           ]);
+        allow delete: if isValidId(userId) && settingId == 'bot' && isOwner(userId);
       }
 
       match /contacts/{contactId} {

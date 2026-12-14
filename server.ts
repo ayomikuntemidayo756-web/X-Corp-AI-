@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import express from 'express';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pino from 'pino';
@@ -29,7 +31,7 @@ import makeWASocket, {
   type WAMessage,
   type WASocket,
 } from '@whiskeysockets/baileys';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   ActivityLogEntry,
   ApprovedContact,
@@ -119,7 +121,10 @@ const MENU_COMMANDS = [
   { command: 'afk', description: 'Set Away/AFK auto-notice message (owner)', category: 'Core' },
   { command: 'status', description: 'Check bot mode & recovery protections', category: 'Core' },
 
-  // AI Realm
+  // AI Realm & Direct Assistant
+  { command: 'bot', description: 'Tell the bot to do anything (!bot text John hi)', category: 'AI Realm' },
+  { command: 'send', description: 'Send a WhatsApp message (!send Name | message)', category: 'Core' },
+  { command: 'poststatus', description: 'Post a WhatsApp Status (text or quoted media)', category: 'Core' },
   { command: 'ai', description: 'Ask AI anything (!ai explain quantum physics)', category: 'AI Realm' },
   { command: 'gemini', description: 'Direct Gemini AI assistant', category: 'AI Realm' },
   { command: 'summarize', description: 'Summarize recent chat or quoted text', category: 'AI Realm' },
@@ -193,15 +198,16 @@ const MENU_COMMANDS = [
   { command: 'dare', description: 'Get a harmless Dare challenge', category: 'Fun & Games' },
   { command: 'ship', description: 'Check compatibility score (!ship Alice & Bob)', category: 'Fun & Games' },
   { command: 'aura', description: 'Check your daily aura vibe score', category: 'Fun & Games' },
-  { command: 'hug', description: 'Send a warm hug reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'pat', description: 'Send a headpat reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'slap', description: 'Send a playful slap reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'wave', description: 'Wave hello (reply or @tag)', category: 'Reactions' },
-  { command: 'wink', description: 'Send a wink reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'highfive', description: 'Send a high-five reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'cheer', description: 'Send a cheer reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'dance', description: 'Celebrate with a dance reaction', category: 'Reactions' },
-  { command: 'salute', description: 'Send a salute reaction', category: 'Reactions' },
+  { command: 'hug', description: 'Send an animated hug GIF reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'pat', description: 'Send an animated headpat GIF reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'slap', description: 'Send an animated slap GIF reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'wave', description: 'Send an animated wave GIF (reply or @tag)', category: 'Reactions' },
+  { command: 'wink', description: 'Send an animated wink GIF (reply or @tag)', category: 'Reactions' },
+  { command: 'highfive', description: 'Send an animated high-five GIF (reply or @tag)', category: 'Reactions' },
+  { command: 'cheer', description: 'Send an animated cheer GIF (reply or @tag)', category: 'Reactions' },
+  { command: 'dance', description: 'Send an animated dance GIF celebration', category: 'Reactions' },
+  { command: 'salute', description: 'Send an animated salute GIF reaction', category: 'Reactions' },
+  { command: 'gif', description: 'Send any reaction GIF (!gif happy, laugh, clap...)', category: 'Reactions' },
 ];
 
 const BUILTIN_JOKES = [
@@ -589,6 +595,14 @@ function pickNonRepeating(runtime: UserBotRuntime, poolKey: string, arr: string[
   return arr[idx];
 }
 
+function canonicalThreadKey(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 100);
+  return cleaned || 'unknown_chat';
+}
+
 function recordBotReply(runtime: UserBotRuntime, key: string, replyText: string): void {
   const clean = replyText.trim();
   if (!clean) return;
@@ -602,15 +616,15 @@ function recordBotReply(runtime: UserBotRuntime, key: string, replyText: string)
 }
 
 function getRecentRepliesHint(runtime: UserBotRuntime, key: string): string {
+  // Strictly scoped to this single chat key so different contacts never leak context across chats
   const history = runtime.recentBotReplies.get(key) ?? [];
-  const globalRecent = runtime.recentBotReplies.get('__global__') ?? [];
-  const combined = Array.from(new Set([...history.slice(-5), ...globalRecent.slice(-3)])).slice(-6);
-  if (combined.length === 0) return '';
+  const scoped = Array.from(new Set(history.slice(-6)));
+  if (scoped.length === 0) return '';
   return (
-    'Anti-repetition rule: NEVER repeat, reuse, or closely paraphrase any of your previous replies listed below. ' +
-    'Even if the user asks a similar question, choose fresh phrasing, a new angle, or new content every time.\n' +
-    'Recent replies already sent (DO NOT repeat these):\n' +
-    combined.map((r) => `- ${r.replace(/\n+/g, ' ').slice(0, 160)}`).join('\n')
+    'Anti-repetition rule: NEVER repeat, reuse, or closely paraphrase any of your previous replies in this chat listed below. ' +
+    'Choose fresh phrasing every time.\n' +
+    'Recent replies in this chat (DO NOT repeat these):\n' +
+    scoped.map((r) => `- ${r.replace(/\n+/g, ' ').slice(0, 160)}`).join('\n')
   );
 }
 
@@ -1160,10 +1174,20 @@ interface CommandExecutionContext {
   rawMsg?: WAMessage;
   threadKey: string;
   isOwnerSender?: boolean;
+  isSelfChat?: boolean;
   onWillReply?: () => void;
 }
 
 const OWNER_ONLY_COMMANDS = new Set([
+  'bot',
+  'do',
+  'send',
+  'msg',
+  'dm',
+  'poststatus',
+  'statuspost',
+  'mystatus',
+  'setstatus',
   'mode',
   'setprefix',
   'antidelete',
@@ -1236,6 +1260,813 @@ function applyRuntimeConfigPatch(runtime: UserBotRuntime, patch: Partial<BotConf
   saveRuntimeCache(runtime);
 }
 
+const VALID_GIF_REACTIONS = new Set([
+  'airkiss', 'angrystare', 'bite', 'bleh', 'blush', 'brofist', 'celebrate', 'cheers',
+  'clap', 'confused', 'cool', 'cry', 'cuddle', 'dance', 'drool', 'evillaugh',
+  'facepalm', 'handhold', 'happy', 'headbang', 'hug', 'huh', 'kiss', 'laugh',
+  'lick', 'love', 'mad', 'nervous', 'no', 'nom', 'nosebleed', 'nuzzle', 'nyah',
+  'pat', 'peek', 'pinch', 'poke', 'pout', 'punch', 'roll', 'run', 'sad',
+  'scared', 'shout', 'shrug', 'shy', 'sigh', 'sing', 'sip', 'slap', 'sleep',
+  'slowclap', 'smack', 'smile', 'smug', 'sneeze', 'sorry', 'stare', 'stop',
+  'surprised', 'sweat', 'thumbsup', 'tickle', 'tired', 'wave', 'wink', 'woah',
+  'yawn', 'yay', 'yes',
+]);
+
+const REACTION_GIF_ALIASES: Record<string, string> = {
+  highfive: 'brofist',
+  cheer: 'celebrate',
+  salute: 'thumbsup',
+  joke: 'laugh',
+  dadjoke: 'laugh',
+  dice: 'roll',
+  flip: 'happy',
+  slot_win: 'celebrate',
+  slot_match: 'yay',
+  rps_win: 'cheers',
+  roast: 'smug',
+  compliment: 'blush',
+};
+
+const reactionGifMp4Cache = new Map<string, Buffer[]>();
+
+function convertGifToMp4Buffer(gifBuffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const tmpIn = path.join(os.tmpdir(), `xcorp_${id}.gif`);
+    const tmpOut = path.join(os.tmpdir(), `xcorp_${id}.mp4`);
+    fs.promises
+      .writeFile(tmpIn, gifBuffer)
+      .then(() => {
+        execFile(
+          'ffmpeg',
+          [
+            '-y',
+            '-i',
+            tmpIn,
+            '-movflags',
+            'faststart',
+            '-pix_fmt',
+            'yuv420p',
+            '-vf',
+            'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            '28',
+            '-t',
+            '6',
+            '-an',
+            tmpOut,
+          ],
+          { timeout: 8000 },
+          async (err, _stdout, stderr) => {
+            try {
+              if (err) {
+                reject(new Error(stderr || err.message));
+                return;
+              }
+              const mp4 = await fs.promises.readFile(tmpOut);
+              resolve(mp4);
+            } catch (readErr) {
+              reject(readErr);
+            } finally {
+              fs.promises.unlink(tmpIn).catch(() => {});
+              fs.promises.unlink(tmpOut).catch(() => {});
+            }
+          }
+        );
+      })
+      .catch(reject);
+  });
+}
+
+async function fetchReactionGifAsMp4(rawTag: string): Promise<Buffer | null> {
+  const mapped = REACTION_GIF_ALIASES[rawTag.toLowerCase()] ?? rawTag.toLowerCase();
+  const tag = VALID_GIF_REACTIONS.has(mapped) ? mapped : 'happy';
+
+  const cachedPool = reactionGifMp4Cache.get(tag) ?? [];
+  if (cachedPool.length >= 2) {
+    // Rotate cached variants immediately for sub-10ms delivery
+    const picked = cachedPool[Math.floor(Math.random() * cachedPool.length)];
+    // Refresh one new variant lazily in the background if under 4
+    if (cachedPool.length < 4) {
+      void fetchFreshReactionGif(tag).catch(() => {});
+    }
+    return picked;
+  }
+
+  const fresh = await fetchFreshReactionGif(tag);
+  if (fresh) return fresh;
+  return cachedPool[0] ?? null;
+}
+
+async function fetchFreshReactionGif(tag: string): Promise<Buffer | null> {
+  try {
+    const apiRes = await fetch(`https://api.otakugifs.xyz/gif?reaction=${encodeURIComponent(tag)}`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!apiRes.ok) return null;
+    const payload = (await apiRes.json()) as { url?: string };
+    if (!payload.url) return null;
+
+    const gifRes = await fetch(payload.url, { signal: AbortSignal.timeout(5000) });
+    if (!gifRes.ok) return null;
+    const gifBuf = Buffer.from(await gifRes.arrayBuffer());
+    if (gifBuf.length === 0 || gifBuf.length > 5 * 1024 * 1024) return null;
+
+    const mp4Buf = await convertGifToMp4Buffer(gifBuf);
+    if (!mp4Buf || mp4Buf.length === 0) return null;
+
+    const pool = reactionGifMp4Cache.get(tag) ?? [];
+    const nextPool = [...pool, mp4Buf].slice(-4);
+    reactionGifMp4Cache.set(tag, nextPool);
+    if (reactionGifMp4Cache.size > 40) {
+      const oldestKey = reactionGifMp4Cache.keys().next().value;
+      if (oldestKey) reactionGifMp4Cache.delete(oldestKey);
+    }
+    return mp4Buf;
+  } catch {
+    return null;
+  }
+}
+
+async function sendGifOrTextOnWhatsApp(
+  runtime: UserBotRuntime,
+  ctx: CommandExecutionContext | undefined,
+  reactionTag: string,
+  captionText: string,
+  mentions?: string[]
+): Promise<boolean> {
+  if (!ctx?.sock || !ctx.remoteJid) return false;
+  try {
+    const mp4 = await fetchReactionGifAsMp4(reactionTag);
+    if (mp4) {
+      await sendMediaOrTextToJid(
+        runtime,
+        ctx.sock,
+        ctx.remoteJid,
+        {
+          video: mp4,
+          gifPlayback: true,
+          caption: captionText,
+          ...(mentions && mentions.length > 0 ? { mentions } : {}),
+        },
+        ctx.rawMsg
+      );
+      return true;
+    }
+  } catch {
+    // Fall back cleanly to text if GIF conversion or send fails
+  }
+  await sendMediaOrTextToJid(
+    runtime,
+    ctx.sock,
+    ctx.remoteJid,
+    {
+      text: captionText,
+      ...(mentions && mentions.length > 0 ? { mentions } : {}),
+    },
+    ctx.rawMsg
+  );
+  return true;
+}
+
+function collectStatusRecipientJids(runtime: UserBotRuntime, sock: WASocket): string[] {
+  const jids = new Set<string>();
+  const ownJid = getOwnWhatsAppJid(sock);
+  if (ownJid) jids.add(ownJid);
+  for (const c of runtime.contacts) {
+    const digits = normalizePhone(c.phone);
+    if (digits.length >= 7) jids.add(`${digits}@s.whatsapp.net`);
+  }
+  for (const kc of runtime.knownContacts.values()) {
+    if (kc.jid && kc.jid.endsWith('@s.whatsapp.net')) {
+      jids.add(jidNormalizedUser(kc.jid));
+    } else if (kc.phone && kc.phone.length >= 7) {
+      jids.add(`${kc.phone}@s.whatsapp.net`);
+    }
+  }
+  return Array.from(jids).slice(0, 600);
+}
+
+async function resolveWhatsAppRecipient(
+  runtime: UserBotRuntime,
+  sock: WASocket,
+  queryRaw: string
+): Promise<{
+  ok: boolean;
+  jid?: string;
+  label?: string;
+  error?: string;
+}> {
+  const q = queryRaw.trim();
+  if (!q) return { ok: false, error: 'Please specify a contact name or phone number.' };
+
+  if (q.endsWith('@s.whatsapp.net') || q.endsWith('@g.us')) {
+    return { ok: true, jid: q, label: q.split('@')[0] };
+  }
+
+  const qLower = q.toLowerCase();
+  const qDigits = normalizePhone(q);
+
+  // 1. Check saved contacts + discovered contacts
+  type Candidate = { name: string; phone: string; jid: string };
+  const allCandidates: Candidate[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const c of runtime.contacts) {
+    const phone = normalizePhone(c.phone);
+    const jid = phone ? `${phone}@s.whatsapp.net` : '';
+    if (!jid) continue;
+    if (!seenKeys.has(jid)) {
+      seenKeys.add(jid);
+      allCandidates.push({ name: c.name, phone, jid });
+    }
+  }
+  for (const kc of runtime.knownContacts.values()) {
+    const phone = normalizePhone(kc.phone);
+    const jid = kc.jid?.endsWith('@s.whatsapp.net')
+      ? jidNormalizedUser(kc.jid)
+      : phone
+        ? `${phone}@s.whatsapp.net`
+        : '';
+    if (!jid) continue;
+    if (!seenKeys.has(jid)) {
+      seenKeys.add(jid);
+      allCandidates.push({ name: kc.name, phone, jid });
+    }
+  }
+
+  // Exact name or exact phone match first
+  const exact = allCandidates.find(
+    (c) =>
+      c.name.trim().toLowerCase() === qLower ||
+      (qDigits.length >= 7 && (c.phone === qDigits || c.phone.endsWith(qDigits)))
+  );
+  if (exact) {
+    return { ok: true, jid: exact.jid, label: `${exact.name}${exact.phone ? ` (+${exact.phone})` : ''}` };
+  }
+
+  // Partial name match
+  const partialMatches = allCandidates.filter((c) => c.name.toLowerCase().includes(qLower));
+  if (partialMatches.length === 1) {
+    const m = partialMatches[0];
+    return { ok: true, jid: m.jid, label: `${m.name}${m.phone ? ` (+${m.phone})` : ''}` };
+  }
+  if (partialMatches.length > 1) {
+    const sample = partialMatches
+      .slice(0, 5)
+      .map((m) => `${m.name}${m.phone ? ` (+${m.phone})` : ''}`)
+      .join(', ');
+    return {
+      ok: false,
+      error: `Multiple contacts match "${q}": ${sample}. Please specify the full name or phone number.`,
+    };
+  }
+
+  // Check groups by subject
+  try {
+    const groups = await sock.groupFetchAllParticipating();
+    const matchedGroup = Object.values(groups).find(
+      (g) => g.subject?.trim().toLowerCase() === qLower || g.subject?.toLowerCase().includes(qLower)
+    );
+    if (matchedGroup?.id) {
+      return { ok: true, jid: matchedGroup.id, label: `Group "${matchedGroup.subject}"` };
+    }
+  } catch {
+    // Non-fatal group lookup failure
+  }
+
+  // Raw phone digits fallback
+  if (qDigits.length >= 7 && qDigits.length <= 15) {
+    try {
+      const check = await sock.onWhatsApp(`${qDigits}@s.whatsapp.net`);
+      if (check?.[0]?.exists && check[0].jid) {
+        return { ok: true, jid: check[0].jid, label: `+${qDigits}` };
+      }
+      if (check && check.length > 0 && check[0].exists === false) {
+        return { ok: false, error: `+${qDigits} is not registered on WhatsApp.` };
+      }
+    } catch {
+      // Fallback to direct JID attempt
+    }
+    return { ok: true, jid: `${qDigits}@s.whatsapp.net`, label: `+${qDigits}` };
+  }
+
+  return {
+    ok: false,
+    error: `Could not find "${q}" in your contacts or chats. Provide their full WhatsApp number with country code (e.g. 2348012345678).`,
+  };
+}
+
+async function sendWhatsAppMessageAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  recipientQuery: string,
+  messageText: string
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now. Link your WhatsApp first.' };
+  }
+  const cleanMsg = messageText.trim();
+  if (!cleanMsg) {
+    return { ok: false, summary: 'Message text cannot be empty.' };
+  }
+  const resolved = await resolveWhatsAppRecipient(runtime, sock, recipientQuery);
+  if (!resolved.ok || !resolved.jid) {
+    return { ok: false, summary: resolved.error || 'Recipient not found.' };
+  }
+  try {
+    const sent = await sock.sendMessage(resolved.jid, { text: cleanMsg });
+    if (sent?.key?.id) {
+      runtime.sentBotMessageIds.add(sent.key.id);
+    }
+    // Store only in the recipient's isolated chat memory
+    const targetThreadKey = canonicalThreadKey(resolved.jid);
+    const prev = runtime.memory[targetThreadKey] ?? [];
+    const nextEntry: ChatMessage = {
+      id: makeId('msg'),
+      role: 'owner',
+      text: cleanMsg,
+      timestamp: new Date().toISOString(),
+      engine: 'manual',
+      status: 'delivered',
+    };
+    runtime.memory[targetThreadKey] = [...prev, nextEntry].slice(-40);
+    return { ok: true, summary: `Sent message to ${resolved.label}: "${cleanMsg}"` };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Failed to send to ${resolved.label}: ${err instanceof Error ? err.message : 'Unknown error'}`,
+    };
+  }
+}
+
+async function postWhatsAppStatusAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: { text?: string; backgroundColor?: string; rawMsg?: WAMessage }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now. Link your WhatsApp first.' };
+  }
+  const statusJidList = collectStatusRecipientJids(runtime, sock);
+  const text = (params.text || '').trim();
+
+  // Check if owner attached or replied to image/video
+  let mediaBuffer: Buffer | null = null;
+  let mediaType: VaultMediaType = 'text';
+  if (params.rawMsg?.message) {
+    const directDesc = detectMediaDescriptor(params.rawMsg.message);
+    if (directDesc.mediaType === 'image' || directDesc.mediaType === 'video') {
+      mediaBuffer = await downloadBaileysBuffer(sock, params.rawMsg);
+      mediaType = directDesc.mediaType;
+    } else {
+      const ctxInfo = extractContextInfo(params.rawMsg.message);
+      const qId = ctxInfo?.stanzaId;
+      const archived = qId ? runtime.messageArchive.get(qId) : undefined;
+      if (archived?.downloadPromise) await archived.downloadPromise.catch(() => {});
+      if (archived?.mediaId && (archived.mediaType === 'image' || archived.mediaType === 'video')) {
+        const read = readMediaBuffer(runtime.uid, archived.mediaId);
+        if (read) {
+          mediaBuffer = read.buffer;
+          mediaType = read.mediaType;
+        }
+      } else if (ctxInfo?.quotedMessage) {
+        const qDesc = detectMediaDescriptor(ctxInfo.quotedMessage);
+        if (qDesc.mediaType === 'image' || qDesc.mediaType === 'video') {
+          mediaBuffer = await downloadBaileysBuffer(sock, {
+            key: { remoteJid: params.rawMsg.key.remoteJid || '', id: qId || makeId('stpost') },
+            message: ctxInfo.quotedMessage,
+          } as WAMessage);
+          mediaType = qDesc.mediaType;
+        }
+      }
+    }
+  }
+
+  try {
+    if (mediaBuffer && (mediaType === 'image' || mediaType === 'video')) {
+      const payload: AnyMessageContent =
+        mediaType === 'image'
+          ? { image: mediaBuffer, ...(text ? { caption: text } : {}) }
+          : { video: mediaBuffer, ...(text ? { caption: text } : {}) };
+      const sent = await sock.sendMessage('status@broadcast', payload, { statusJidList });
+      if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+      return {
+        ok: true,
+        summary: `Posted ${mediaType} WhatsApp Status${text ? ` with caption "${text}"` : ''} to ${statusJidList.length} contacts.`,
+      };
+    }
+
+    if (!text) {
+      return {
+        ok: false,
+        summary: 'Provide status text or attach/reply to a photo or video to post to your WhatsApp Status.',
+      };
+    }
+
+    const bgHex =
+      params.backgroundColor && /^#[0-9a-fA-F]{6}$/.test(params.backgroundColor)
+        ? params.backgroundColor
+        : '#0D9488';
+
+    const sent = await sock.sendMessage(
+      'status@broadcast',
+      {
+        text: text.slice(0, 700),
+      },
+      {
+        statusJidList,
+        backgroundColor: bgHex,
+        font: 1,
+      }
+    );
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+    return {
+      ok: true,
+      summary: `Posted text WhatsApp Status: "${text.slice(0, 120)}" (shared with ${statusJidList.length} contacts).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Failed to post WhatsApp Status: ${err instanceof Error ? err.message : 'Unknown error'}`,
+    };
+  }
+}
+
+const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
+  {
+    name: 'list_contacts',
+    description:
+      'Search saved and WhatsApp-synced contacts by name or phone number before sending a message.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Optional name or partial phone number to search for.',
+        },
+      },
+    },
+  },
+  {
+    name: 'send_whatsapp_message',
+    description:
+      'Send a WhatsApp message right now to a person or group by contact name or phone number.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        recipient: {
+          type: Type.STRING,
+          description: 'Contact name, group name, or full phone number with country code.',
+        },
+        message: {
+          type: Type.STRING,
+          description: 'The exact WhatsApp message text to deliver.',
+        },
+      },
+      required: ['recipient', 'message'],
+    },
+  },
+  {
+    name: 'post_whatsapp_status',
+    description:
+      'Post a WhatsApp Status update (text status, or attached/quoted photo/video status) for the owner.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        text: {
+          type: Type.STRING,
+          description: 'Text for the status update, or caption if media is attached/quoted.',
+        },
+        background_color: {
+          type: Type.STRING,
+          description: 'Optional 6-digit hex background color like #0D9488 or #1E293B.',
+        },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'schedule_whatsapp_message',
+    description:
+      'Schedule a reminder or delayed WhatsApp message to be sent after a delay (e.g. "10m", "1h", "30s").',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        delay: {
+          type: Type.STRING,
+          description: 'Delay duration like 30s, 10m, or 2h (max 24h).',
+        },
+        recipient: {
+          type: Type.STRING,
+          description: 'Contact name, phone number, or "me" to remind the owner directly.',
+        },
+        message: {
+          type: Type.STRING,
+          description: 'Message or reminder text to send when the timer fires.',
+        },
+      },
+      required: ['delay', 'recipient', 'message'],
+    },
+  },
+  {
+    name: 'update_bot_settings',
+    description:
+      'Update bot controls such as public/private mode, auto-reply toggle, status view/react, or AFK away message.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        bot_mode: {
+          type: Type.STRING,
+          description: 'Set "public" or "private".',
+        },
+        automation_enabled: {
+          type: Type.BOOLEAN,
+          description: 'Enable or pause automatic replies to other contacts.',
+        },
+        auto_view_status: {
+          type: Type.BOOLEAN,
+          description: 'Turn auto-viewing contacts WhatsApp statuses on/off.',
+        },
+        auto_react_status: {
+          type: Type.BOOLEAN,
+          description: 'Turn auto-reacting to WhatsApp statuses on/off.',
+        },
+        afk_message: {
+          type: Type.STRING,
+          description: 'Set AFK away auto-message, or "off" to clear AFK.',
+        },
+      },
+    },
+  },
+  {
+    name: 'run_bot_command',
+    description:
+      'Execute any built-in bot command/tool such as weather, crypto, currency, calc, time, wiki, bible, password, qr, tts, poll, joke, fact, quote, vault, status, alive, menu, or gif.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        command_text: {
+          type: Type.STRING,
+          description: 'Command with arguments, e.g. "!weather Lagos", "!crypto btc", "!poll Lunch? | Pizza | Tacos", "!hug @John".',
+        },
+      },
+      required: ['command_text'],
+    },
+  },
+];
+
+async function runOwnerAssistantChat(
+  runtime: UserBotRuntime,
+  userMessage: string,
+  startedAt: number,
+  ctx?: CommandExecutionContext
+): Promise<{
+  reply: string;
+  alreadySentOnWhatsApp?: boolean;
+  reason: string;
+  error?: string;
+}> {
+  if (!process.env.GEMINI_API_KEY) {
+    return {
+      reply: '',
+      reason: 'Missing GEMINI_API_KEY',
+      error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+    };
+  }
+
+  const threadKey = ctx?.threadKey || 'owner_assistant';
+  const prefix = runtime.config.menuPrefix || '!';
+  const historyTurns = (runtime.memory[threadKey] ?? [])
+    .slice(-8)
+    .map((m) => ({
+      role: m.role === 'bot' ? ('model' as const) : ('user' as const),
+      parts: [{ text: m.text.slice(0, 600) }],
+    }));
+
+  const contents: Array<{ role: 'user' | 'model'; parts: any[] }> = [
+    ...historyTurns,
+    { role: 'user', parts: [{ text: userMessage }] },
+  ];
+
+  const contactsPreview = Array.from(runtime.contacts)
+    .slice(0, 25)
+    .map((c) => `${c.name}${c.phone ? ` (+${c.phone})` : ''}`)
+    .join(', ');
+
+  const systemInstruction = [
+    `You are ${runtime.config.botName}, the owner's personal WhatsApp AI assistant.`,
+    'You are chatting DIRECTLY with the account owner (NOT replying to an external contact).',
+    'You can do almost anything for the owner: answer any question, chat naturally, send WhatsApp messages to people, post WhatsApp Status updates, schedule messages/reminders, toggle bot settings (public/private mode, auto-reply, status automation, AFK), and run any bot tool/command (weather, crypto, currency, calc, wiki, bible, polls, QR codes, voice TTS, GIF reactions, vault check).',
+    'Rules:',
+    '- Whenever the owner asks you to message/tell/text someone, call send_whatsapp_message (or list_contacts first if unsure of their name/number).',
+    '- Whenever the owner asks you to post/upload/update their WhatsApp status, call post_whatsapp_status.',
+    '- Whenever the owner asks for live data (weather, crypto, exchange rate, math, wiki, verse, time, poll, GIF, vault), call run_bot_command.',
+    '- Be concise, accurate, and natural for WhatsApp. Never claim you sent a message or posted a status unless the tool actually succeeded.',
+    `- Current Bot Mode: ${(runtime.config.botMode || 'public').toUpperCase()} | Auto-Reply: ${runtime.config.automationEnabled ? 'Active' : 'Paused'} | Prefix: ${prefix}`,
+    contactsPreview ? `- Saved Contacts: ${contactsPreview}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  ctx?.onWillReply?.();
+
+  let alreadySentMediaOrPoll = false;
+  const actionsTaken: string[] = [];
+
+  try {
+    for (let step = 0; step < 4; step++) {
+      const resp = await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          tools: [{ functionDeclarations: OWNER_ASSISTANT_TOOLS }],
+        },
+      });
+
+      const calls = resp.functionCalls;
+      const modelContent = resp.candidates?.[0]?.content;
+      if (!calls || calls.length === 0 || !modelContent) {
+        const finalText = (resp.text ?? '').trim() || actionsTaken.join('\n') || 'Done!';
+        return {
+          reply: finalText,
+          alreadySentOnWhatsApp: alreadySentMediaOrPoll && !resp.text?.trim(),
+          reason: actionsTaken.length > 0 ? `Owner Assistant (${actionsTaken.join(', ')})` : 'Owner Assistant Chat',
+        };
+      }
+
+      contents.push(modelContent as { role: 'user' | 'model'; parts: any[] });
+      const toolResponseParts: any[] = [];
+
+      for (const call of calls) {
+        const args = (call.args ?? {}) as Record<string, unknown>;
+        let output: Record<string, unknown> = { ok: false, result: 'Unknown tool' };
+
+        if (call.name === 'list_contacts') {
+          const q = String(args.query || '').trim().toLowerCase();
+          const combined = new Map<string, { name: string; phone: string }>();
+          for (const c of runtime.contacts) {
+            const p = normalizePhone(c.phone);
+            combined.set(p || c.name.toLowerCase(), { name: c.name, phone: p });
+          }
+          for (const kc of runtime.knownContacts.values()) {
+            const p = normalizePhone(kc.phone);
+            const k = p || kc.name.toLowerCase();
+            if (!combined.has(k)) combined.set(k, { name: kc.name, phone: p });
+          }
+          const matches = Array.from(combined.values())
+            .filter((c) => !q || c.name.toLowerCase().includes(q) || c.phone.includes(normalizePhone(q)))
+            .slice(0, 25);
+          output = { ok: true, count: matches.length, contacts: matches };
+        } else if (call.name === 'send_whatsapp_message') {
+          const res = await sendWhatsAppMessageAction(
+            runtime,
+            ctx?.sock,
+            String(args.recipient || ''),
+            String(args.message || '')
+          );
+          if (res.ok) actionsTaken.push('sent_message');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'post_whatsapp_status') {
+          const res = await postWhatsAppStatusAction(runtime, ctx?.sock, {
+            text: String(args.text || ''),
+            backgroundColor: typeof args.background_color === 'string' ? args.background_color : undefined,
+            rawMsg: ctx?.rawMsg,
+          });
+          if (res.ok) actionsTaken.push('posted_status');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'schedule_whatsapp_message') {
+          const delayStr = String(args.delay || '10m');
+          const recipient = String(args.recipient || 'me');
+          const msgText = String(args.message || '').trim();
+          const m = delayStr.match(/^(\d+)\s*(s|sec|secs|m|min|mins|h|hr|hrs)/i);
+          if (!m || !msgText) {
+            output = { ok: false, summary: 'Specify a valid delay (e.g. 10m) and message.' };
+          } else {
+            const amt = Number(m[1]);
+            const unit = m[2].toLowerCase();
+            const mult = unit.startsWith('h') ? 3600000 : unit.startsWith('m') ? 60000 : 1000;
+            const delayMs = Math.min(24 * 3600000, Math.max(2000, amt * mult));
+            const targetSock = ctx?.sock;
+            if (!targetSock || runtime.status !== 'connected') {
+              output = { ok: false, summary: 'WhatsApp must be connected to schedule messages.' };
+            } else {
+              let resolvedJid = ctx?.remoteJid || getOwnWhatsAppJid(targetSock);
+              let resolvedLabel = 'you';
+              if (recipient.toLowerCase() !== 'me' && recipient.toLowerCase() !== 'self') {
+                const resolved = await resolveWhatsAppRecipient(runtime, targetSock, recipient);
+                if (!resolved.ok || !resolved.jid) {
+                  output = { ok: false, summary: resolved.error || 'Recipient not found.' };
+                  toolResponseParts.push({
+                    functionResponse: { id: call.id, name: call.name, response: output },
+                  });
+                  continue;
+                }
+                resolvedJid = resolved.jid;
+                resolvedLabel = resolved.label || recipient;
+              }
+              const timer = setTimeout(async () => {
+                runtime.activeReminders.delete(timer);
+                if (runtime.sock !== targetSock || runtime.status !== 'connected') return;
+                try {
+                  const textOut = resolvedLabel === 'you' ? `⏰ *Reminder:* ${msgText}` : msgText;
+                  const sent = await targetSock.sendMessage(resolvedJid, { text: textOut });
+                  if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+                } catch {
+                  // Non-fatal scheduled send error
+                }
+              }, delayMs);
+              runtime.activeReminders.add(timer);
+              actionsTaken.push('scheduled_message');
+              output = {
+                ok: true,
+                summary: `Scheduled message to ${resolvedLabel} in ${amt}${unit[0]}: "${msgText}"`,
+              };
+            }
+          }
+        } else if (call.name === 'update_bot_settings') {
+          const patch: Partial<BotConfig> = {};
+          const changes: string[] = [];
+          if (args.bot_mode === 'public' || args.bot_mode === 'private') {
+            patch.botMode = args.bot_mode;
+            changes.push(`mode=${args.bot_mode}`);
+          }
+          if (typeof args.automation_enabled === 'boolean') {
+            patch.automationEnabled = args.automation_enabled;
+            changes.push(`autoReply=${args.automation_enabled}`);
+          }
+          if (typeof args.auto_view_status === 'boolean') {
+            patch.autoViewStatus = args.auto_view_status;
+            changes.push(`autoViewStatus=${args.auto_view_status}`);
+          }
+          if (typeof args.auto_react_status === 'boolean') {
+            patch.autoReactStatus = args.auto_react_status;
+            changes.push(`autoReactStatus=${args.auto_react_status}`);
+          }
+          if (typeof args.afk_message === 'string') {
+            if (args.afk_message.trim().toLowerCase() === 'off') {
+              runtime.afkReason = null;
+              runtime.afkSince = null;
+              runtime.afkRepliedChats.clear();
+              changes.push('afk=off');
+            } else if (args.afk_message.trim()) {
+              runtime.afkReason = args.afk_message.trim();
+              runtime.afkSince = Date.now();
+              runtime.afkRepliedChats.clear();
+              changes.push('afk=on');
+            }
+            saveRuntimeCache(runtime);
+          }
+          if (Object.keys(patch).length > 0) {
+            applyRuntimeConfigPatch(runtime, patch);
+          }
+          actionsTaken.push('updated_settings');
+          output = { ok: true, summary: `Updated bot settings (${changes.join(', ') || 'saved'}).` };
+        } else if (call.name === 'run_bot_command') {
+          let cmdText = String(args.command_text || '').trim();
+          if (cmdText && !['!', '.', '/', '#'].includes(cmdText[0])) {
+            cmdText = `${prefix}${cmdText}`;
+          }
+          const cmdRes = await runMenuCommand(runtime, cmdText, 'Owner', startedAt, ctx);
+          if (cmdRes.alreadySentOnWhatsApp) alreadySentMediaOrPoll = true;
+          actionsTaken.push(`cmd:${cmdText.split(' ')[0]}`);
+          output = {
+            ok: !cmdRes.error && cmdRes.matched,
+            reply: cmdRes.reply || cmdRes.error || 'Command did not match.',
+          };
+        }
+
+        toolResponseParts.push({
+          functionResponse: {
+            id: call.id,
+            name: call.name,
+            response: output,
+          },
+        });
+      }
+
+      contents.push({ role: 'user', parts: toolResponseParts });
+    }
+
+    return {
+      reply: actionsTaken.length > 0 ? `Done! (${actionsTaken.join(', ')})` : 'Completed.',
+      reason: 'Owner Assistant',
+    };
+  } catch (err) {
+    return {
+      reply: '',
+      reason: 'Owner Assistant error',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 async function runMenuCommand(
   runtime: UserBotRuntime,
   message: string,
@@ -1279,6 +2110,64 @@ async function runMenuCommand(
 
   if (cmd === 'menu' || cmd === 'help' || cmd === 'commands') {
     return { matched: true, reply: buildMenuText(runtime), reason: 'Bot Menu requested' };
+  }
+  if (cmd === 'bot' || cmd === 'do') {
+    if (!arg) {
+      return {
+        matched: true,
+        reply: `Tell me anything to do, e.g. *${prefix}bot send John Hello I'm running late* or *${prefix}bot post status Feeling blessed today!*`,
+        reason: `Command: ${cmd} hint`,
+      };
+    }
+    const assistantRes = await runOwnerAssistantChat(runtime, arg, startedAt, ctx);
+    if (assistantRes.error) {
+      return { matched: true, error: assistantRes.error };
+    }
+    return {
+      matched: true,
+      reply: assistantRes.reply,
+      alreadySentOnWhatsApp: assistantRes.alreadySentOnWhatsApp,
+      reason: assistantRes.reason,
+    };
+  }
+  if (cmd === 'send' || cmd === 'msg' || cmd === 'dm') {
+    const sepIdx = arg.indexOf('|');
+    let targetQuery = '';
+    let messageBody = '';
+    if (sepIdx !== -1) {
+      targetQuery = arg.slice(0, sepIdx).trim();
+      messageBody = arg.slice(sepIdx + 1).trim();
+    } else {
+      const firstSpace = arg.indexOf(' ');
+      if (firstSpace !== -1) {
+        targetQuery = arg.slice(0, firstSpace).trim();
+        messageBody = arg.slice(firstSpace + 1).trim();
+      }
+    }
+    if (!targetQuery || !messageBody) {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}send Name or Number | Your message*\nExample: *${prefix}send John | Hey, I'll call you in 10 mins!*`,
+        reason: `Command: ${cmd} hint`,
+      };
+    }
+    const sendRes = await sendWhatsAppMessageAction(runtime, ctx?.sock, targetQuery, messageBody);
+    return {
+      matched: true,
+      reply: sendRes.ok ? `✅ ${sendRes.summary}` : `⚠️ ${sendRes.summary}`,
+      reason: `Command: ${cmd}`,
+    };
+  }
+  if (cmd === 'poststatus' || cmd === 'statuspost' || cmd === 'mystatus' || cmd === 'setstatus') {
+    const postRes = await postWhatsAppStatusAction(runtime, ctx?.sock, {
+      text: arg,
+      rawMsg: ctx?.rawMsg,
+    });
+    return {
+      matched: true,
+      reply: postRes.ok ? `✅ ${postRes.summary}` : `⚠️ ${postRes.summary}`,
+      reason: `Command: ${cmd}`,
+    };
   }
   if (cmd === 'ping') {
     const ms = Math.max(1, Date.now() - startedAt);
@@ -2189,7 +3078,27 @@ async function runMenuCommand(
     };
   }
 
-  // Playful Reaction commands
+  // Explicit GIF sender (!gif <reaction>)
+  if (cmd === 'gif') {
+    const tag = arg.split(/\s+/)[0]?.toLowerCase() || 'happy';
+    if (tag === 'list' || tag === 'help') {
+      const sampleTags = Array.from(VALID_GIF_REACTIONS).slice(0, 35).join(', ');
+      return {
+        matched: true,
+        reply: `🎞️ *Available GIF Reactions:*\n${sampleTags}...\n\nExample: *${prefix}gif celebrate*`,
+        reason: 'Command: gif list',
+      };
+    }
+    const line = `🎞️ *${tag}*`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, tag, line);
+      return { matched: true, reply: line, alreadySentOnWhatsApp: true, reason: `Command: gif ${tag}` };
+    }
+    return { matched: true, reply: line, reason: `Command: gif ${tag}` };
+  }
+
+  // Playful Reaction commands (with animated WhatsApp GIF playback)
   const REACTION_VERBS: Record<string, string> = {
     hug: '🤗 sends a warm hug to',
     pat: '🫳 gently pats',
@@ -2206,8 +3115,9 @@ async function runMenuCommand(
     const targetJid = extractTargetParticipant(ctx?.rawMsg, arg);
     const targetLabel = targetJid ? `@${targetJid.split('@')[0]}` : arg || 'everyone';
     const line = `*${senderName}* ${REACTION_VERBS[cmd]} *${targetLabel}*!`;
-    if (ctx?.sock && ctx.remoteJid && targetJid) {
-      await sendMediaOrTextToJid(runtime, ctx.sock, ctx.remoteJid, { text: line, mentions: [targetJid] }, ctx.rawMsg);
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, cmd, line, targetJid ? [targetJid] : undefined);
       return { matched: true, reply: line, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
     }
     return { matched: true, reply: line, reason: `Command: ${cmd}` };
@@ -2215,11 +3125,23 @@ async function runMenuCommand(
 
   if (cmd === 'dice' || cmd === 'roll') {
     const roll = Math.floor(Math.random() * 6) + 1;
-    return { matched: true, reply: `🎲 You rolled a *${roll}*!`, reason: 'Command: dice' };
+    const text = `🎲 *${senderName}* rolled a *${roll}*!`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, 'roll', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: dice' };
+    }
+    return { matched: true, reply: text, reason: 'Command: dice' };
   }
   if (cmd === 'flip' || cmd === 'coin') {
     const side = Math.random() < 0.5 ? 'Heads' : 'Tails';
-    return { matched: true, reply: `🪙 Coin landed on *${side}*!`, reason: 'Command: flip' };
+    const text = `🪙 Coin landed on *${side}*!`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, 'yay', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: flip' };
+    }
+    return { matched: true, reply: text, reason: 'Command: flip' };
   }
   if (cmd === 'rps') {
     const choices = ['rock', 'paper', 'scissors'] as const;
@@ -2233,33 +3155,42 @@ async function runMenuCommand(
     }
     const bot = choices[Math.floor(Math.random() * choices.length)];
     let outcome = "It's a tie!";
+    let gifTag = 'shrug';
     if (
       (player === 'rock' && bot === 'scissors') ||
       (player === 'paper' && bot === 'rock') ||
       (player === 'scissors' && bot === 'paper')
     ) {
       outcome = 'You win!';
+      gifTag = 'celebrate';
     } else if (player !== bot) {
       outcome = 'Bot wins!';
+      gifTag = 'smug';
     }
     const emoji: Record<string, string> = { rock: '🪨', paper: '📄', scissors: '✂️' };
-    return {
-      matched: true,
-      reply: `${emoji[player]} vs ${emoji[bot]} — *${outcome}*`,
-      reason: 'Command: rps',
-    };
+    const text = `${emoji[player]} vs ${emoji[bot]} — *${outcome}*`;
+    if (ctx?.sock && ctx.remoteJid) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, gifTag, text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: rps' };
+    }
+    return { matched: true, reply: text, reason: 'Command: rps' };
   }
   if (cmd === 'slot' || cmd === 'slots') {
     const reels = ['🍒', '🍋', '💎', '🔔', '⭐', '7️⃣'];
     const a = reels[Math.floor(Math.random() * reels.length)];
     const b = reels[Math.floor(Math.random() * reels.length)];
     const c = reels[Math.floor(Math.random() * reels.length)];
-    const verdict = a === b && b === c ? 'JACKPOT!' : a === b || b === c || a === c ? 'Double match!' : 'Try again!';
-    return {
-      matched: true,
-      reply: `🎰 [ ${a} | ${b} | ${c} ]\n*${verdict}*`,
-      reason: 'Command: slot',
-    };
+    const isJackpot = a === b && b === c;
+    const isMatch = !isJackpot && (a === b || b === c || a === c);
+    const verdict = isJackpot ? 'JACKPOT!' : isMatch ? 'Double match!' : 'Try again!';
+    const text = `🎰 [ ${a} | ${b} | ${c} ]\n*${verdict}*`;
+    if (ctx?.sock && ctx.remoteJid && (isJackpot || isMatch)) {
+      ctx.onWillReply?.();
+      await sendGifOrTextOnWhatsApp(runtime, ctx, isJackpot ? 'celebrate' : 'cheers', text);
+      return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: 'Command: slot' };
+    }
+    return { matched: true, reply: text, reason: 'Command: slot' };
   }
   if (cmd === '8ball') {
     const ans = pickNonRepeating(runtime, '8ball', EIGHT_BALL_ANSWERS);
@@ -2738,7 +3669,10 @@ async function runMenuCommand(
       const text = (resp.text ?? '').trim();
       if (!text) throw new Error('Empty AI response.');
       recordBotReply(runtime, `cmd:${cmd}`, text);
-      recordBotReply(runtime, '__global__', text);
+      if (ctx?.sock && ctx.remoteJid && (cmd === 'roast' || cmd === 'compliment')) {
+        await sendGifOrTextOnWhatsApp(runtime, ctx, cmd, text);
+        return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
+      }
       return { matched: true, reply: text, reason: `Command: ${cmd}` };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2810,6 +3744,32 @@ async function generateAutoReplyForRuntime(
       skipped: false,
       reason: menuRes.reason ?? 'Bot Menu',
       engine: 'bot-menu',
+      status: 'replied',
+      latencyMs,
+    };
+  }
+
+  // 1b. Direct Owner Assistant Mode in Self-Chat ("Message Yourself")
+  if (params.ctx?.isSelfChat) {
+    const assistantRes = await runOwnerAssistantChat(runtime, cleanMsg, startMs, params.ctx);
+    const latencyMs = Date.now() - startMs;
+    if (assistantRes.error) {
+      return {
+        reply: null,
+        skipped: false,
+        reason: assistantRes.error,
+        engine: 'gemini-4-hydrogen',
+        status: 'error',
+        latencyMs,
+        error: assistantRes.error,
+      };
+    }
+    return {
+      reply: assistantRes.reply,
+      alreadySentOnWhatsApp: assistantRes.alreadySentOnWhatsApp,
+      skipped: false,
+      reason: assistantRes.reason,
+      engine: 'gemini-4-hydrogen',
       status: 'replied',
       latencyMs,
     };
@@ -2904,7 +3864,8 @@ async function generateAutoReplyForRuntime(
   try {
     const hintMatches = activeRules.filter((r) => r.mode === 'ai_hint' && matchesRule(cleanMsg, r));
     const toneGuidance = TONE_DESCRIPTIONS[runtime.config.tone] ?? TONE_DESCRIPTIONS.casual;
-    const threadKey = matchedContact?.name ?? params.contactName;
+    const senderLabel = matchedContact?.name ?? params.contactName;
+    const threadKey = canonicalThreadKey(params.ctx?.threadKey || cleanPhone || senderLabel);
     const antiRepeat = getRecentRepliesHint(runtime, threadKey);
 
     const systemParts: string[] = [
@@ -2913,8 +3874,9 @@ async function generateAutoReplyForRuntime(
       `Tone: ${toneGuidance}`,
       `Time: ${new Date().toLocaleString()}`,
       `Keep reply under ${runtime.config.maxWords} words. Output ONLY the WhatsApp reply text (no quotes or markdown headings).`,
-      'Be smart, warm, helpful, and proactive—answer clearly, anticipate the next helpful step or option naturally without sounding robotic, and vary your phrasing across turns.',
-      `Sender: ${threadKey}.`,
+      'Stay strictly focused on THIS single conversation only. Never bring up topics, names, or promises from any other chat.',
+      'Be smart, warm, helpful, and proactive—answer clearly and vary your phrasing across turns.',
+      `Current chat contact: ${senderLabel}.`,
     ];
 
     if (antiRepeat) {
@@ -2935,14 +3897,14 @@ async function generateAutoReplyForRuntime(
 
     const historyTurns = runtime.config.useConversationMemory
       ? (runtime.memory[threadKey] ?? [])
-          .slice(-6)
-          .map((m) => `${m.role === 'contact' ? threadKey : 'You'}: ${m.text.slice(0, 220)}`)
+          .slice(-8)
+          .map((m) => `${m.role === 'contact' ? senderLabel : 'You'}: ${m.text.slice(0, 260)}`)
       : [];
 
     const promptContent =
       historyTurns.length > 0
-        ? `Recent chat:\n${historyTurns.join('\n')}\n\nLatest from ${threadKey}: ${cleanMsg}\n\nReply:`
-        : `Incoming from ${threadKey}: ${cleanMsg}\n\nReply:`;
+        ? `Recent chat with ${senderLabel}:\n${historyTurns.join('\n')}\n\nLatest from ${senderLabel}: ${cleanMsg}\n\nReply:`
+        : `Incoming from ${senderLabel}: ${cleanMsg}\n\nReply:`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-3.5-flash-lite',
@@ -2957,7 +3919,6 @@ async function generateAutoReplyForRuntime(
     if (!generated) throw new Error('Model returned an empty reply.');
 
     recordBotReply(runtime, threadKey, generated);
-    recordBotReply(runtime, '__global__', generated);
 
     const finalReply = formatFinalReply(generated, runtime.config);
     return {
@@ -3815,8 +4776,10 @@ async function startWhatsAppSocket(
       triggerImmediatePresence();
     }
 
+    const threadKey = canonicalThreadKey(isSelfChat ? `self_${remoteJid}` : remoteJid);
+
     console.log(
-      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${text.slice(0, 100)}"`
+      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, threadKey: ${threadKey}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${text.slice(0, 100)}"`
     );
 
     const result = await generateAutoReplyForRuntime(runtime, {
@@ -3829,8 +4792,9 @@ async function startWhatsAppSocket(
         sock,
         remoteJid,
         rawMsg: msg,
-        threadKey: contactName,
+        threadKey,
         isOwnerSender,
+        isSelfChat,
         onWillReply: triggerImmediatePresence,
       },
     });
@@ -3919,8 +4883,8 @@ async function startWhatsAppSocket(
       void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
     }
 
-    const prevMem = runtime.memory[contactName] ?? [];
-    runtime.memory[contactName] = [
+    const prevMem = runtime.memory[threadKey] ?? [];
+    runtime.memory[threadKey] = [
       ...prevMem,
       incomingEntry,
       ...(replyEntry ? [replyEntry] : []),
@@ -3943,7 +4907,7 @@ async function startWhatsAppSocket(
     runtime.pendingEvents = [
       ...runtime.pendingEvents,
       {
-        threadId: remoteJid,
+        threadId: threadKey,
         contactName,
         phone: isGroup ? undefined : rawPhone,
         incomingMessage: incomingEntry,
@@ -4177,7 +5141,14 @@ async function startServer(): Promise<void> {
       runtime.rules = body.rules;
     }
     if (body.memory && typeof body.memory === 'object') {
-      runtime.memory = body.memory;
+      for (const [k, msgs] of Object.entries(body.memory)) {
+        if (!Array.isArray(msgs)) continue;
+        const key = canonicalThreadKey(k);
+        const existing = runtime.memory[key];
+        if (!existing || msgs.length >= existing.length) {
+          runtime.memory[key] = msgs;
+        }
+      }
     }
     saveRuntimeCache(runtime);
 

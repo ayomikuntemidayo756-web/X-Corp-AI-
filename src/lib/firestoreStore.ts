@@ -64,6 +64,64 @@ export function sanitizeThreadId(raw: string): string {
 
 const inFlightEnsure = new Map<string, Promise<void>>();
 
+const ALLOWED_BOT_SETTINGS_KEYS = new Set([
+  'ownerUid',
+  'automationEnabled',
+  'enforceServerAllowlist',
+  'tone',
+  'botName',
+  'systemPrompt',
+  'maxWords',
+  'appendAutoTag',
+  'autoTagText',
+  'useConversationMemory',
+  'ignoreGroupPattern',
+  'menuEnabled',
+  'menuPrefix',
+  'autoReplyPrivateChats',
+  'autoReplyGroups',
+  'botMode',
+  'antiDeleteEnabled',
+  'antiViewOnceEnabled',
+  'forwardRecoveredToSelf',
+  'autoSaveMedia',
+  'autoViewStatus',
+  'autoReactStatus',
+  'statusReactEmoji',
+  'updatedAt',
+]);
+
+function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<string, unknown> {
+  const validTones = new Set(['casual', 'professional', 'busy', 'concise', 'custom']);
+  const tone = raw.tone && validTones.has(raw.tone) ? raw.tone : 'casual';
+  return {
+    ownerUid: uid,
+    automationEnabled: Boolean(raw.automationEnabled ?? true),
+    enforceServerAllowlist: Boolean(raw.enforceServerAllowlist ?? false),
+    tone,
+    botName: (raw.botName?.trim() || 'X-Corp Bot').slice(0, 60),
+    systemPrompt: (raw.systemPrompt ?? '').slice(0, 2000),
+    maxWords: Math.max(8, Math.min(200, Math.round(Number(raw.maxWords) || 45))),
+    appendAutoTag: Boolean(raw.appendAutoTag ?? false),
+    autoTagText: (raw.autoTagText ?? '').slice(0, 40),
+    useConversationMemory: Boolean(raw.useConversationMemory ?? true),
+    ignoreGroupPattern: Boolean(raw.ignoreGroupPattern ?? true),
+    menuEnabled: Boolean(raw.menuEnabled ?? true),
+    menuPrefix: (raw.menuPrefix?.trim() || '!').slice(0, 4),
+    autoReplyPrivateChats: Boolean(raw.autoReplyPrivateChats ?? true),
+    autoReplyGroups: Boolean(raw.autoReplyGroups ?? false),
+    botMode: raw.botMode === 'private' ? 'private' : 'public',
+    antiDeleteEnabled: Boolean(raw.antiDeleteEnabled ?? true),
+    antiViewOnceEnabled: Boolean(raw.antiViewOnceEnabled ?? true),
+    forwardRecoveredToSelf: Boolean(raw.forwardRecoveredToSelf ?? true),
+    autoSaveMedia: Boolean(raw.autoSaveMedia ?? false),
+    autoViewStatus: Boolean(raw.autoViewStatus ?? true),
+    autoReactStatus: Boolean(raw.autoReactStatus ?? true),
+    statusReactEmoji: (raw.statusReactEmoji?.trim() || '❤️').slice(0, 16),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 export async function ensureUserDocuments(
   uid: string,
   email: string,
@@ -84,8 +142,8 @@ export async function ensureUserDocuments(
       if (!userSnap.exists()) {
         await setDoc(userRef, {
           uid,
-          email: (email || `${uid}@user.local`).slice(0, 254),
-          displayName: (displayName || 'User').slice(0, 80),
+          email: (email.trim() || `${uid}@user.local`).slice(0, 254),
+          displayName: (displayName.trim() || 'User').slice(0, 80),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -98,11 +156,36 @@ export async function ensureUserDocuments(
       const settingsRef = doc(db, 'users', uid, 'settings', 'bot');
       const settingsSnap = await getDoc(settingsRef);
       if (!settingsSnap.exists()) {
-        await setDoc(settingsRef, {
-          ownerUid: uid,
-          ...createDefaultBotConfig(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(settingsRef, sanitizeBotConfigPayload(uid, createDefaultBotConfig()));
+      } else {
+        const existingData = settingsSnap.data() as Record<string, unknown>;
+        const existingKeys = Object.keys(existingData);
+        const hasUnknownKeys = existingKeys.some((k) => !ALLOWED_BOT_SETTINGS_KEYS.has(k));
+        const missingRequired =
+          existingData.ownerUid !== uid ||
+          typeof existingData.automationEnabled !== 'boolean' ||
+          typeof existingData.botName !== 'string' ||
+          !existingData.botName.trim();
+
+        if (hasUnknownKeys) {
+          await deleteDoc(settingsRef);
+          await setDoc(
+            settingsRef,
+            sanitizeBotConfigPayload(uid, {
+              ...createDefaultBotConfig(),
+              ...(existingData as Partial<BotConfig>),
+            })
+          );
+        } else if (missingRequired) {
+          await setDoc(
+            settingsRef,
+            sanitizeBotConfigPayload(uid, {
+              ...createDefaultBotConfig(),
+              ...(existingData as Partial<BotConfig>),
+            }),
+            { merge: true }
+          );
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, settingsPath);
@@ -231,7 +314,7 @@ export function subscribeUserBotData(
         snap.docs.forEach((d) => {
           const data = d.data() as Record<string, unknown>;
           const contactName = String(data.contactName ?? d.id);
-          map[contactName] = {
+          map[d.id] = {
             id: d.id,
             contactName,
             phone: typeof data.phone === 'string' ? data.phone : undefined,
@@ -338,31 +421,7 @@ export async function saveBotConfig(uid: string, nextConfig: BotConfig): Promise
   try {
     await setDoc(
       doc(db, 'users', uid, 'settings', 'bot'),
-      {
-        ownerUid: uid,
-        automationEnabled: Boolean(nextConfig.automationEnabled),
-        enforceServerAllowlist: Boolean(nextConfig.enforceServerAllowlist),
-        tone: nextConfig.tone,
-        botName: (nextConfig.botName || 'X-Corp Bot').slice(0, 60),
-        systemPrompt: (nextConfig.systemPrompt || '').slice(0, 2000),
-        maxWords: Math.max(8, Math.min(200, Math.round(nextConfig.maxWords || 45))),
-        appendAutoTag: Boolean(nextConfig.appendAutoTag),
-        autoTagText: (nextConfig.autoTagText || '').slice(0, 40),
-        useConversationMemory: Boolean(nextConfig.useConversationMemory),
-        ignoreGroupPattern: Boolean(nextConfig.ignoreGroupPattern),
-        menuEnabled: Boolean(nextConfig.menuEnabled),
-        menuPrefix: (nextConfig.menuPrefix || '!').slice(0, 4),
-        autoReplyPrivateChats: Boolean(nextConfig.autoReplyPrivateChats),
-        autoReplyGroups: Boolean(nextConfig.autoReplyGroups),
-        antiDeleteEnabled: Boolean(nextConfig.antiDeleteEnabled),
-        antiViewOnceEnabled: Boolean(nextConfig.antiViewOnceEnabled),
-        forwardRecoveredToSelf: Boolean(nextConfig.forwardRecoveredToSelf),
-        autoSaveMedia: Boolean(nextConfig.autoSaveMedia),
-        autoViewStatus: Boolean(nextConfig.autoViewStatus),
-        autoReactStatus: Boolean(nextConfig.autoReactStatus),
-        statusReactEmoji: (nextConfig.statusReactEmoji || '❤️').slice(0, 16),
-        updatedAt: serverTimestamp(),
-      },
+      sanitizeBotConfigPayload(uid, nextConfig),
       { merge: true }
     );
   } catch (err) {
@@ -377,10 +436,11 @@ export async function addContactDoc(
   const id = makeDocId('c');
   const path = `users/${uid}/contacts/${id}`;
   const cleanPhone = data.phone?.replace(/[^\d]/g, '').slice(0, 30);
+  const safeName = (data.name.trim() || (cleanPhone ? `+${cleanPhone}` : 'Contact')).slice(0, 100);
   try {
     await setDoc(doc(db, 'users', uid, 'contacts', id), {
       ownerUid: uid,
-      name: data.name.trim().slice(0, 100),
+      name: safeName,
       ...(cleanPhone ? { phone: cleanPhone } : {}),
       relationship: (data.relationship.trim() || 'Contact').slice(0, 60),
       customInstruction: data.customInstruction.trim().slice(0, 500),
@@ -432,18 +492,24 @@ export async function deleteContactDoc(uid: string, id: string): Promise<void> {
 export async function addRuleDoc(uid: string, rule: Omit<ReplyRule, 'id'>): Promise<void> {
   const id = makeDocId('r');
   const path = `users/${uid}/rules/${id}`;
+  const cleanName = rule.name.trim().slice(0, 100);
+  const cleanTemplate = rule.responseTemplate.trim().slice(0, 1000);
   const cleanKeywords = rule.keywords
     .map((k) => k.trim().slice(0, 60))
     .filter(Boolean)
     .slice(0, 25);
 
+  if (!cleanName || !cleanTemplate || cleanKeywords.length === 0) {
+    throw new Error('Rule name, keywords, and reply text are required.');
+  }
+
   try {
     await setDoc(doc(db, 'users', uid, 'rules', id), {
       ownerUid: uid,
-      name: rule.name.trim().slice(0, 100),
+      name: cleanName,
       keywords: cleanKeywords,
       matchType: rule.matchType === 'exact' ? 'exact' : 'contains',
-      responseTemplate: rule.responseTemplate.trim().slice(0, 1000),
+      responseTemplate: cleanTemplate,
       mode: rule.mode === 'instant' ? 'instant' : 'ai_hint',
       enabled: Boolean(rule.enabled),
       createdAt: serverTimestamp(),
@@ -491,14 +557,15 @@ function sanitizeChatMessage(m: ChatMessage): Record<string, unknown> {
 export async function appendChatMessagesDoc(
   uid: string,
   params: {
+    threadId?: string;
     contactName: string;
     phone?: string;
     newMessages: ChatMessage[];
     existingMessages: ChatMessage[];
   }
 ): Promise<void> {
-  const safeContactName = (params.contactName || 'Unknown').slice(0, 120);
-  const threadId = sanitizeThreadId(safeContactName);
+  const safeContactName = (params.contactName.trim() || 'Unknown').slice(0, 120);
+  const threadId = sanitizeThreadId(params.threadId || safeContactName);
   const path = `users/${uid}/threads/${threadId}`;
   const combined = [...params.existingMessages, ...params.newMessages]
     .slice(-40)
@@ -508,8 +575,7 @@ export async function appendChatMessagesDoc(
   try {
     const ref = doc(db, 'users', uid, 'threads', threadId);
     const snap = await getDoc(ref);
-    const payload = {
-      ownerUid: uid,
+    const updatePayload = {
       contactName: safeContactName,
       ...(params.phone ? { phone: params.phone.slice(0, 40) } : {}),
       lastMessage: String(latest?.text ?? '').slice(0, 1000),
@@ -518,17 +584,20 @@ export async function appendChatMessagesDoc(
       updatedAt: serverTimestamp(),
     };
     if (snap.exists()) {
-      await updateDoc(ref, payload);
+      await updateDoc(ref, updatePayload);
     } else {
-      await setDoc(ref, payload);
+      await setDoc(ref, {
+        ownerUid: uid,
+        ...updatePayload,
+      });
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-export async function clearThreadDoc(uid: string, contactName: string): Promise<void> {
-  const threadId = sanitizeThreadId(contactName);
+export async function clearThreadDoc(uid: string, threadIdOrName: string): Promise<void> {
+  const threadId = sanitizeThreadId(threadIdOrName);
   const path = `users/${uid}/threads/${threadId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'threads', threadId));
@@ -548,14 +617,16 @@ export async function persistWhatsAppEvents(
   }
 
   for (const ev of events) {
-    const safeContact = (ev.contactName || 'Unknown').slice(0, 120);
+    const safeContact = (ev.contactName.trim() || 'Unknown').slice(0, 120);
+    const threadId = sanitizeThreadId(ev.threadId || safeContact);
     if (!ev.skipThread) {
-      const existing = runningMessages[safeContact] ?? [];
+      const existing = runningMessages[threadId] ?? [];
       const newMsgs: ChatMessage[] = [ev.incomingMessage];
       if (ev.replyMessage) newMsgs.push(ev.replyMessage);
-      runningMessages[safeContact] = [...existing, ...newMsgs].slice(-40);
+      runningMessages[threadId] = [...existing, ...newMsgs].slice(-40);
 
       await appendChatMessagesDoc(uid, {
+        threadId,
         contactName: safeContact,
         phone: ev.phone,
         newMessages: newMsgs,
@@ -566,22 +637,26 @@ export async function persistWhatsAppEvents(
     const logId = (ev.logEntry.id || makeDocId('log')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
     const logPath = `users/${uid}/logs/${logId}`;
     try {
-      await setDoc(doc(db, 'users', uid, 'logs', logId), {
-        ownerUid: uid,
-        timestamp: (ev.logEntry.timestamp || new Date().toISOString()).slice(0, 64),
-        source: ev.logEntry.source,
-        contact: (ev.logEntry.contact || safeContact).slice(0, 120),
-        ...(ev.logEntry.phone ? { phone: ev.logEntry.phone.slice(0, 40) } : {}),
-        incomingMessage: (ev.logEntry.incomingMessage || '[Message]').slice(0, 2000),
-        ...(ev.logEntry.reply !== null && ev.logEntry.reply !== undefined
-          ? { reply: ev.logEntry.reply.slice(0, 2000) }
-          : {}),
-        status: ev.logEntry.status,
-        reason: (ev.logEntry.reason || '').slice(0, 500),
-        engine: ev.logEntry.engine,
-        latencyMs: Math.max(0, Math.min(300000, Math.round(ev.logEntry.latencyMs || 0))),
-        createdAt: serverTimestamp(),
-      });
+      const logRef = doc(db, 'users', uid, 'logs', logId);
+      const existingLog = await getDoc(logRef);
+      if (!existingLog.exists()) {
+        await setDoc(logRef, {
+          ownerUid: uid,
+          timestamp: (ev.logEntry.timestamp || new Date().toISOString()).slice(0, 64),
+          source: ev.logEntry.source,
+          contact: (ev.logEntry.contact?.trim() || safeContact).slice(0, 120),
+          ...(ev.logEntry.phone ? { phone: ev.logEntry.phone.slice(0, 40) } : {}),
+          incomingMessage: (ev.logEntry.incomingMessage?.trim() || '[Message]').slice(0, 2000),
+          ...(ev.logEntry.reply !== null && ev.logEntry.reply !== undefined
+            ? { reply: ev.logEntry.reply.slice(0, 2000) }
+            : {}),
+          status: ev.logEntry.status,
+          reason: (ev.logEntry.reason || '').slice(0, 500),
+          engine: ev.logEntry.engine,
+          latencyMs: Math.max(0, Math.min(300000, Math.round(ev.logEntry.latencyMs || 0))),
+          createdAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, logPath);
     }
@@ -605,10 +680,14 @@ export async function persistVaultItems(uid: string, items: VaultItem[]): Promis
     const itemId = (item.id || makeDocId('v')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
     const path = `users/${uid}/vault/${itemId}`;
     try {
+      const vaultRef = doc(db, 'users', uid, 'vault', itemId);
+      const existingSnap = await getDoc(vaultRef);
+      if (existingSnap.exists()) continue;
+
       const payload: Record<string, unknown> = {
         ownerUid: uid,
         kind: item.kind,
-        contactName: (item.contactName || 'Unknown').slice(0, 120),
+        contactName: (item.contactName?.trim() || 'Unknown').slice(0, 120),
         mediaType: item.mediaType,
         timestamp: (item.timestamp || new Date().toISOString()).slice(0, 64),
         createdAt: serverTimestamp(),
@@ -622,7 +701,7 @@ export async function persistVaultItems(uid: string, items: VaultItem[]): Promis
         payload.fileSize = Math.max(0, Math.min(104857600, Math.round(item.fileSize)));
       }
 
-      await setDoc(doc(db, 'users', uid, 'vault', itemId), payload);
+      await setDoc(vaultRef, payload);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
     }

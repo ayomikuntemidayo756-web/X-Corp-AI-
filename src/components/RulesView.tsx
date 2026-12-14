@@ -17,6 +17,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { readApiJson } from '../lib/api';
 import type { ApprovedContact, BotConfig, ReplyRule, TonePreset } from '../types/bot';
 
 interface ImportCandidate {
@@ -146,6 +147,7 @@ export default function RulesView({
   const [autoTagText, setAutoTagText] = useState(config.autoTagText);
   const [savingPersona, setSavingPersona] = useState(false);
   const [personaSaved, setPersonaSaved] = useState(false);
+  const [personaError, setPersonaError] = useState<string | null>(null);
 
   useEffect(() => {
     setBotName(config.botName);
@@ -217,6 +219,7 @@ export default function RulesView({
     e.preventDefault();
     setSavingPersona(true);
     setPersonaSaved(false);
+    setPersonaError(null);
     try {
       await onUpdateConfig({
         botName: botName.trim() || 'X-Corp Bot',
@@ -226,6 +229,8 @@ export default function RulesView({
       });
       setPersonaSaved(true);
       setTimeout(() => setPersonaSaved(false), 2000);
+    } catch (err) {
+      setPersonaError(err instanceof Error ? err.message : 'Unable to save changes.');
     } finally {
       setSavingPersona(false);
     }
@@ -249,15 +254,15 @@ export default function RulesView({
       const res = await fetch('/api/wa/contacts', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = (await res.json()) as {
+      const data = await readApiJson<{
         contacts?: Array<{ name: string; phone: string; jid: string }>;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not load WhatsApp contacts.');
 
       const list: ImportCandidate[] = (data.contacts ?? []).map((c) => ({
         key: c.phone || c.jid,
-        name: c.name || (c.phone ? `+${c.phone}` : 'Contact'),
+        name: c.name?.trim() || (c.phone ? `+${c.phone}` : 'Contact'),
         phone: c.phone || '',
         source: 'whatsapp',
       }));
@@ -796,6 +801,7 @@ export default function RulesView({
               {savingPersona ? 'Saving...' : personaSaved ? 'Saved' : 'Save Changes'}
             </button>
           </div>
+          {personaError && <p className="text-xs text-red-400">{personaError}</p>}
 
           <div className="space-y-4 min-w-0">
             <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
