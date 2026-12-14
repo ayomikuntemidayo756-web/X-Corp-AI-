@@ -14,7 +14,6 @@ import { readApiJson } from './lib/api';
 import {
   addContactDoc,
   addRuleDoc,
-  clearAllLogs,
   clearVaultDocs,
   createDefaultBotConfig,
   deleteContactDoc,
@@ -57,7 +56,7 @@ const NAV_TABS: Array<{
   { key: 'home', label: 'Home', desktopLabel: 'Home', icon: Home },
   { key: 'vault', label: 'Vault', desktopLabel: 'Recovery Vault', icon: Archive },
   { key: 'rules', label: 'Rules', desktopLabel: 'Rules & Status', icon: SlidersHorizontal },
-  { key: 'connect', label: 'Connect', desktopLabel: 'Connect & APK', icon: Link2 },
+  { key: 'connect', label: 'Connect', desktopLabel: 'Connect', icon: Link2 },
 ];
 
 const INITIAL_WA_STATUS: WhatsAppLinkStatus = {
@@ -87,6 +86,8 @@ export default function App() {
 
   const threadsRef = useRef<Record<string, ConversationThread>>({});
   threadsRef.current = threads;
+  const configRef = useRef<BotConfig>(config);
+  configRef.current = config;
 
   // 1. Firebase Auth state listener
   useEffect(() => {
@@ -200,6 +201,7 @@ export default function App() {
       const data = (await res.json()) as WhatsAppLinkStatus & {
         events?: PendingWhatsAppEvent[];
         vaultItems?: VaultItem[];
+        configPatch?: Partial<BotConfig>;
       };
 
       setWaStatus({
@@ -211,6 +213,11 @@ export default function App() {
         menuCommands: Array.isArray(data.menuCommands) ? data.menuCommands : [],
       });
 
+      if (data.configPatch && Object.keys(data.configPatch).length > 0) {
+        const merged = { ...configRef.current, ...data.configPatch };
+        setConfig(merged);
+        await saveBotConfig(current.uid, merged);
+      }
       if (Array.isArray(data.events) && data.events.length > 0) {
         await persistWhatsAppEvents(current.uid, data.events, threadsRef.current);
       }
@@ -330,11 +337,6 @@ export default function App() {
       accountName: null,
       errorMessage: null,
     }));
-  }
-
-  async function handleClearLogs() {
-    if (!user) return;
-    await clearAllLogs(user.uid);
   }
 
   async function handleDeleteVaultItem(item: VaultItem) {
@@ -547,7 +549,6 @@ export default function App() {
                   vaultCount={vaultItems.length}
                   waStatus={waStatus}
                   onUpdateConfig={handleUpdateConfig}
-                  onClearLogs={handleClearLogs}
                   onNavigate={(tab) => setActiveTab(tab)}
                 />
               )}

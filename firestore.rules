@@ -50,7 +50,7 @@ service cloud.firestore {
           'ownerUid', 'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
           'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText', 'useConversationMemory',
           'ignoreGroupPattern', 'menuEnabled', 'menuPrefix', 'autoReplyPrivateChats',
-          'autoReplyGroups', 'antiDeleteEnabled', 'antiViewOnceEnabled',
+          'autoReplyGroups', 'botMode', 'antiDeleteEnabled', 'antiViewOnceEnabled',
           'forwardRecoveredToSelf', 'autoSaveMedia', 'autoViewStatus',
           'autoReactStatus', 'statusReactEmoji', 'updatedAt'
         ])
@@ -69,6 +69,7 @@ service cloud.firestore {
         && data.menuPrefix is string && data.menuPrefix.size() >= 1 && data.menuPrefix.size() <= 4
         && data.autoReplyPrivateChats is bool
         && data.autoReplyGroups is bool
+        && (!('botMode' in data) || data.botMode in ['public', 'private'])
         && (!('antiDeleteEnabled' in data) || data.antiDeleteEnabled is bool)
         && (!('antiViewOnceEnabled' in data) || data.antiViewOnceEnabled is bool)
         && (!('forwardRecoveredToSelf' in data) || data.forwardRecoveredToSelf is bool)
@@ -215,7 +216,7 @@ service cloud.firestore {
             'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
             'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText',
             'useConversationMemory', 'ignoreGroupPattern', 'menuEnabled',
-            'menuPrefix', 'autoReplyPrivateChats', 'autoReplyGroups',
+            'menuPrefix', 'autoReplyPrivateChats', 'autoReplyGroups', 'botMode',
             'antiDeleteEnabled', 'antiViewOnceEnabled', 'forwardRecoveredToSelf',
             'autoSaveMedia', 'autoViewStatus', 'autoReactStatus', 'statusReactEmoji',
             'updatedAt'

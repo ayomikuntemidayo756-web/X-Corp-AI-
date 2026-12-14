@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -10,8 +10,54 @@ import {
   Search,
   ShieldCheck,
   Eye,
+  Users,
+  Upload,
+  X,
+  Globe,
+  Lock,
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
 import type { ApprovedContact, BotConfig, ReplyRule, TonePreset } from '../types/bot';
+
+interface ImportCandidate {
+  key: string;
+  name: string;
+  phone: string;
+  source: 'whatsapp' | 'phone';
+}
+
+function parseVcfContacts(vcfText: string): ImportCandidate[] {
+  const cards = vcfText.split(/END:VCARD/i);
+  const results: ImportCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const card of cards) {
+    if (!/BEGIN:VCARD/i.test(card)) continue;
+    const unfolded = card.replace(/\r?\n[ \t]/g, '');
+    const fnMatch = unfolded.match(/^FN[^:]*:(.+)$/im);
+    const nMatch = unfolded.match(/^N[^:]*:([^;\r\n]+);?([^;\r\n]*)/im);
+    const rawName = (
+      fnMatch?.[1] ||
+      [nMatch?.[2], nMatch?.[1]].filter(Boolean).join(' ') ||
+      ''
+    ).trim();
+
+    const telMatches = Array.from(unfolded.matchAll(/^TEL[^:]*:(.+)$/gim));
+    for (const m of telMatches) {
+      const digits = (m[1] || '').replace(/[^\d]/g, '');
+      if (digits.length < 7) continue;
+      if (seen.has(digits)) continue;
+      seen.add(digits);
+      results.push({
+        key: digits,
+        name: rawName || `+${digits}`,
+        phone: digits,
+        source: 'phone',
+      });
+    }
+  }
+  return results.sort((a, b) => a.name.localeCompare(b.name));
+}
 
 const STATUS_EMOJIS: Array<{ value: string; label: string }> = [
   { value: '❤️', label: '❤️' },
@@ -81,7 +127,17 @@ export default function RulesView({
   const [contactNote, setContactNote] = useState('');
   const [contactSearch, setContactSearch] = useState('');
   const [contactError, setContactError] = useState<string | null>(null);
+  const [contactNotice, setContactNotice] = useState<string | null>(null);
   const [addingContact, setAddingContact] = useState(false);
+
+  // Import modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importSearch, setImportSearch] = useState('');
+  const [importCandidates, setImportCandidates] = useState<ImportCandidate[]>([]);
+  const [selectedImportKeys, setSelectedImportKeys] = useState<Set<string>>(new Set());
+  const [importingSelected, setImportingSelected] = useState(false);
+  const vcfInputRef = useRef<HTMLInputElement | null>(null);
 
   // Persona state
   const [botName, setBotName] = useState(config.botName);
@@ -172,6 +228,149 @@ export default function RulesView({
       setTimeout(() => setPersonaSaved(false), 2000);
     } finally {
       setSavingPersona(false);
+    }
+  }
+
+  function isAlreadyApproved(candidate: ImportCandidate): boolean {
+    return contacts.some((c) => {
+      const cPhone = (c.phone ?? '').replace(/[^\d]/g, '');
+      if (candidate.phone && cPhone && cPhone === candidate.phone) return true;
+      return c.name.trim().toLowerCase() === candidate.name.trim().toLowerCase();
+    });
+  }
+
+  async function handleImportWhatsAppContacts() {
+    setContactError(null);
+    setContactNotice(null);
+    setImportLoading(true);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Please sign in first.');
+      const res = await fetch('/api/wa/contacts', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json()) as {
+        contacts?: Array<{ name: string; phone: string; jid: string }>;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Could not load WhatsApp contacts.');
+
+      const list: ImportCandidate[] = (data.contacts ?? []).map((c) => ({
+        key: c.phone || c.jid,
+        name: c.name || (c.phone ? `+${c.phone}` : 'Contact'),
+        phone: c.phone || '',
+        source: 'whatsapp',
+      }));
+
+      setImportCandidates(list);
+      setSelectedImportKeys(new Set());
+      setImportSearch('');
+      setImportModalOpen(true);
+      if (list.length === 0) {
+        setContactNotice('No WhatsApp contacts synced yet. Link WhatsApp and receive/send messages or open a group chat, then try again.');
+      }
+    } catch (err) {
+      setContactError(err instanceof Error ? err.message : 'Unable to fetch WhatsApp contacts.');
+    } finally {
+      setImportLoading(false);
+    }
+  }
+
+  async function handleImportPhoneContacts() {
+    setContactError(null);
+    setContactNotice(null);
+    const navContacts = (
+      navigator as Navigator & {
+        contacts?: {
+          select: (
+            props: string[],
+            opts?: { multiple?: boolean }
+          ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+        };
+      }
+    ).contacts;
+
+    if (navContacts && typeof navContacts.select === 'function') {
+      try {
+        const picked = await navContacts.select(['name', 'tel'], { multiple: true });
+        if (!picked || picked.length === 0) return;
+        const list: ImportCandidate[] = [];
+        const seen = new Set<string>();
+        for (const item of picked) {
+          const name = item.name?.[0]?.trim() || '';
+          for (const rawTel of item.tel ?? []) {
+            const digits = rawTel.replace(/[^\d]/g, '');
+            if (digits.length < 7 || seen.has(digits)) continue;
+            seen.add(digits);
+            list.push({
+              key: digits,
+              name: name || `+${digits}`,
+              phone: digits,
+              source: 'phone',
+            });
+          }
+        }
+        if (list.length > 0) {
+          setImportCandidates(list);
+          setSelectedImportKeys(new Set(list.filter((c) => !isAlreadyApproved(c)).map((c) => c.key)));
+          setImportSearch('');
+          setImportModalOpen(true);
+          return;
+        }
+      } catch {
+        // User cancelled or browser blocked native picker; fall back to .vcf file input
+      }
+    }
+
+    vcfInputRef.current?.click();
+  }
+
+  async function handleVcfFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseVcfContacts(text);
+      if (parsed.length === 0) {
+        setContactError('No contacts with phone numbers were found inside that .vcf file.');
+        return;
+      }
+      setImportCandidates(parsed);
+      setSelectedImportKeys(new Set(parsed.filter((c) => !isAlreadyApproved(c)).map((c) => c.key)));
+      setImportSearch('');
+      setImportModalOpen(true);
+    } catch {
+      setContactError('Failed to read the selected contacts file.');
+    }
+  }
+
+  async function handleConfirmImport() {
+    const toImport = importCandidates.filter(
+      (c) => selectedImportKeys.has(c.key) && !isAlreadyApproved(c)
+    );
+    if (toImport.length === 0) {
+      setImportModalOpen(false);
+      return;
+    }
+    setImportingSelected(true);
+    try {
+      let addedCount = 0;
+      for (const candidate of toImport) {
+        await onAddContact({
+          name: candidate.name,
+          phone: candidate.phone || undefined,
+          relationship: candidate.source === 'whatsapp' ? 'WhatsApp' : 'Phone Contact',
+          customInstruction: '',
+        });
+        addedCount += 1;
+      }
+      setImportModalOpen(false);
+      setContactNotice(`Imported ${addedCount} contact${addedCount === 1 ? '' : 's'} into your auto-reply list.`);
+    } catch (err) {
+      setContactError(err instanceof Error ? err.message : 'Failed to import selected contacts.');
+    } finally {
+      setImportingSelected(false);
     }
   }
 
@@ -364,26 +563,61 @@ export default function RulesView({
       {/* Sub-tab 2: Contacts */}
       {subTab === 'contacts' && (
         <div className="space-y-6 min-w-0">
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white">Who Receives Auto-Replies</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Choose whether the bot replies to everyone or only contacts added below.
-              </p>
+          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-white">Who Receives Auto-Replies</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Choose whether the bot replies to everyone or only the contacts you select below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig({ enforceServerAllowlist: !config.enforceServerAllowlist })
+                }
+                className={`min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  config.enforceServerAllowlist
+                    ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                    : 'bg-slate-800 text-slate-200 border-slate-700'
+                }`}
+              >
+                {config.enforceServerAllowlist ? 'Approved Contacts Only' : 'Reply to Everyone'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateConfig({ enforceServerAllowlist: !config.enforceServerAllowlist })
-              }
-              className={`min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                config.enforceServerAllowlist
-                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                  : 'bg-slate-800 text-slate-200 border-slate-700'
-              }`}
-            >
-              {config.enforceServerAllowlist ? 'Approved Contacts Only' : 'Reply to Everyone'}
-            </button>
+
+            <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleImportWhatsAppContacts}
+                disabled={importLoading}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] font-semibold text-xs inline-flex items-center gap-2 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Users className="w-4 h-4" />
+                {importLoading ? 'Loading Contacts...' : 'Import from WhatsApp'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleImportPhoneContacts}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Upload className="w-4 h-4 text-[#6EF7D2]" />
+                Import Phone Contacts (.vcf)
+              </button>
+
+              <input
+                ref={vcfInputRef}
+                type="file"
+                accept=".vcf,.vcard,text/vcard,text/x-vcard"
+                onChange={handleVcfFileSelected}
+                className="hidden"
+              />
+            </div>
+
+            {contactNotice && (
+              <p className="text-xs text-[#6EF7D2]">{contactNotice}</p>
+            )}
           </div>
 
           <form
@@ -564,6 +798,43 @@ export default function RulesView({
           </div>
 
           <div className="space-y-4 min-w-0">
+            <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-slate-100">Bot Access Mode</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {(config.botMode || 'public') === 'public'
+                    ? 'Public: Contacts and groups can use menu commands and trigger auto-replies.'
+                    : 'Private: Only you (the linked owner) can use commands; contacts receive no bot replies.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'public' })}
+                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
+                    (config.botMode || 'public') === 'public'
+                      ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
+                      : 'bg-slate-900 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  Public
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'private' })}
+                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
+                    config.botMode === 'private'
+                      ? 'bg-amber-400 text-[#07131C] border-amber-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Private
+                </button>
+              </div>
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-2">Reply Tone</label>
               <div className="flex flex-wrap gap-2">
@@ -887,6 +1158,138 @@ export default function RulesView({
             </div>
           </div>
         </form>
+      )}
+
+      {/* Contact Selection / Import Modal */}
+      {importModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4">
+          <div className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-[#0E1626] border border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-white">Choose Contacts to Auto-Reply</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Select which contacts should be added to your Approved Contacts list.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                aria-label="Close contact picker"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 border-b border-slate-800/80 flex flex-col sm:flex-row gap-2.5 sm:items-center justify-between">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={importSearch}
+                  onChange={(e) => setImportSearch(e.target.value)}
+                  placeholder="Search name or phone..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selectable = importCandidates
+                      .filter((c) => !isAlreadyApproved(c))
+                      .map((c) => c.key);
+                    setSelectedImportKeys(new Set(selectable));
+                  }}
+                  className="min-h-[36px] px-3 py-1 text-xs font-semibold rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedImportKeys(new Set())}
+                  className="min-h-[36px] px-3 py-1 text-xs font-semibold rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
+              {importCandidates.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No contacts found yet. You can also export a <span className="font-mono text-slate-200">.vcf</span> file from your phone Contacts app and import it.
+                </div>
+              ) : (
+                importCandidates
+                  .filter((c) => {
+                    const q = importSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return c.name.toLowerCase().includes(q) || c.phone.includes(q);
+                  })
+                  .map((c) => {
+                    const already = isAlreadyApproved(c);
+                    const checked = already || selectedImportKeys.has(c.key);
+                    return (
+                      <label
+                        key={c.key}
+                        className={`px-5 py-3 flex items-center justify-between gap-3 ${
+                          already ? 'opacity-60 cursor-default' : 'hover:bg-slate-900/40 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <input
+                            type="checkbox"
+                            disabled={already}
+                            checked={checked}
+                            onChange={() => {
+                              if (already) return;
+                              setSelectedImportKeys((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(c.key)) next.delete(c.key);
+                                else next.add(c.key);
+                                return next;
+                              });
+                            }}
+                            className="w-4 h-4 accent-[#6EF7D2] rounded shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-white truncate">{c.name}</p>
+                            {c.phone && (
+                              <p className="text-xs font-mono text-slate-400">+{c.phone}</p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-[11px] text-slate-400 shrink-0">
+                          {already ? 'Added' : c.source === 'whatsapp' ? 'WhatsApp' : 'Phone'}
+                        </span>
+                      </label>
+                    );
+                  })
+              )}
+            </div>
+
+            <div className="px-5 py-4 border-t border-slate-800 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={importingSelected || selectedImportKeys.size === 0}
+                onClick={handleConfirmImport}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {importingSelected
+                  ? 'Importing...'
+                  : `Import Selected (${selectedImportKeys.size})`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

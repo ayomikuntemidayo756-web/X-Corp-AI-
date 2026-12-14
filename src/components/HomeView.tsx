@@ -3,18 +3,15 @@ import {
   Power,
   ChevronRight,
   CheckCircle2,
-  SkipForward,
-  AlertTriangle,
-  MessageCircle,
   Sparkles,
   Link2,
   Terminal,
-  Trash2,
-  Users,
   MessageSquare,
   ShieldCheck,
   Eye,
   Archive,
+  Globe,
+  Lock,
 } from 'lucide-react';
 import type {
   ActivityLogEntry,
@@ -33,7 +30,6 @@ interface HomeViewProps {
   vaultCount?: number;
   waStatus: WhatsAppLinkStatus;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
-  onClearLogs: () => Promise<void>;
   onNavigate: (tab: 'vault' | 'rules' | 'connect') => void;
 }
 
@@ -45,21 +41,6 @@ const QUICK_MODES: Array<{ value: TonePreset; label: string; desc: string }> = [
   { value: 'custom', label: 'Custom', desc: 'Your system prompt' },
 ];
 
-function formatRelative(iso: string): string {
-  const diffMin = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-  if (diffMin < 1) return 'Now';
-  if (diffMin < 60) return `${diffMin}m`;
-  const hrs = Math.round(diffMin / 60);
-  if (hrs < 24) return `${hrs}h`;
-  return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
-}
-
 export default function HomeView({
   config,
   contacts,
@@ -68,7 +49,6 @@ export default function HomeView({
   vaultCount = 0,
   waStatus,
   onUpdateConfig,
-  onClearLogs,
   onNavigate,
 }: HomeViewProps) {
   const repliedLogs = logs.filter((l) => l.status === 'replied');
@@ -79,6 +59,7 @@ export default function HomeView({
       ? Math.round(repliedLogs.reduce((sum, item) => sum + item.latencyMs, 0) / repliedLogs.length)
       : 0;
   const isLinked = waStatus.status === 'connected';
+  const botMode = config.botMode || 'public';
 
   return (
     <div className="space-y-6 min-w-0">
@@ -304,6 +285,41 @@ export default function HomeView({
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
+                {botMode === 'public' ? (
+                  <Globe className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                )}
+                <span className="truncate">Access Mode</span>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'public' })}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                    botMode === 'public'
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  Public
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'private' })}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                    botMode === 'private'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  Private
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
                 <Terminal className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
                 <span className="truncate">Bot Menu ({config.menuPrefix}menu)</span>
               </span>
@@ -389,7 +405,6 @@ export default function HomeView({
           })}
         </div>
       </div>
-
     </div>
   );
 }

@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
-  Smartphone,
   CheckCircle2,
   AlertTriangle,
   Link2,
@@ -11,7 +10,6 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { BotConfig, WhatsAppLinkStatus } from '../types/bot';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface ConnectViewProps {
   config: BotConfig;
@@ -32,7 +30,6 @@ export default function ConnectView({
   onRefreshStatus,
   onUpdateConfig,
 }: ConnectViewProps) {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const [phoneInput, setPhoneInput] = useState(() => {
     try {
       return window.localStorage.getItem(PENDING_WA_PHONE_KEY) ?? '';
@@ -46,7 +43,6 @@ export default function ConnectView({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const normalizedPreview = phoneInput.replace(/[^\d]/g, '');
 
@@ -93,16 +89,11 @@ export default function ConnectView({
     }
   }
 
-  async function copyValue(value: string, which: 'code' | 'url') {
+  async function copyCode(value: string) {
     try {
       await navigator.clipboard.writeText(value);
-      if (which === 'code') {
-        setCopiedCode(true);
-        setTimeout(() => setCopiedCode(false), 2000);
-      } else {
-        setCopiedUrl(true);
-        setTimeout(() => setCopiedUrl(false), 2000);
-      }
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
     } catch {
       // Clipboard unavailable
     }
@@ -298,7 +289,7 @@ export default function ConnectView({
 
                   <button
                     type="button"
-                    onClick={() => copyValue(rawCode || waStatus.pairingCode!, 'code')}
+                    onClick={() => copyCode(rawCode || waStatus.pairingCode!)}
                     className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {copiedCode ? (
@@ -410,44 +401,6 @@ export default function ConnectView({
               <span className="text-[11px] text-slate-500 shrink-0">{item.category}</span>
             </div>
           ))}
-        </div>
-      </div>
-
-      {/* Install / Package as APK */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0 overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-slate-800 border border-slate-700/80 flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5 text-slate-200" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-white">
-                Install as Phone App / Convert to APK
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                Install directly on Android Chrome or paste this live URL into PWABuilder to export a standalone .apk without Android Studio.
-              </p>
-            </div>
-          </div>
-          <PWAInstallButton />
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 min-w-0">
-          <div className="flex-1 min-w-0 min-h-[44px] px-4 py-2.5 bg-[#080D18] border border-slate-800 rounded-xl font-mono text-xs text-slate-200 flex items-center overflow-x-auto whitespace-nowrap">
-            {origin}
-          </div>
-          <button
-            type="button"
-            onClick={() => copyValue(origin, 'url')}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {copiedUrl ? (
-              <Check className="w-4 h-4 text-[#6EF7D2]" />
-            ) : (
-              <Copy className="w-4 h-4" />
-            )}
-            {copiedUrl ? 'Copied App URL' : 'Copy App URL'}
-          </button>
         </div>
       </div>
     </div>

@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pino from 'pino';
+import QRCode from 'qrcode';
 import { initializeApp, getApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import makeWASocket, {
@@ -21,6 +23,7 @@ import makeWASocket, {
   type AnyMessageContent,
   type AuthenticationCreds,
   type AuthenticationState,
+  type GroupMetadata,
   type SignalDataSet,
   type SignalDataTypeMap,
   type WAMessage,
@@ -38,6 +41,16 @@ import type {
   VaultItem,
   VaultMediaType,
 } from './src/types/bot.ts';
+
+const SERVER_STARTED_AT = Date.now();
+
+process.on('uncaughtException', (err) => {
+  console.error('[Server] Caught uncaughtException (staying online):', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Server] Caught unhandledRejection (staying online):', reason);
+});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -89,39 +102,106 @@ const TONE_DESCRIPTIONS: Record<TonePreset, string> = {
 };
 
 const MENU_COMMANDS = [
-  { command: 'menu', description: 'Show all bot commands & features', category: 'Bot' },
-  { command: 'vv', description: 'Reveal a View-Once photo, video, or audio', category: 'Recovery' },
-  { command: 'save', description: 'Save quoted media into your X-Corp Vault', category: 'Recovery' },
-  { command: 'vault', description: 'Check recovered deleted & View-Once count', category: 'Recovery' },
-  { command: 'analyze', description: 'Describe an image or transcribe a voice note', category: 'Media AI' },
-  { command: 'read', description: 'Extract text or read details from media', category: 'Media AI' },
-  { command: 'ai', description: 'Ask AI anything (e.g. !ai explain quantum physics)', category: 'AI Tools' },
-  { command: 'translate', description: 'Translate text or quoted chat (!translate Spanish hi)', category: 'AI Tools' },
-  { command: 'summarize', description: 'Summarize recent chat or quoted text', category: 'AI Tools' },
-  { command: 'define', description: 'Dictionary definition & example sentence', category: 'AI Tools' },
-  { command: 'poll', description: 'Create a WhatsApp poll (!poll Lunch? | Pizza | Tacos)', category: 'Tools' },
-  { command: 'calc', description: 'Evaluate math expressions (!calc (45*12)/3)', category: 'Tools' },
-  { command: 'time', description: 'Current world time (!time Lagos or Tokyo)', category: 'Tools' },
-  { command: 'remind', description: 'Set a reminder timer (!remind 10m call Alex)', category: 'Tools' },
-  { command: 'joke', description: 'Get a fresh joke every time', category: 'Fun' },
-  { command: 'fact', description: 'Discover a surprising verified fact', category: 'Fun' },
-  { command: 'quote', description: 'Get a fresh quote or perspective', category: 'Fun' },
-  { command: 'compliment', description: 'Send a warm personalized compliment', category: 'Fun' },
-  { command: 'advice', description: 'Get a practical piece of life advice', category: 'Fun' },
-  { command: 'pickup', description: 'Get a clever, lighthearted line', category: 'Fun' },
-  { command: 'roast', description: 'Playful friendly roast (!roast Alex)', category: 'Fun' },
-  { command: 'story', description: 'Generate a micro-story (!story space cat)', category: 'Fun' },
-  { command: 'trivia', description: 'Play a quick trivia question', category: 'Games' },
-  { command: 'riddle', description: 'Get a brain-teaser riddle', category: 'Games' },
-  { command: '8ball', description: 'Ask the Magic 8-Ball any yes/no question', category: 'Games' },
-  { command: 'rps', description: 'Play Rock Paper Scissors (!rps rock)', category: 'Games' },
-  { command: 'slot', description: 'Spin the emoji slot machine', category: 'Games' },
-  { command: 'dice', description: 'Roll a 6-sided die', category: 'Games' },
-  { command: 'flip', description: 'Flip a coin (Heads or Tails)', category: 'Games' },
-  { command: 'truth', description: 'Get a fun Truth question', category: 'Games' },
-  { command: 'dare', description: 'Get a harmless Dare challenge', category: 'Games' },
-  { command: 'status', description: 'Check bot mode & recovery protections', category: 'Bot' },
-  { command: 'ping', description: 'Check bot response speed', category: 'Bot' },
+  // Core System
+  { command: 'menu', description: 'Show full command menu, mode & status', category: 'Core' },
+  { command: 'ping', description: 'Check bot response speed', category: 'Core' },
+  { command: 'alive', description: 'Check bot uptime, mode & protection status', category: 'Core' },
+  { command: 'runtime', description: 'Show exact server & bot uptime', category: 'Core' },
+  { command: 'owner', description: 'Show bot owner & linked number', category: 'Core' },
+  { command: 'mode', description: 'Switch PUBLIC or PRIVATE mode (owner)', category: 'Core' },
+  { command: 'setprefix', description: 'Change command prefix symbol (owner)', category: 'Core' },
+  { command: 'antidelete', description: 'Toggle Anti-Delete on/off (owner)', category: 'Core' },
+  { command: 'antiviewonce', description: 'Toggle View-Once capture on/off (owner)', category: 'Core' },
+  { command: 'autostatusview', description: 'Toggle auto status view on/off (owner)', category: 'Core' },
+  { command: 'autostatusreact', description: 'Toggle auto status react on/off (owner)', category: 'Core' },
+  { command: 'jid', description: 'Get JID of current chat or quoted user', category: 'Core' },
+  { command: 'checkwa', description: 'Verify if a phone number is on WhatsApp', category: 'Core' },
+  { command: 'afk', description: 'Set Away/AFK auto-notice message (owner)', category: 'Core' },
+  { command: 'status', description: 'Check bot mode & recovery protections', category: 'Core' },
+
+  // AI Realm
+  { command: 'ai', description: 'Ask AI anything (!ai explain quantum physics)', category: 'AI Realm' },
+  { command: 'gemini', description: 'Direct Gemini AI assistant', category: 'AI Realm' },
+  { command: 'summarize', description: 'Summarize recent chat or quoted text', category: 'AI Realm' },
+  { command: 'translate', description: 'Translate text or quoted chat (!translate Spanish hi)', category: 'AI Realm' },
+  { command: 'define', description: 'Dictionary definition & example sentence', category: 'AI Realm' },
+
+  // Media Vault & Recovery
+  { command: 'vv', description: 'Reveal a View-Once photo, video, or audio', category: 'Media Vault' },
+  { command: 'save', description: 'Save quoted media permanently to Vault', category: 'Media Vault' },
+  { command: 'savestatus', description: 'Save & forward recent status media to Vault', category: 'Media Vault' },
+  { command: 'vault', description: 'Check recovered deleted & View-Once count', category: 'Media Vault' },
+  { command: 'analyze', description: 'Describe an image or transcribe a voice note', category: 'Media Vault' },
+  { command: 'read', description: 'Extract text or read details from media', category: 'Media Vault' },
+  { command: 'getpp', description: 'Fetch profile photo of chat or quoted user', category: 'Media Vault' },
+  { command: 'toimage', description: 'Convert a quoted sticker into an image', category: 'Media Vault' },
+  { command: 'qr', description: 'Generate a scannable QR code image (!qr hello)', category: 'Media Vault' },
+  { command: 'tts', description: 'Convert text to a WhatsApp voice/audio note', category: 'Media Vault' },
+
+  // Group & Shield
+  { command: 'groupinfo', description: 'Show group name, member count & admins', category: 'Group & Shield' },
+  { command: 'listadmins', description: 'Tag and list all admins in this group', category: 'Group & Shield' },
+  { command: 'grouplink', description: 'Get the current group invite link', category: 'Group & Shield' },
+  { command: 'tagall', description: 'Mention all members in a group (owner/admin)', category: 'Group & Shield' },
+  { command: 'hidetag', description: 'Silent tag-all announcement (owner/admin)', category: 'Group & Shield' },
+  { command: 'tagadmins', description: 'Mention all group admins', category: 'Group & Shield' },
+  { command: 'lock', description: 'Lock group so only admins can message', category: 'Group & Shield' },
+  { command: 'unlock', description: 'Unlock group so all members can chat', category: 'Group & Shield' },
+  { command: 'groupname', description: 'Rename the group (!groupname New Name)', category: 'Group & Shield' },
+  { command: 'groupdesc', description: 'Update group description', category: 'Group & Shield' },
+  { command: 'promote', description: 'Make quoted/tagged user a group admin', category: 'Group & Shield' },
+  { command: 'demote', description: 'Remove admin role from quoted/tagged user', category: 'Group & Shield' },
+  { command: 'kick', description: 'Remove quoted/tagged user from group', category: 'Group & Shield' },
+  { command: 'antilink', description: 'Auto-delete WhatsApp invite links in group', category: 'Group & Shield' },
+  { command: 'del', description: 'Delete a quoted bot/group message', category: 'Group & Shield' },
+
+  // Power Tools
+  { command: 'calc', description: 'Evaluate math expressions (!calc (45*12)/3)', category: 'Power Tools' },
+  { command: 'time', description: 'Current world time (!time Lagos or Tokyo)', category: 'Power Tools' },
+  { command: 'remind', description: 'Set a reminder timer (!remind 10m call Alex)', category: 'Power Tools' },
+  { command: 'weather', description: 'Live weather forecast (!weather Lagos)', category: 'Power Tools' },
+  { command: 'currency', description: 'Live exchange rate (!currency 100 USD NGN)', category: 'Power Tools' },
+  { command: 'crypto', description: 'Live cryptocurrency prices (!crypto btc)', category: 'Power Tools' },
+  { command: 'github', description: 'Look up any GitHub user profile (!github torvalds)', category: 'Power Tools' },
+  { command: 'wiki', description: 'Instant Wikipedia summary (!wiki AI)', category: 'Power Tools' },
+  { command: 'bible', description: 'Read any Bible verse (!bible John 3:16)', category: 'Power Tools' },
+  { command: 'password', description: 'Generate a strong random password (!password 16)', category: 'Power Tools' },
+  { command: 'base64', description: 'Encode/decode Base64 (!base64 enc hello)', category: 'Power Tools' },
+  { command: 'binary', description: 'Encode/decode binary text (!binary enc hi)', category: 'Power Tools' },
+  { command: 'uuid', description: 'Generate a unique UUID v4', category: 'Power Tools' },
+
+  // Fun, Games & Reactions
+  { command: 'poll', description: 'Create a WhatsApp poll (!poll Lunch? | Pizza | Tacos)', category: 'Fun & Games' },
+  { command: 'joke', description: 'Get a fresh joke every time', category: 'Fun & Games' },
+  { command: 'dadjoke', description: 'Get a classic dad joke', category: 'Fun & Games' },
+  { command: 'fact', description: 'Discover a surprising verified fact', category: 'Fun & Games' },
+  { command: 'quote', description: 'Get a fresh quote or perspective', category: 'Fun & Games' },
+  { command: 'motivation', description: 'Get a quick motivational boost', category: 'Fun & Games' },
+  { command: 'compliment', description: 'Send a warm personalized compliment', category: 'Fun & Games' },
+  { command: 'advice', description: 'Get a practical piece of life advice', category: 'Fun & Games' },
+  { command: 'pickup', description: 'Get a clever, lighthearted line', category: 'Fun & Games' },
+  { command: 'roast', description: 'Playful friendly roast (!roast Alex)', category: 'Fun & Games' },
+  { command: 'story', description: 'Generate a micro-story (!story space cat)', category: 'Fun & Games' },
+  { command: 'trivia', description: 'Play a quick trivia question', category: 'Fun & Games' },
+  { command: 'riddle', description: 'Get a brain-teaser riddle', category: 'Fun & Games' },
+  { command: '8ball', description: 'Ask the Magic 8-Ball any yes/no question', category: 'Fun & Games' },
+  { command: 'rps', description: 'Play Rock Paper Scissors (!rps rock)', category: 'Fun & Games' },
+  { command: 'slot', description: 'Spin the emoji slot machine', category: 'Fun & Games' },
+  { command: 'dice', description: 'Roll a 6-sided die', category: 'Fun & Games' },
+  { command: 'flip', description: 'Flip a coin (Heads or Tails)', category: 'Fun & Games' },
+  { command: 'truth', description: 'Get a fun Truth question', category: 'Fun & Games' },
+  { command: 'dare', description: 'Get a harmless Dare challenge', category: 'Fun & Games' },
+  { command: 'ship', description: 'Check compatibility score (!ship Alice & Bob)', category: 'Fun & Games' },
+  { command: 'aura', description: 'Check your daily aura vibe score', category: 'Fun & Games' },
+  { command: 'hug', description: 'Send a warm hug reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'pat', description: 'Send a headpat reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'slap', description: 'Send a playful slap reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'wave', description: 'Wave hello (reply or @tag)', category: 'Reactions' },
+  { command: 'wink', description: 'Send a wink reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'highfive', description: 'Send a high-five reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'cheer', description: 'Send a cheer reaction (reply or @tag)', category: 'Reactions' },
+  { command: 'dance', description: 'Celebrate with a dance reaction', category: 'Reactions' },
+  { command: 'salute', description: 'Send a salute reaction', category: 'Reactions' },
 ];
 
 const BUILTIN_JOKES = [
@@ -231,6 +311,14 @@ interface ArchivedMessage {
   isViewOnce: boolean;
   rawMsg: WAMessage;
   timestamp: string;
+  downloadPromise?: Promise<void>;
+}
+
+interface DiscoveredContact {
+  name: string;
+  phone: string;
+  jid: string;
+  lastSeenAt: string;
 }
 
 interface UserBotRuntime {
@@ -239,6 +327,24 @@ interface UserBotRuntime {
   contacts: ApprovedContact[];
   rules: ReplyRule[];
   memory: Record<string, ChatMessage[]>;
+  knownContacts: Map<string, DiscoveredContact>;
+  recentStatuses: Array<{
+    id: string;
+    authorName: string;
+    phone?: string;
+    caption?: string;
+    mediaType: VaultMediaType;
+    mediaId?: string;
+    mimeType?: string;
+    fileSize?: number;
+    rawMsg: WAMessage;
+    timestamp: string;
+  }>;
+  antiLinkGroups: Set<string>;
+  afkReason: string | null;
+  afkSince: number | null;
+  afkRepliedChats: Set<string>;
+  pendingConfigPatch: Partial<BotConfig>;
   pendingEvents: PendingWhatsAppEvent[];
   pendingVaultItems: VaultItem[];
   sock: WASocket | null;
@@ -257,7 +363,11 @@ interface UserBotRuntime {
   activeReminders: Set<ReturnType<typeof setTimeout>>;
   vaultStats: { deleted: number; viewOnce: number; media: number };
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectAttempts: number;
   manualDisconnect: boolean;
+  groupMetadataCache: Map<string, { data: GroupMetadata; expiresAt: number }>;
+  chatQueues: Map<string, Promise<void>>;
+  cacheSaveTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const userRuntimes = new Map<string, UserBotRuntime>();
@@ -299,6 +409,13 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       contacts: [],
       rules: [],
       memory: {},
+      knownContacts: new Map<string, DiscoveredContact>(),
+      recentStatuses: [],
+      antiLinkGroups: new Set<string>(),
+      afkReason: null,
+      afkSince: null,
+      afkRepliedChats: new Set<string>(),
+      pendingConfigPatch: {},
       pendingEvents: [],
       pendingVaultItems: [],
       sock: null,
@@ -317,7 +434,11 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       activeReminders: new Set<ReturnType<typeof setTimeout>>(),
       vaultStats: { deleted: 0, viewOnce: 0, media: 0 },
       reconnectTimer: null,
+      reconnectAttempts: 0,
       manualDisconnect: false,
+      groupMetadataCache: new Map(),
+      chatQueues: new Map(),
+      cacheSaveTimer: null,
     };
     userRuntimes.set(uid, rt);
   }
@@ -377,6 +498,37 @@ function extensionForMime(mimeType: string, mediaType: VaultMediaType): string {
   return '.bin';
 }
 
+const mediaPruneTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleMediaDirPrune(uid: string): void {
+  if (mediaPruneTimers.has(uid)) return;
+  const timer = setTimeout(async () => {
+    mediaPruneTimers.delete(uid);
+    try {
+      const userDir = getSafeUserMediaDir(uid);
+      const entries = await fs.promises.readdir(userDir);
+      const mediaNames = entries.filter((f) => !f.endsWith('.meta.json'));
+      if (mediaNames.length <= 2000) return;
+      const stats = await Promise.all(
+        mediaNames.map(async (name) => {
+          const st = await fs.promises.stat(path.join(userDir, name)).catch(() => null);
+          return { name, mtime: st?.mtimeMs ?? 0 };
+        })
+      );
+      stats.sort((a, b) => a.mtime - b.mtime);
+      while (stats.length > 2000) {
+        const oldest = stats.shift();
+        if (!oldest) break;
+        await fs.promises.unlink(path.join(userDir, oldest.name)).catch(() => {});
+        await fs.promises.unlink(path.join(userDir, `${oldest.name}.meta.json`)).catch(() => {});
+      }
+    } catch {
+      // Non-fatal async cleanup
+    }
+  }, 5000);
+  mediaPruneTimers.set(uid, timer);
+}
+
 function saveMediaFile(
   uid: string,
   buffer: Buffer,
@@ -389,28 +541,7 @@ function saveMediaFile(
   const metaPath = `${filePath}.meta.json`;
   fs.writeFileSync(filePath, buffer);
   fs.writeFileSync(metaPath, JSON.stringify({ mimeType, mediaType, fileSize: buffer.length }));
-
-  // Keep user media directory bounded (~80 files max) so disk never fills
-  try {
-    const userDir = getSafeUserMediaDir(uid);
-    const files = fs
-      .readdirSync(userDir)
-      .filter((f) => !f.endsWith('.meta.json'))
-      .map((f) => ({
-        name: f,
-        mtime: fs.statSync(path.join(userDir, f)).mtimeMs,
-      }))
-      .sort((a, b) => a.mtime - b.mtime);
-    while (files.length > 80) {
-      const oldest = files.shift();
-      if (!oldest) break;
-      fs.unlinkSync(path.join(userDir, oldest.name));
-      fs.unlinkSync(path.join(userDir, `${oldest.name}.meta.json`));
-    }
-  } catch {
-    // Non-fatal cleanup
-  }
-
+  scheduleMediaDirPrune(uid);
   return { mediaId, fileSize: buffer.length };
 }
 
@@ -667,36 +798,131 @@ function formatFinalReply(raw: string, config: BotConfig): string {
   return trimmed;
 }
 
-function buildMenuText(config: BotConfig): string {
+function formatUptime(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0 || days > 0) parts.push(`${hours}h`);
+  if (mins > 0 || hours > 0 || days > 0) parts.push(`${mins}m`);
+  parts.push(`${secs}s`);
+  return parts.join(' ');
+}
+
+function extractTargetParticipant(rawMsg?: WAMessage | null, arg?: string): string | null {
+  const ctxInfo = extractContextInfo(rawMsg?.message);
+  if (ctxInfo?.mentionedJid && ctxInfo.mentionedJid.length > 0) {
+    return ctxInfo.mentionedJid[0];
+  }
+  if (ctxInfo?.participant) {
+    return ctxInfo.participant;
+  }
+  const digits = normalizePhone(arg);
+  if (digits.length >= 7 && digits.length <= 15) {
+    return `${digits}@s.whatsapp.net`;
+  }
+  return null;
+}
+
+function saveKnownContact(
+  runtime: UserBotRuntime,
+  info: { jid?: string; name?: string; phone?: string }
+): void {
+  const rawJid = info.jid || '';
+  if (
+    rawJid.endsWith('@g.us') ||
+    rawJid === 'status@broadcast' ||
+    rawJid.endsWith('@newsletter')
+  ) {
+    return;
+  }
+  const jidPhone = rawJid.endsWith('@s.whatsapp.net') ? rawJid.split('@')[0] : '';
+  const phone = normalizePhone(info.phone || jidPhone);
+  const key = phone || rawJid;
+  if (!key) return;
+
+  const cleanName = (info.name || '').trim();
+  const existing = runtime.knownContacts.get(key);
+  const resolvedName =
+    cleanName && !cleanName.startsWith('+')
+      ? cleanName
+      : existing?.name && !existing.name.startsWith('+')
+        ? existing.name
+        : cleanName || existing?.name || (phone ? `+${phone}` : key);
+
+  runtime.knownContacts.set(key, {
+    name: resolvedName,
+    phone,
+    jid: rawJid || existing?.jid || (phone ? `${phone}@s.whatsapp.net` : key),
+    lastSeenAt: new Date().toISOString(),
+  });
+
+  if (runtime.knownContacts.size > 2000) {
+    const oldest = runtime.knownContacts.keys().next().value;
+    if (oldest) runtime.knownContacts.delete(oldest);
+  }
+}
+
+let cachedBaileysVersion: { version: [number, number, number]; fetchedAt: number } | null = null;
+const FALLBACK_BAILEYS_VERSION: [number, number, number] = [2, 3000, 1025190524];
+
+async function getBaileysVersionSafe(): Promise<[number, number, number]> {
+  if (cachedBaileysVersion && Date.now() - cachedBaileysVersion.fetchedAt < 6 * 3600 * 1000) {
+    return cachedBaileysVersion.version;
+  }
+  try {
+    const res = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Baileys version timeout')), 5000)
+      ),
+    ]);
+    if (Array.isArray(res.version) && res.version.length === 3) {
+      cachedBaileysVersion = { version: res.version as [number, number, number], fetchedAt: Date.now() };
+      return cachedBaileysVersion.version;
+    }
+  } catch {
+    // Fallback below if offline or timeout
+  }
+  return cachedBaileysVersion?.version ?? FALLBACK_BAILEYS_VERSION;
+}
+
+function buildMenuText(runtime: UserBotRuntime): string {
+  const config = runtime.config;
   const p = config.menuPrefix || '!';
-  return [
-    `*${config.botName || 'X-Corp Bot'} — Menu*`,
+  const botTitle = (config.botName || 'X-Corp Bot').trim();
+  const modeLabel = (config.botMode || 'public').toUpperCase();
+  const botNumber = runtime.phoneNumber ? `+${runtime.phoneNumber.replace(/^\+/, '')}` : 'Linking';
+  const uptime = formatUptime(Date.now() - SERVER_STARTED_AT);
+
+  const grouped = new Map<string, string[]>();
+  for (const item of MENU_COMMANDS) {
+    const list = grouped.get(item.category) ?? [];
+    list.push(`${p}${item.command}`);
+    grouped.set(item.category, list);
+  }
+
+  const lines: string[] = [
+    `*⚡ ${botTitle} — Command Menu*`,
+    `🤖 *Bot:* ${botNumber}`,
+    `🧭 *Mode:* ${modeLabel}`,
+    `⌨️ *Prefix:* ${p}`,
+    `⏱️ *Uptime:* ${uptime}`,
+    `📦 *Commands:* ${MENU_COMMANDS.length}`,
     '',
-    '*Recovery & Media Vault*',
-    `• ${p}vv — Reveal View-Once photo/video/audio`,
-    `• ${p}save — Save quoted media to Vault`,
-    `• ${p}vault — Check captured items summary`,
-    `• ${p}analyze / ${p}read — AI vision & voice transcription`,
-    '',
-    '*AI & Smart Tools*',
-    `• ${p}ai [question] — Ask AI anything`,
-    `• ${p}translate [lang] [text] — Instant translation`,
-    `• ${p}summarize — Summarize recent chat or quoted text`,
-    `• ${p}define [word] — Definition & usage`,
-    `• ${p}poll Q | Opt 1 | Opt 2 — Create native WhatsApp poll`,
-    `• ${p}calc [math] — Calculator`,
-    `• ${p}time [city] — World clock`,
-    `• ${p}remind [10m] [note] — Set reminder alert`,
-    '',
-    '*Fun, Social & Games*',
-    `• ${p}joke · ${p}fact · ${p}quote · ${p}advice`,
-    `• ${p}compliment · ${p}roast · ${p}pickup · ${p}story`,
-    `• ${p}trivia · ${p}riddle · ${p}8ball · ${p}rps`,
-    `• ${p}slot · ${p}dice · ${p}flip · ${p}truth · ${p}dare`,
-    '',
-    '*Bot Controls*',
-    `• ${p}status · ${p}ping · ${p}menu`,
-  ].join('\n');
+  ];
+
+  for (const [category, cmds] of grouped.entries()) {
+    lines.push(`*${category} (${cmds.length})*`);
+    lines.push(cmds.join(' · '));
+    lines.push('');
+  }
+
+  lines.push(`Tip: Type *${p}mode public* or *${p}mode private* to switch access anytime.`);
+  return lines.join('\n').trim();
 }
 
 function extractContextInfo(msg?: proto.IMessage | null): proto.IContextInfo | undefined {
@@ -887,6 +1113,29 @@ function getOwnWhatsAppJid(sock: WASocket | null): string {
   return jidNormalizedUser(sock.user.id);
 }
 
+async function getCachedGroupMetadata(
+  runtime: UserBotRuntime,
+  sock: WASocket,
+  groupJid: string
+): Promise<GroupMetadata | undefined> {
+  const now = Date.now();
+  const cached = runtime.groupMetadataCache.get(groupJid);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+  try {
+    const meta = await sock.groupMetadata(groupJid);
+    runtime.groupMetadataCache.set(groupJid, { data: meta, expiresAt: now + 3 * 60 * 1000 });
+    if (runtime.groupMetadataCache.size > 200) {
+      const oldest = runtime.groupMetadataCache.keys().next().value;
+      if (oldest) runtime.groupMetadataCache.delete(oldest);
+    }
+    return meta;
+  } catch {
+    return cached?.data;
+  }
+}
+
 async function sendMediaOrTextToJid(
   runtime: UserBotRuntime,
   sock: WASocket,
@@ -910,6 +1159,81 @@ interface CommandExecutionContext {
   remoteJid?: string;
   rawMsg?: WAMessage;
   threadKey: string;
+  isOwnerSender?: boolean;
+  onWillReply?: () => void;
+}
+
+const OWNER_ONLY_COMMANDS = new Set([
+  'mode',
+  'setprefix',
+  'antidelete',
+  'antiviewonce',
+  'autostatusview',
+  'autostatusreact',
+  'antilink',
+  'afk',
+  'del',
+  'delete',
+  'tagall',
+  'hidetag',
+  'lock',
+  'unlock',
+  'kick',
+  'promote',
+  'demote',
+  'groupname',
+  'groupdesc',
+]);
+
+const WMO_WEATHER_LABELS: Record<number, string> = {
+  0: '☀️ Clear sky',
+  1: '🌤️ Mainly clear',
+  2: '⛅ Partly cloudy',
+  3: '☁️ Overcast',
+  45: '🌫️ Foggy',
+  48: '🌫️ Rime fog',
+  51: '🌦️ Light drizzle',
+  53: '🌦️ Drizzle',
+  55: '🌧️ Dense drizzle',
+  61: '🌧️ Light rain',
+  63: '🌧️ Moderate rain',
+  65: '🌧️ Heavy rain',
+  71: '❄️ Light snow',
+  73: '❄️ Snow',
+  75: '❄️ Heavy snow',
+  80: '🌦️ Rain showers',
+  81: '🌧️ Heavy showers',
+  82: '⛈️ Violent showers',
+  95: '⛈️ Thunderstorm',
+  96: '⛈️ Thunderstorm & hail',
+  99: '⛈️ Severe thunderstorm',
+};
+
+const CRYPTO_ALIASES: Record<string, string> = {
+  btc: 'bitcoin',
+  bitcoin: 'bitcoin',
+  eth: 'ethereum',
+  ethereum: 'ethereum',
+  sol: 'solana',
+  solana: 'solana',
+  bnb: 'binancecoin',
+  usdt: 'tether',
+  usdc: 'usd-coin',
+  xrp: 'ripple',
+  ada: 'cardano',
+  doge: 'dogecoin',
+  ton: 'the-open-network',
+  trx: 'tron',
+  ltc: 'litecoin',
+  avax: 'avalanche-2',
+  dot: 'polkadot',
+  matic: 'matic-network',
+};
+
+function applyRuntimeConfigPatch(runtime: UserBotRuntime, patch: Partial<BotConfig>): void {
+  runtime.config = { ...runtime.config, ...patch };
+  runtime.pendingConfigPatch = { ...runtime.pendingConfigPatch, ...patch };
+  saveRuntimeCache(runtime);
 }
 
 async function runMenuCommand(
@@ -940,22 +1264,210 @@ async function runMenuCommand(
   const cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
   const arg = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
 
+  const botMode = runtime.config.botMode || 'public';
+  if (botMode === 'private' && !ctx?.isOwnerSender) {
+    return { matched: false };
+  }
+
+  if (OWNER_ONLY_COMMANDS.has(cmd) && !ctx?.isOwnerSender) {
+    return {
+      matched: true,
+      reply: '👑 Owner-only command. Only the linked WhatsApp owner can run this.',
+      reason: `Owner-only command blocked: ${cmd}`,
+    };
+  }
+
   if (cmd === 'menu' || cmd === 'help' || cmd === 'commands') {
-    return { matched: true, reply: buildMenuText(runtime.config), reason: 'Bot Menu requested' };
+    return { matched: true, reply: buildMenuText(runtime), reason: 'Bot Menu requested' };
   }
   if (cmd === 'ping') {
     const ms = Math.max(1, Date.now() - startedAt);
     return { matched: true, reply: `Pong! ${runtime.config.botName} is online (${ms} ms).`, reason: 'Command: ping' };
+  }
+  if (cmd === 'runtime' || cmd === 'uptime') {
+    return {
+      matched: true,
+      reply: `⏱️ *${runtime.config.botName} Uptime:* ${formatUptime(Date.now() - SERVER_STARTED_AT)}`,
+      reason: `Command: ${cmd}`,
+    };
+  }
+  if (cmd === 'alive') {
+    const num = runtime.phoneNumber ? `+${runtime.phoneNumber.replace(/^\+/, '')}` : 'Linked';
+    return {
+      matched: true,
+      reply: [
+        `⚡ *${runtime.config.botName} is Active*`,
+        `• Bot: ${num}`,
+        `• Mode: *${(runtime.config.botMode || 'public').toUpperCase()}*`,
+        `• Prefix: *${prefix}*`,
+        `• Uptime: *${formatUptime(Date.now() - SERVER_STARTED_AT)}*`,
+        `• Anti-Delete: ${runtime.config.antiDeleteEnabled ? 'On' : 'Off'} | View-Once: ${runtime.config.antiViewOnceEnabled ? 'On' : 'Off'}`,
+        `• Status View: ${runtime.config.autoViewStatus ? 'On' : 'Off'} | React: ${runtime.config.autoReactStatus ? 'On' : 'Off'}`,
+        `Type *${prefix}menu* to see all ${MENU_COMMANDS.length} commands.`,
+      ].join('\n'),
+      reason: 'Command: alive',
+    };
+  }
+  if (cmd === 'owner') {
+    const num = runtime.phoneNumber ? `+${runtime.phoneNumber.replace(/^\+/, '')}` : 'Linked Account';
+    return {
+      matched: true,
+      reply: [
+        `👑 *Bot Owner Info*`,
+        `• Bot Name: *${runtime.config.botName}*`,
+        `• Linked Number: ${num}`,
+        `• Account Name: ${runtime.accountName || 'Owner'}`,
+        `• Access Mode: *${(runtime.config.botMode || 'public').toUpperCase()}*`,
+      ].join('\n'),
+      reason: 'Command: owner',
+    };
+  }
+  if (cmd === 'mode') {
+    const nextArg = arg.toLowerCase();
+    if (nextArg !== 'public' && nextArg !== 'private') {
+      return {
+        matched: true,
+        reply: `Current mode: *${(runtime.config.botMode || 'public').toUpperCase()}*\nSwitch with *${prefix}mode public* or *${prefix}mode private*.`,
+        reason: 'Command: mode status',
+      };
+    }
+    applyRuntimeConfigPatch(runtime, { botMode: nextArg });
+    return {
+      matched: true,
+      reply:
+        nextArg === 'private'
+          ? `🔒 *${runtime.config.botName}* switched to *PRIVATE* mode. Only you (the owner) can run commands or trigger replies.`
+          : `🌐 *${runtime.config.botName}* switched to *PUBLIC* mode. Contacts and groups can interact based on your settings.`,
+      reason: `Command: mode ${nextArg}`,
+    };
+  }
+  if (cmd === 'setprefix') {
+    const sym = arg.trim().slice(0, 1);
+    if (!['!', '.', '/', '#'].includes(sym)) {
+      return {
+        matched: true,
+        reply: `Current prefix: *${prefix}*\nSupported prefixes: *!*, *.*, */*, *#*\nExample: *${prefix}setprefix .*`,
+        reason: 'Command: setprefix hint',
+      };
+    }
+    applyRuntimeConfigPatch(runtime, { menuPrefix: sym });
+    return {
+      matched: true,
+      reply: `⌨️ Command prefix updated to *${sym}* (example: *${sym}menu*).`,
+      reason: `Command: setprefix ${sym}`,
+    };
+  }
+  if (cmd === 'antidelete') {
+    const lower = arg.toLowerCase();
+    const nextVal = lower === 'on' ? true : lower === 'off' ? false : !runtime.config.antiDeleteEnabled;
+    applyRuntimeConfigPatch(runtime, { antiDeleteEnabled: nextVal });
+    return {
+      matched: true,
+      reply: `🛡️ Anti-Delete recovery is now *${nextVal ? 'ON' : 'OFF'}*.`,
+      reason: `Command: antidelete ${nextVal}`,
+    };
+  }
+  if (cmd === 'antiviewonce') {
+    const lower = arg.toLowerCase();
+    const nextVal = lower === 'on' ? true : lower === 'off' ? false : !runtime.config.antiViewOnceEnabled;
+    applyRuntimeConfigPatch(runtime, { antiViewOnceEnabled: nextVal });
+    return {
+      matched: true,
+      reply: `👁️ View-Once capture is now *${nextVal ? 'ON' : 'OFF'}*.`,
+      reason: `Command: antiviewonce ${nextVal}`,
+    };
+  }
+  if (cmd === 'autostatusview') {
+    const lower = arg.toLowerCase();
+    const nextVal = lower === 'on' ? true : lower === 'off' ? false : !runtime.config.autoViewStatus;
+    applyRuntimeConfigPatch(runtime, { autoViewStatus: nextVal });
+    return {
+      matched: true,
+      reply: `👀 Auto-View Status is now *${nextVal ? 'ON' : 'OFF'}*.`,
+      reason: `Command: autostatusview ${nextVal}`,
+    };
+  }
+  if (cmd === 'autostatusreact') {
+    const lower = arg.toLowerCase();
+    const nextVal = lower === 'on' ? true : lower === 'off' ? false : !runtime.config.autoReactStatus;
+    applyRuntimeConfigPatch(runtime, { autoReactStatus: nextVal });
+    return {
+      matched: true,
+      reply: `❤️ Auto-React to Status is now *${nextVal ? 'ON' : 'OFF'}*.`,
+      reason: `Command: autostatusreact ${nextVal}`,
+    };
+  }
+  if (cmd === 'jid') {
+    const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
+    const quotedUser = ctxInfo?.participant || ctxInfo?.mentionedJid?.[0];
+    return {
+      matched: true,
+      reply: [
+        `🆔 *Chat JID:* \`${ctx?.remoteJid || 'app'}\``,
+        quotedUser ? `👤 *Target JID:* \`${quotedUser}\`` : null,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      reason: 'Command: jid',
+    };
+  }
+  if (cmd === 'checkwa') {
+    const digits = normalizePhone(arg);
+    if (!digits || digits.length < 7 || digits.length > 15) {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}checkwa 2348012345678* (include country code).`,
+        reason: 'Command: checkwa hint',
+      };
+    }
+    if (!ctx?.sock) {
+      return { matched: true, reply: 'WhatsApp must be linked to check numbers.', reason: 'Command: checkwa' };
+    }
+    try {
+      const results = await ctx.sock.onWhatsApp(`${digits}@s.whatsapp.net`);
+      const match = results?.[0];
+      return {
+        matched: true,
+        reply: match?.exists
+          ? `✅ *+${digits}* is registered on WhatsApp (\`${match.jid}\`).`
+          : `❌ *+${digits}* is not registered on WhatsApp.`,
+        reason: 'Command: checkwa',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Number check failed.' };
+    }
+  }
+  if (cmd === 'afk') {
+    if (arg.toLowerCase() === 'off') {
+      runtime.afkReason = null;
+      runtime.afkSince = null;
+      runtime.afkRepliedChats.clear();
+      saveRuntimeCache(runtime);
+      return { matched: true, reply: '✅ AFK / Away mode turned *OFF*.', reason: 'Command: afk off' };
+    }
+    runtime.afkReason = arg || 'I am currently away from my phone and will reply soon.';
+    runtime.afkSince = Date.now();
+    runtime.afkRepliedChats.clear();
+    saveRuntimeCache(runtime);
+    return {
+      matched: true,
+      reply: `⏳ *AFK Mode Active*\nMessage: "${runtime.afkReason}"\nSending any normal message or typing *${prefix}afk off* will turn it off.`,
+      reason: 'Command: afk on',
+    };
   }
   if (cmd === 'status') {
     return {
       matched: true,
       reply: [
         `*${runtime.config.botName} Status*`,
+        `• Mode: *${(runtime.config.botMode || 'public').toUpperCase()}*`,
+        `• Prefix: *${prefix}*`,
+        `• Uptime: *${formatUptime(Date.now() - SERVER_STARTED_AT)}*`,
         `• Tone: *${runtime.config.tone}* (max ${runtime.config.maxWords} words)`,
         `• Anti-Delete: ${runtime.config.antiDeleteEnabled ? 'On' : 'Off'}`,
         `• View-Once Capture: ${runtime.config.antiViewOnceEnabled ? 'On' : 'Off'}`,
         `• Auto-Save Media: ${runtime.config.autoSaveMedia ? 'On' : 'Off'}`,
+        `• Auto-View Status: ${runtime.config.autoViewStatus ? 'On' : 'Off'}`,
       ].join('\n'),
       reason: 'Command: status',
     };
@@ -973,6 +1485,734 @@ async function runMenuCommand(
       reason: 'Command: vault',
     };
   }
+
+  // Save Status command (!savestatus)
+  if (cmd === 'savestatus') {
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: 'WhatsApp must be linked to save status updates.', reason: 'Command: savestatus' };
+    }
+    const query = arg.toLowerCase();
+    const candidate =
+      (query
+        ? [...runtime.recentStatuses]
+            .reverse()
+            .find(
+              (s) =>
+                s.authorName.toLowerCase().includes(query) ||
+                (s.phone && s.phone.includes(normalizePhone(query)))
+            )
+        : runtime.recentStatuses[runtime.recentStatuses.length - 1]) ?? null;
+
+    if (!candidate) {
+      return {
+        matched: true,
+        reply: `No recent status captured yet. Once contacts post a status, type *${prefix}savestatus* (or *${prefix}savestatus Name*) to save it into your Vault.`,
+        reason: 'Command: savestatus (empty)',
+      };
+    }
+
+    let mediaId = candidate.mediaId;
+    let fileSize = candidate.fileSize;
+    let mimeType = candidate.mimeType || 'application/octet-stream';
+    const mediaType = candidate.mediaType;
+
+    if (mediaType !== 'text' && !mediaId) {
+      const buf = await downloadBaileysBuffer(ctx.sock, candidate.rawMsg);
+      if (buf && buf.length > 0) {
+        const saved = saveMediaFile(runtime.uid, buf, mediaType, mimeType);
+        mediaId = saved.mediaId;
+        fileSize = saved.fileSize;
+        candidate.mediaId = mediaId;
+        candidate.fileSize = fileSize;
+      }
+    }
+
+    const item: VaultItem = {
+      id: makeId('stat'),
+      kind: 'media',
+      contactName: `${candidate.authorName} (Status)`,
+      phone: candidate.phone,
+      mediaType,
+      ...(candidate.caption ? { caption: candidate.caption } : {}),
+      ...(mediaId ? { mediaId, mimeType, fileSize } : { textContent: candidate.caption || '[Status update]' }),
+      timestamp: new Date().toISOString(),
+    };
+    runtime.pendingVaultItems = [...runtime.pendingVaultItems, item].slice(-50);
+    runtime.vaultStats.media += 1;
+
+    if (mediaId && mediaType !== 'text') {
+      const mediaData = readMediaBuffer(runtime.uid, mediaId);
+      if (mediaData) {
+        const cap = `💾 *Status Saved to Vault*\n*From:* ${candidate.authorName}${candidate.caption ? `\n*Caption:* ${candidate.caption}` : ''}`;
+        await sendMediaOrTextToJid(
+          runtime,
+          ctx.sock,
+          ctx.remoteJid,
+          buildMediaPayload(mediaData.buffer, mediaData.mediaType, mediaData.mimeType, cap),
+          ctx.rawMsg
+        );
+        return {
+          matched: true,
+          reply: `Saved status (${mediaType}) from ${candidate.authorName} to Vault`,
+          alreadySentOnWhatsApp: true,
+          reason: 'Command: savestatus',
+        };
+      }
+    }
+
+    return {
+      matched: true,
+      reply: `💾 *Status Saved to Vault*\n*From:* ${candidate.authorName}\n*Text:* ${candidate.caption || '[Status]'}`,
+      reason: 'Command: savestatus',
+    };
+  }
+
+  // Get Profile Picture (!getpp)
+  if (cmd === 'getpp' || cmd === 'pp') {
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: 'WhatsApp must be linked to fetch profile photos.', reason: 'Command: getpp' };
+    }
+    const target = extractTargetParticipant(ctx.rawMsg, arg) || ctx.remoteJid;
+    try {
+      const ppUrl = await ctx.sock.profilePictureUrl(target, 'image');
+      if (!ppUrl) {
+        return { matched: true, reply: 'No profile photo available (may be hidden by privacy settings).', reason: 'Command: getpp' };
+      }
+      const imgRes = await fetch(ppUrl);
+      if (!imgRes.ok) throw new Error('Could not download profile photo');
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      await sendMediaOrTextToJid(
+        runtime,
+        ctx.sock,
+        ctx.remoteJid,
+        { image: buf, caption: `🖼️ Profile picture for ${target.split('@')[0]}` },
+        ctx.rawMsg
+      );
+      return {
+        matched: true,
+        reply: `Fetched profile photo for ${target.split('@')[0]}`,
+        alreadySentOnWhatsApp: true,
+        reason: 'Command: getpp',
+      };
+    } catch {
+      return {
+        matched: true,
+        reply: 'Could not fetch that profile photo (the user may have hidden their DP in privacy settings).',
+        reason: 'Command: getpp',
+      };
+    }
+  }
+
+  // Sticker to Image (!toimage / !toimg)
+  if (cmd === 'toimage' || cmd === 'toimg') {
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: 'Reply to a sticker with *!toimage* on WhatsApp.', reason: 'Command: toimage' };
+    }
+    const ctxInfo = extractContextInfo(ctx.rawMsg?.message);
+    const quotedId = ctxInfo?.stanzaId;
+    const quotedMsg = ctxInfo?.quotedMessage;
+    let buf: Buffer | null = null;
+
+    if (quotedId) {
+      const archived = runtime.messageArchive.get(quotedId);
+      if (archived?.mediaId && (archived.mediaType === 'sticker' || archived.mediaType === 'image')) {
+        buf = readMediaBuffer(runtime.uid, archived.mediaId)?.buffer ?? null;
+      }
+    }
+    if (!buf && quotedMsg) {
+      const qDesc = detectMediaDescriptor(quotedMsg);
+      if (qDesc.mediaType === 'sticker' || qDesc.mediaType === 'image') {
+        buf = await downloadBaileysBuffer(ctx.sock, {
+          key: { remoteJid: ctx.remoteJid, id: quotedId || makeId('st') },
+          message: quotedMsg,
+        } as WAMessage);
+      }
+    }
+    if (!buf) {
+      return { matched: true, reply: `Reply directly to a sticker with *${prefix}toimage*.`, reason: 'Command: toimage (no sticker)' };
+    }
+    await sendMediaOrTextToJid(
+      runtime,
+      ctx.sock,
+      ctx.remoteJid,
+      { image: buf, caption: '🖼️ Converted sticker to image.' },
+      ctx.rawMsg
+    );
+    return {
+      matched: true,
+      reply: 'Converted sticker to image',
+      alreadySentOnWhatsApp: true,
+      reason: 'Command: toimage',
+    };
+  }
+
+  // Generate QR Code (!qr)
+  if (cmd === 'qr') {
+    const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
+    const quotedText = ctxInfo?.quotedMessage ? extractWhatsAppText({ message: ctxInfo.quotedMessage }).trim() : '';
+    const qrContent = arg || quotedText;
+    if (!qrContent) {
+      return { matched: true, reply: `Usage: *${prefix}qr https://example.com*`, reason: 'Command: qr hint' };
+    }
+    try {
+      const qrBuf = await QRCode.toBuffer(qrContent.slice(0, 1000), { width: 512, margin: 2 });
+      if (ctx?.sock && ctx.remoteJid) {
+        await sendMediaOrTextToJid(
+          runtime,
+          ctx.sock,
+          ctx.remoteJid,
+          { image: qrBuf, caption: `📲 *QR Code Generated*\n${qrContent.slice(0, 200)}` },
+          ctx.rawMsg
+        );
+        return {
+          matched: true,
+          reply: 'Generated QR code image',
+          alreadySentOnWhatsApp: true,
+          reason: 'Command: qr',
+        };
+      }
+      return { matched: true, reply: `QR code ready for: ${qrContent}`, reason: 'Command: qr' };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Failed to generate QR code.' };
+    }
+  }
+
+  // Text-to-Speech voice note (!tts)
+  if (cmd === 'tts') {
+    const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
+    const quotedText = ctxInfo?.quotedMessage ? extractWhatsAppText({ message: ctxInfo.quotedMessage }).trim() : '';
+    const ttsText = (arg || quotedText).trim();
+    if (!ttsText) {
+      return { matched: true, reply: `Usage: *${prefix}tts Hello everyone!* (or reply to a text message with *${prefix}tts*)`, reason: 'Command: tts hint' };
+    }
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: `🔊 TTS ready: "${ttsText.slice(0, 120)}"`, reason: 'Command: tts' };
+    }
+    try {
+      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en&client=tw-ob&q=${encodeURIComponent(ttsText.slice(0, 200))}`;
+      const audioRes = await fetch(ttsUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (!audioRes.ok) throw new Error(`TTS service error (${audioRes.status})`);
+      const audioBuf = Buffer.from(await audioRes.arrayBuffer());
+      if (audioBuf.length < 100) throw new Error('Empty audio response');
+      await sendMediaOrTextToJid(
+        runtime,
+        ctx.sock,
+        ctx.remoteJid,
+        { audio: audioBuf, mimetype: 'audio/mpeg', ptt: true },
+        ctx.rawMsg
+      );
+      return {
+        matched: true,
+        reply: `Sent voice note for "${ttsText.slice(0, 50)}"`,
+        alreadySentOnWhatsApp: true,
+        reason: 'Command: tts',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Failed to generate voice audio.' };
+    }
+  }
+
+  // Group & Shield commands
+  const groupCommands = new Set([
+    'groupinfo',
+    'ginfo',
+    'listadmins',
+    'grouplink',
+    'tagall',
+    'hidetag',
+    'tagadmins',
+    'lock',
+    'unlock',
+    'groupname',
+    'groupdesc',
+    'promote',
+    'demote',
+    'kick',
+    'antilink',
+  ]);
+
+  if (groupCommands.has(cmd)) {
+    if (!ctx?.sock || !ctx.remoteJid || !ctx.remoteJid.endsWith('@g.us')) {
+      return {
+        matched: true,
+        reply: `👥 *${prefix}${cmd}* can only be used inside a WhatsApp group.`,
+        reason: `Command: ${cmd} (not a group)`,
+      };
+    }
+    const groupJid = ctx.remoteJid;
+    const sock = ctx.sock;
+
+    if (cmd === 'antilink') {
+      const lower = arg.toLowerCase();
+      const enable = lower === 'on' ? true : lower === 'off' ? false : !runtime.antiLinkGroups.has(groupJid);
+      if (enable) runtime.antiLinkGroups.add(groupJid);
+      else runtime.antiLinkGroups.delete(groupJid);
+      saveRuntimeCache(runtime);
+      return {
+        matched: true,
+        reply: `🛡️ Group Anti-Link is now *${enable ? 'ON' : 'OFF'}*. WhatsApp group invite links posted by non-admins will be ${enable ? 'removed automatically' : 'allowed'}.`,
+        reason: `Command: antilink ${enable}`,
+      };
+    }
+
+    try {
+      const meta = await getCachedGroupMetadata(runtime, sock, groupJid);
+      if (!meta) throw new Error('Could not fetch group info.');
+      const participants = meta.participants ?? [];
+      const admins = participants.filter((p) => p.admin === 'admin' || p.admin === 'superadmin');
+
+      if (cmd === 'groupinfo' || cmd === 'ginfo') {
+        return {
+          matched: true,
+          reply: [
+            `👥 *${meta.subject}*`,
+            `• Members: *${participants.length}*`,
+            `• Admins: *${admins.length}*`,
+            `• Messaging: *${meta.announce ? 'Admins Only (Locked)' : 'All Members'}*`,
+            `• Anti-Link Shield: *${runtime.antiLinkGroups.has(groupJid) ? 'On' : 'Off'}*`,
+            meta.desc ? `\n*Description:*\n${meta.desc.slice(0, 350)}` : null,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          reason: 'Command: groupinfo',
+        };
+      }
+
+      if (cmd === 'listadmins' || cmd === 'tagadmins') {
+        const mentionJids = admins.map((a) => a.id);
+        const listText = admins.map((a, idx) => `${idx + 1}. @${a.id.split('@')[0]}`).join('\n');
+        const msgText =
+          cmd === 'tagadmins' && arg
+            ? `👑 *Admins:* ${arg}\n\n${listText}`
+            : `👑 *Group Admins (${admins.length}):*\n${listText}`;
+        await sendMediaOrTextToJid(runtime, sock, groupJid, { text: msgText, mentions: mentionJids }, ctx.rawMsg);
+        return { matched: true, reply: 'Tagged group admins', alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
+      }
+
+      if (cmd === 'grouplink') {
+        const code = await sock.groupInviteCode(groupJid);
+        return {
+          matched: true,
+          reply: `🔗 *Group Invite Link:*\nhttps://chat.whatsapp.com/${code}`,
+          reason: 'Command: grouplink',
+        };
+      }
+
+      if (cmd === 'tagall') {
+        const mentionJids = participants.map((p) => p.id);
+        const header = arg ? `📢 *${arg}*\n\n` : '📢 *Group Mention*\n\n';
+        const tags = mentionJids.map((id) => `@${id.split('@')[0]}`).join(' ');
+        await sendMediaOrTextToJid(runtime, sock, groupJid, { text: `${header}${tags}`, mentions: mentionJids }, ctx.rawMsg);
+        return { matched: true, reply: `Mentioned ${mentionJids.length} members`, alreadySentOnWhatsApp: true, reason: 'Command: tagall' };
+      }
+
+      if (cmd === 'hidetag') {
+        const mentionJids = participants.map((p) => p.id);
+        await sendMediaOrTextToJid(
+          runtime,
+          sock,
+          groupJid,
+          { text: arg || '📢 Announcement for everyone.', mentions: mentionJids },
+          ctx.rawMsg
+        );
+        return { matched: true, reply: `Sent silent hidetag to ${mentionJids.length} members`, alreadySentOnWhatsApp: true, reason: 'Command: hidetag' };
+      }
+
+      if (cmd === 'lock') {
+        await sock.groupSettingUpdate(groupJid, 'announcement');
+        return { matched: true, reply: '🔒 Group locked — only admins can send messages now.', reason: 'Command: lock' };
+      }
+
+      if (cmd === 'unlock') {
+        await sock.groupSettingUpdate(groupJid, 'not_announcement');
+        return { matched: true, reply: '🔓 Group unlocked — all members can chat now.', reason: 'Command: unlock' };
+      }
+
+      if (cmd === 'groupname') {
+        if (!arg) return { matched: true, reply: `Usage: *${prefix}groupname New Group Title*`, reason: 'Command: groupname hint' };
+        await sock.groupUpdateSubject(groupJid, arg.slice(0, 100));
+        return { matched: true, reply: `✏️ Group renamed to *${arg.slice(0, 100)}*.`, reason: 'Command: groupname' };
+      }
+
+      if (cmd === 'groupdesc') {
+        if (!arg) return { matched: true, reply: `Usage: *${prefix}groupdesc New description text*`, reason: 'Command: groupdesc hint' };
+        await sock.groupUpdateDescription(groupJid, arg);
+        return { matched: true, reply: '📝 Group description updated.', reason: 'Command: groupdesc' };
+      }
+
+      if (cmd === 'promote' || cmd === 'demote' || cmd === 'kick') {
+        const target = extractTargetParticipant(ctx.rawMsg, arg);
+        if (!target) {
+          return {
+            matched: true,
+            reply: `Reply to a member's message or @mention them with *${prefix}${cmd}*.`,
+            reason: `Command: ${cmd} (no target)`,
+          };
+        }
+        const action = cmd === 'kick' ? 'remove' : cmd;
+        await sock.groupParticipantsUpdate(groupJid, [target], action);
+        const verb = cmd === 'kick' ? 'removed from the group' : cmd === 'promote' ? 'promoted to admin' : 'demoted from admin';
+        await sendMediaOrTextToJid(
+          runtime,
+          sock,
+          groupJid,
+          { text: `✅ @${target.split('@')[0]} has been ${verb}.`, mentions: [target] },
+          ctx.rawMsg
+        );
+        return { matched: true, reply: `${cmd} executed`, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Group action failed.';
+      return {
+        matched: true,
+        reply: `⚠️ Could not complete *${prefix}${cmd}*: make sure your WhatsApp account is an admin in this group. (${msg})`,
+        reason: `Command: ${cmd} error`,
+      };
+    }
+  }
+
+  // Delete quoted message (!del)
+  if (cmd === 'del' || cmd === 'delete') {
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: 'Reply to a message on WhatsApp with *!del*.', reason: 'Command: del' };
+    }
+    const ctxInfo = extractContextInfo(ctx.rawMsg?.message);
+    if (!ctxInfo?.stanzaId) {
+      return { matched: true, reply: `Reply directly to the message you want to delete with *${prefix}del*.`, reason: 'Command: del hint' };
+    }
+    try {
+      const ownJid = getOwnWhatsAppJid(ctx.sock);
+      const qParticipant = ctxInfo.participant;
+      const isFromBot = !qParticipant || (ownJid && jidNormalizedUser(qParticipant) === ownJid);
+      await ctx.sock.sendMessage(ctx.remoteJid, {
+        delete: {
+          remoteJid: ctx.remoteJid,
+          fromMe: Boolean(isFromBot),
+          id: ctxInfo.stanzaId,
+          ...(qParticipant ? { participant: qParticipant } : {}),
+        },
+      });
+      return { matched: true, reply: 'Message deleted', alreadySentOnWhatsApp: true, reason: 'Command: del' };
+    } catch (err) {
+      return { matched: true, reply: `Could not delete message: ${err instanceof Error ? err.message : 'Permission required'}`, reason: 'Command: del' };
+    }
+  }
+
+  // Power Tools: Weather, Currency, Crypto, GitHub, Wiki, Bible, Password, Base64, Binary, UUID
+  if (cmd === 'weather') {
+    if (!arg) return { matched: true, reply: `Usage: *${prefix}weather Lagos*`, reason: 'Command: weather hint' };
+    try {
+      const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(arg)}&count=1&language=en&format=json`);
+      const geo = (await geoRes.json()) as {
+        results?: Array<{ name: string; country?: string; latitude: number; longitude: number }>;
+      };
+      const place = geo.results?.[0];
+      if (!place) {
+        return { matched: true, reply: `Could not find location "${arg}". Try a major city name.`, reason: 'Command: weather' };
+      }
+      const wxRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&timezone=auto`
+      );
+      const wx = (await wxRes.json()) as {
+        current?: {
+          temperature_2m: number;
+          relative_humidity_2m: number;
+          apparent_temperature: number;
+          wind_speed_10m: number;
+          weather_code: number;
+        };
+      };
+      const cur = wx.current;
+      if (!cur) throw new Error('Weather data unavailable.');
+      const label = WMO_WEATHER_LABELS[cur.weather_code] ?? '🌡️ Current conditions';
+      return {
+        matched: true,
+        reply: [
+          `🌍 *Weather in ${place.name}${place.country ? `, ${place.country}` : ''}*`,
+          `${label}`,
+          `• Temp: *${cur.temperature_2m}°C* (feels like ${cur.apparent_temperature}°C)`,
+          `• Humidity: *${cur.relative_humidity_2m}%*`,
+          `• Wind: *${cur.wind_speed_10m} km/h*`,
+        ].join('\n'),
+        reason: 'Command: weather',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Failed to fetch weather.' };
+    }
+  }
+
+  if (cmd === 'currency' || cmd === 'fx') {
+    const tokens = arg.toUpperCase().split(/\s+/).filter(Boolean);
+    let amount = 1;
+    let from = 'USD';
+    let to = 'NGN';
+    if (tokens.length >= 3 && !Number.isNaN(Number(tokens[0]))) {
+      amount = Number(tokens[0]);
+      from = tokens[1];
+      to = tokens[2];
+    } else if (tokens.length === 2) {
+      from = tokens[0];
+      to = tokens[1];
+    } else {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}currency 100 USD NGN* or *${prefix}currency EUR GBP*`,
+        reason: 'Command: currency hint',
+      };
+    }
+    try {
+      const fxRes = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(from)}`);
+      const fx = (await fxRes.json()) as { result?: string; rates?: Record<string, number> };
+      const rate = fx.rates?.[to];
+      if (!rate) {
+        return { matched: true, reply: `Could not find exchange rate for ${from} → ${to}.`, reason: 'Command: currency' };
+      }
+      const total = amount * rate;
+      return {
+        matched: true,
+        reply: `💱 *${amount.toLocaleString()} ${from}* = *${total.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${to}*\n(1 ${from} = ${rate.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${to})`,
+        reason: 'Command: currency',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Exchange rate lookup failed.' };
+    }
+  }
+
+  if (cmd === 'crypto') {
+    const key = (arg || 'btc').toLowerCase().trim();
+    const coinId = CRYPTO_ALIASES[key] || key.replace(/\s+/g, '-');
+    try {
+      const res = await fetch(
+        `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(coinId)}&vs_currencies=usd,ngn,eur&include_24hr_change=true`
+      );
+      const data = (await res.json()) as Record<string, { usd?: number; ngn?: number; eur?: number; usd_24h_change?: number }>;
+      const entry = data[coinId];
+      if (!entry || entry.usd === undefined) {
+        return { matched: true, reply: `Coin "${arg}" not found. Try e.g. *${prefix}crypto btc*, *eth*, *sol*, *ton*, or *doge*.`, reason: 'Command: crypto' };
+      }
+      const chg = typeof entry.usd_24h_change === 'number' ? `${entry.usd_24h_change >= 0 ? '+' : ''}${entry.usd_24h_change.toFixed(2)}%` : 'N/A';
+      return {
+        matched: true,
+        reply: [
+          `🪙 *${coinId.toUpperCase()} Live Price*`,
+          `• USD: *$${entry.usd.toLocaleString()}* (${chg} 24h)`,
+          entry.ngn ? `• NGN: *₦${entry.ngn.toLocaleString()}*` : null,
+          entry.eur ? `• EUR: *€${entry.eur.toLocaleString()}*` : null,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        reason: 'Command: crypto',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Crypto price lookup failed.' };
+    }
+  }
+
+  if (cmd === 'github' || cmd === 'gh') {
+    const username = arg.replace(/^@/, '').trim();
+    if (!username) return { matched: true, reply: `Usage: *${prefix}github torvalds*`, reason: 'Command: github hint' };
+    try {
+      const res = await fetch(`https://api.github.com/users/${encodeURIComponent(username)}`, {
+        headers: { 'User-Agent': 'X-Corp-Bot' },
+      });
+      if (res.status === 404) {
+        return { matched: true, reply: `GitHub user "${username}" not found.`, reason: 'Command: github' };
+      }
+      const u = (await res.json()) as {
+        login: string;
+        name?: string;
+        bio?: string;
+        public_repos: number;
+        followers: number;
+        following: number;
+        location?: string;
+        html_url: string;
+      };
+      return {
+        matched: true,
+        reply: [
+          `🐙 *GitHub: ${u.name || u.login}* (@${u.login})`,
+          u.bio ? `${u.bio}` : null,
+          `• Public Repos: *${u.public_repos}*`,
+          `• Followers: *${u.followers}* · Following: *${u.following}*`,
+          u.location ? `• Location: ${u.location}` : null,
+          `🔗 ${u.html_url}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        reason: 'Command: github',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'GitHub lookup failed.' };
+    }
+  }
+
+  if (cmd === 'wiki' || cmd === 'wikipedia') {
+    if (!arg) return { matched: true, reply: `Usage: *${prefix}wiki Artificial Intelligence*`, reason: 'Command: wiki hint' };
+    try {
+      const res = await fetch(
+        `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(arg.trim().replace(/\s+/g, '_'))}`,
+        { headers: { 'User-Agent': 'X-Corp-Bot/1.0' } }
+      );
+      if (!res.ok) {
+        return { matched: true, reply: `No Wikipedia article found for "${arg}".`, reason: 'Command: wiki' };
+      }
+      const data = (await res.json()) as { title?: string; extract?: string; content_urls?: { desktop?: { page?: string } } };
+      return {
+        matched: true,
+        reply: [
+          `📚 *${data.title || arg}*`,
+          (data.extract || '').slice(0, 600),
+          data.content_urls?.desktop?.page ? `\n🔗 ${data.content_urls.desktop.page}` : null,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        reason: 'Command: wiki',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Wikipedia lookup failed.' };
+    }
+  }
+
+  if (cmd === 'bible') {
+    const ref = arg || 'John 3:16';
+    try {
+      const res = await fetch(`https://bible-api.com/${encodeURIComponent(ref)}`);
+      if (!res.ok) {
+        return { matched: true, reply: `Could not find Bible verse "${ref}". Try e.g. *${prefix}bible Psalm 23:1*`, reason: 'Command: bible' };
+      }
+      const data = (await res.json()) as { reference?: string; text?: string; translation_name?: string };
+      return {
+        matched: true,
+        reply: `📖 *${data.reference || ref}* (${data.translation_name || 'WEB'})\n${(data.text || '').trim()}`,
+        reason: 'Command: bible',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Bible lookup failed.' };
+    }
+  }
+
+  if (cmd === 'password' || cmd === 'pass') {
+    const len = Math.min(64, Math.max(8, Number.parseInt(arg, 10) || 16));
+    const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*_-';
+    const bytes = crypto.randomBytes(len);
+    let out = '';
+    for (let i = 0; i < len; i++) {
+      out += charset[bytes[i] % charset.length];
+    }
+    return {
+      matched: true,
+      reply: `🔐 *Generated Password (${len} chars):*\n\`${out}\``,
+      reason: 'Command: password',
+    };
+  }
+
+  if (cmd === 'base64') {
+    const [sub, ...rest] = arg.split(/\s+/);
+    const body = rest.join(' ');
+    if (!body || !['enc', 'encode', 'dec', 'decode'].includes((sub || '').toLowerCase())) {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}base64 enc hello world* or *${prefix}base64 dec aGVsbG8=*`,
+        reason: 'Command: base64 hint',
+      };
+    }
+    const isDec = sub.toLowerCase().startsWith('dec');
+    const converted = isDec
+      ? Buffer.from(body, 'base64').toString('utf-8')
+      : Buffer.from(body, 'utf-8').toString('base64');
+    return {
+      matched: true,
+      reply: `🔡 *Base64 ${isDec ? 'Decoded' : 'Encoded'}:*\n${converted}`,
+      reason: 'Command: base64',
+    };
+  }
+
+  if (cmd === 'binary') {
+    const [sub, ...rest] = arg.split(/\s+/);
+    const body = rest.join(' ');
+    if (!body || !['enc', 'encode', 'dec', 'decode'].includes((sub || '').toLowerCase())) {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}binary enc hello* or *${prefix}binary dec 01101000 01101001*`,
+        reason: 'Command: binary hint',
+      };
+    }
+    if (sub.toLowerCase().startsWith('dec')) {
+      const textOut = body
+        .split(/\s+/)
+        .map((b) => String.fromCharCode(parseInt(b, 2)))
+        .join('');
+      return { matched: true, reply: `💻 *Decoded Text:*\n${textOut}`, reason: 'Command: binary' };
+    }
+    const binOut = Array.from(body)
+      .map((ch) => ch.charCodeAt(0).toString(2).padStart(8, '0'))
+      .join(' ');
+    return { matched: true, reply: `💻 *Binary:*\n${binOut}`, reason: 'Command: binary' };
+  }
+
+  if (cmd === 'uuid') {
+    return { matched: true, reply: `🆔 \`${crypto.randomUUID()}\``, reason: 'Command: uuid' };
+  }
+
+  if (cmd === 'ship') {
+    const parts = arg.split(/&|and|\+/i).map((s) => s.trim()).filter(Boolean);
+    const a = parts[0] || senderName;
+    const b = parts[1] || 'Mystery Crush';
+    const score = Math.floor(Math.random() * 101);
+    const bar = '💖'.repeat(Math.max(1, Math.round(score / 20))).padEnd(5, '🤍');
+    const verdict =
+      score >= 85
+        ? 'Soulmates energy!'
+        : score >= 60
+          ? 'Strong match!'
+          : score >= 35
+            ? 'Could work with good snacks.'
+            : 'Better off as chaos partners.';
+    return {
+      matched: true,
+      reply: `💘 *Ship Meter:* ${a} + ${b}\n*Score:* ${score}% ${bar}\n_${verdict}_`,
+      reason: 'Command: ship',
+    };
+  }
+
+  if (cmd === 'aura') {
+    const target = arg || senderName;
+    const score = Math.floor(Math.random() * 10000) - 1500;
+    const sign = score >= 0 ? `+${score.toLocaleString()}` : score.toLocaleString();
+    return {
+      matched: true,
+      reply: `✨ *${target}'s Aura Today:* *${sign} Aura*`,
+      reason: 'Command: aura',
+    };
+  }
+
+  // Playful Reaction commands
+  const REACTION_VERBS: Record<string, string> = {
+    hug: '🤗 sends a warm hug to',
+    pat: '🫳 gently pats',
+    slap: '🖐️ playfully slaps',
+    wave: '👋 waves cheerfully at',
+    wink: '😉 winks at',
+    highfive: '🙌 gives a crisp high-five to',
+    cheer: '🎉 cheers loudly for',
+    dance: '💃 breaks into a victory dance with',
+    salute: '🫡 gives a sharp salute to',
+  };
+
+  if (REACTION_VERBS[cmd]) {
+    const targetJid = extractTargetParticipant(ctx?.rawMsg, arg);
+    const targetLabel = targetJid ? `@${targetJid.split('@')[0]}` : arg || 'everyone';
+    const line = `*${senderName}* ${REACTION_VERBS[cmd]} *${targetLabel}*!`;
+    if (ctx?.sock && ctx.remoteJid && targetJid) {
+      await sendMediaOrTextToJid(runtime, ctx.sock, ctx.remoteJid, { text: line, mentions: [targetJid] }, ctx.rawMsg);
+      return { matched: true, reply: line, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
+    }
+    return { matched: true, reply: line, reason: `Command: ${cmd}` };
+  }
+
   if (cmd === 'dice' || cmd === 'roll') {
     const roll = Math.floor(Math.random() * 6) + 1;
     return { matched: true, reply: `🎲 You rolled a *${roll}*!`, reason: 'Command: dice' };
@@ -1171,10 +2411,14 @@ async function runMenuCommand(
       targetArchived = runtime.lastViewOnceByChat.get(ctx.remoteJid);
     }
 
+    if (targetArchived?.downloadPromise) {
+      await targetArchived.downloadPromise.catch(() => {});
+    }
+
     if (!targetArchived || !targetArchived.mediaId) {
       return {
         matched: true,
-        reply: 'Reply directly to a View-Once message with *!vv*, or check the Vault tab for previously captured items.',
+        reply: `Reply directly to a View-Once message with *${prefix}vv*, or check the Vault tab for previously captured items.`,
         reason: 'Command: vv (none found)',
       };
     }
@@ -1203,11 +2447,14 @@ async function runMenuCommand(
   // Save quoted media into Vault (!save)
   if (cmd === 'save') {
     if (!ctx?.sock || !ctx.remoteJid) {
-      return { matched: true, reply: 'Reply to any WhatsApp photo, video, voice note, or document with *!save*.', reason: 'Command: save' };
+      return { matched: true, reply: `Reply to any WhatsApp photo, video, voice note, or document with *${prefix}save*.`, reason: 'Command: save' };
     }
     const contextInfo = extractContextInfo(ctx.rawMsg?.message);
     const quotedId = contextInfo?.stanzaId;
-    let archived = quotedId ? runtime.messageArchive.get(quotedId) : undefined;
+    const archived = quotedId ? runtime.messageArchive.get(quotedId) : undefined;
+    if (archived?.downloadPromise) {
+      await archived.downloadPromise.catch(() => {});
+    }
     let buffer: Buffer | null = null;
     let mediaType: VaultMediaType = archived?.mediaType ?? 'text';
     let mimeType = archived?.mimeType ?? 'application/octet-stream';
@@ -1239,7 +2486,7 @@ async function runMenuCommand(
     if (!buffer || mediaType === 'text') {
       return {
         matched: true,
-        reply: 'Reply directly to a photo, video, voice note, sticker, or document with *!save*.',
+        reply: `Reply directly to a photo, video, voice note, sticker, or document with *${prefix}save*.`,
         reason: 'Command: save (no media)',
       };
     }
@@ -1286,6 +2533,9 @@ async function runMenuCommand(
         const contextInfo = extractContextInfo(ctx.rawMsg.message);
         const quotedId = contextInfo?.stanzaId;
         const archived = quotedId ? runtime.messageArchive.get(quotedId) : undefined;
+        if (archived?.downloadPromise) {
+          await archived.downloadPromise.catch(() => {});
+        }
         if (archived?.mediaId) {
           const read = readMediaBuffer(runtime.uid, archived.mediaId);
           if (read) {
@@ -1330,9 +2580,10 @@ async function runMenuCommand(
           ? 'Extract and read all visible text accurately, plus summarize what is shown.'
           : 'Describe clearly what is in this image or document in concise WhatsApp format.');
 
+    ctx?.onWillReply?.();
     try {
       const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.5-flash-lite',
         contents: {
           parts: [
             { inlineData: { mimeType: cleanMime, data: buffer.toString('base64') } },
@@ -1342,7 +2593,7 @@ async function runMenuCommand(
         config: {
           systemInstruction:
             'You are an accurate multimodal WhatsApp assistant. Keep answers clean and easy to read on mobile.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         },
       });
       const text = (resp.text ?? '').trim();
@@ -1356,8 +2607,10 @@ async function runMenuCommand(
   // AI-enhanced commands with anti-repetition
   const aiCommands = new Set([
     'joke',
+    'dadjoke',
     'fact',
     'quote',
+    'motivation',
     'riddle',
     'roast',
     'compliment',
@@ -1370,13 +2623,16 @@ async function runMenuCommand(
     'define',
     'ai',
     'ask',
+    'gemini',
+    'claude',
+    'aio',
   ]);
 
   if (aiCommands.has(cmd)) {
     if (!process.env.GEMINI_API_KEY) {
-      if (cmd === 'joke') return { matched: true, reply: pickNonRepeating(runtime, 'joke', BUILTIN_JOKES), reason: 'Command: joke' };
+      if (cmd === 'joke' || cmd === 'dadjoke') return { matched: true, reply: pickNonRepeating(runtime, 'joke', BUILTIN_JOKES), reason: `Command: ${cmd}` };
       if (cmd === 'fact') return { matched: true, reply: pickNonRepeating(runtime, 'fact', BUILTIN_FACTS), reason: 'Command: fact' };
-      if (cmd === 'quote') return { matched: true, reply: pickNonRepeating(runtime, 'quote', BUILTIN_QUOTES), reason: 'Command: quote' };
+      if (cmd === 'quote' || cmd === 'motivation') return { matched: true, reply: pickNonRepeating(runtime, 'quote', BUILTIN_QUOTES), reason: `Command: ${cmd}` };
       if (cmd === 'riddle') return { matched: true, reply: pickNonRepeating(runtime, 'riddle', BUILTIN_RIDDLES), reason: 'Command: riddle' };
       if (cmd === 'compliment') return { matched: true, reply: pickNonRepeating(runtime, 'compliment', BUILTIN_COMPLIMENTS), reason: 'Command: compliment' };
       if (cmd === 'advice') return { matched: true, reply: pickNonRepeating(runtime, 'advice', BUILTIN_ADVICE), reason: 'Command: advice' };
@@ -1394,10 +2650,14 @@ async function runMenuCommand(
     let prompt = '';
     if (cmd === 'joke') {
       prompt = `Tell one completely fresh, clever, clean joke suitable for WhatsApp (theme seed: ${variationSeed}). Output only the joke.`;
+    } else if (cmd === 'dadjoke') {
+      prompt = `Tell one classic, groan-worthy, wholesome dad joke (variation: ${variationSeed}). Output only the joke.`;
     } else if (cmd === 'fact') {
       prompt = `Share one surprising, lesser-known, accurate fun fact in 1-2 sentences (variation: ${variationSeed}).`;
     } else if (cmd === 'quote') {
       prompt = `Share one memorable, thoughtful quote (with author if real) that feels fresh and inspiring (variation: ${variationSeed}).`;
+    } else if (cmd === 'motivation') {
+      prompt = `Write one punchy, grounded motivational boost for someone working hard today in 1-2 sentences (variation: ${variationSeed}).`;
     } else if (cmd === 'riddle') {
       prompt = `Write one clever original brain-teaser riddle and put the answer after two blank lines (variation: ${variationSeed}).`;
     } else if (cmd === 'roast') {
@@ -1450,8 +2710,8 @@ async function runMenuCommand(
       if (!question) {
         return {
           matched: true,
-          reply: `Ask anything after the command, e.g. *${prefix}ai What is the capital of Japan?*`,
-          reason: 'Command: ai prompt hint',
+          reply: `Ask anything after the command, e.g. *${prefix}${cmd} What is the capital of Japan?*`,
+          reason: `Command: ${cmd} prompt hint`,
         };
       }
       prompt = question;
@@ -1465,13 +2725,14 @@ async function runMenuCommand(
       .filter(Boolean)
       .join('\n\n');
 
+    ctx?.onWillReply?.();
     try {
       const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.5-flash-lite',
         contents: prompt,
         config: {
           systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         },
       });
       const text = (resp.text ?? '').trim();
@@ -1511,6 +2772,22 @@ async function generateAutoReplyForRuntime(
   const startMs = Date.now();
   const cleanMsg = params.message.trim();
   const cleanPhone = normalizePhone(params.phone);
+
+  // 0. Enforce Public vs Private mode
+  if (
+    (runtime.config.botMode || 'public') === 'private' &&
+    !params.ctx?.isOwnerSender &&
+    params.source === 'whatsapp-linked'
+  ) {
+    return {
+      reply: null,
+      skipped: true,
+      reason: 'Bot is in PRIVATE mode (owner-only)',
+      engine: 'policy',
+      status: 'skipped',
+      latencyMs: Date.now() - startMs,
+    };
+  }
 
   // 1. Check Bot Menu commands first
   const menuRes = await runMenuCommand(runtime, cleanMsg, params.contactName, startMs, params.ctx);
@@ -1598,6 +2875,7 @@ async function generateAutoReplyForRuntime(
   const activeRules = runtime.rules.filter((r) => r.enabled);
   const instantMatch = activeRules.find((r) => r.mode === 'instant' && matchesRule(cleanMsg, r));
   if (instantMatch) {
+    params.ctx?.onWillReply?.();
     return {
       reply: formatFinalReply(instantMatch.responseTemplate, runtime.config),
       skipped: false,
@@ -1608,7 +2886,7 @@ async function generateAutoReplyForRuntime(
     };
   }
 
-  // 6. Gemini AI Reply (with anti-repetition enforcement)
+  // 6. Fast Gemini AI Reply (with anti-repetition enforcement)
   if (!process.env.GEMINI_API_KEY) {
     return {
       reply: null,
@@ -1621,6 +2899,8 @@ async function generateAutoReplyForRuntime(
     };
   }
 
+  params.ctx?.onWillReply?.();
+
   try {
     const hintMatches = activeRules.filter((r) => r.mode === 'ai_hint' && matchesRule(cleanMsg, r));
     const toneGuidance = TONE_DESCRIPTIONS[runtime.config.tone] ?? TONE_DESCRIPTIONS.casual;
@@ -1630,16 +2910,10 @@ async function generateAutoReplyForRuntime(
     const systemParts: string[] = [
       `Assistant identity: ${runtime.config.botName}.`,
       runtime.config.systemPrompt,
-      `Tone guidance: ${toneGuidance}`,
-      `Current date and time: ${new Date().toLocaleString()}`,
-      `Length rule: Keep the reply under ${runtime.config.maxWords} words. Output ONLY the WhatsApp reply text itself—no quotes, no markdown headings.`,
-      `Proactive Intelligence Directives:
-1. Be remarkably smart, insightful, and proactive. Never give bare, dead-end, or lazy answers.
-2. Anticipate what the sender actually needs or might wonder next, and address it thoughtfully.
-3. Suggest helpful follow-ups, practical next steps, or smart options to make their life easier.
-4. When relevant, proactively mention helpful tools or commands available (e.g. typing !menu, !remind, !poll, !calc, !summarize, or !analyze).
-5. Maintain a natural, warm, and highly capable persona—sounding like an elite personal assistant who is always one step ahead.`,
-      'Natural variation rule: Vary your greeting, sentence structure, and vocabulary across turns so similar questions get fresh, distinct, human-sounding answers instead of repetitive templates.',
+      `Tone: ${toneGuidance}`,
+      `Time: ${new Date().toLocaleString()}`,
+      `Keep reply under ${runtime.config.maxWords} words. Output ONLY the WhatsApp reply text (no quotes or markdown headings).`,
+      'Be smart, warm, helpful, and proactive—answer clearly, anticipate the next helpful step or option naturally without sounding robotic, and vary your phrasing across turns.',
       `Sender: ${threadKey}.`,
     ];
 
@@ -1650,32 +2924,32 @@ async function generateAutoReplyForRuntime(
       systemParts.push(`Relationship: ${matchedContact.relationship}.`);
     }
     if (matchedContact?.customInstruction) {
-      systemParts.push(`Contact-specific instruction: ${matchedContact.customInstruction}`);
+      systemParts.push(`Contact instruction: ${matchedContact.customInstruction}`);
     }
     if (hintMatches.length > 0) {
       systemParts.push(
-        'Priority verified facts:\n' +
+        'Verified facts:\n' +
           hintMatches.map((h) => `- ${h.name}: ${h.responseTemplate}`).join('\n')
       );
     }
 
     const historyTurns = runtime.config.useConversationMemory
       ? (runtime.memory[threadKey] ?? [])
-          .slice(-8)
-          .map((m) => `${m.role === 'contact' ? threadKey : 'You'}: ${m.text}`)
+          .slice(-6)
+          .map((m) => `${m.role === 'contact' ? threadKey : 'You'}: ${m.text.slice(0, 220)}`)
       : [];
 
     const promptContent =
       historyTurns.length > 0
-        ? `Recent chat:\n${historyTurns.join('\n')}\n\nLatest incoming message from ${threadKey}:\n${cleanMsg}\n\nWrite a smart, proactive, non-repetitive reply:`
-        : `Incoming WhatsApp message from ${threadKey}:\n${cleanMsg}\n\nWrite a smart, proactive, natural reply:`;
+        ? `Recent chat:\n${historyTurns.join('\n')}\n\nLatest from ${threadKey}: ${cleanMsg}\n\nReply:`
+        : `Incoming from ${threadKey}: ${cleanMsg}\n\nReply:`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       contents: promptContent,
       config: {
         systemInstruction: systemParts.join('\n\n'),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
     });
 
@@ -1692,7 +2966,7 @@ async function generateAutoReplyForRuntime(
       reason:
         hintMatches.length > 0
           ? `Matched hint: ${hintMatches.map((h) => h.name).join(', ')}`
-          : 'Generated via Gemini 4 Hydrogen',
+          : 'Generated via Fast AI',
       engine: 'gemini-4-hydrogen',
       status: 'replied',
       latencyMs: Date.now() - startMs,
@@ -1720,21 +2994,29 @@ function formatPairingCode(raw: string): string {
 }
 
 function saveRuntimeCache(runtime: UserBotRuntime): void {
-  try {
-    const sessionDir = getSafeSessionDir(runtime.uid);
-    if (!fs.existsSync(sessionDir)) return;
-    const cachePath = path.join(sessionDir, 'bot-cache.json');
-    fs.writeFileSync(
-      cachePath,
-      JSON.stringify({
+  if (runtime.cacheSaveTimer) {
+    clearTimeout(runtime.cacheSaveTimer);
+  }
+  runtime.cacheSaveTimer = setTimeout(() => {
+    runtime.cacheSaveTimer = null;
+    try {
+      const sessionDir = getSafeSessionDir(runtime.uid);
+      if (!fs.existsSync(sessionDir)) return;
+      const cachePath = path.join(sessionDir, 'bot-cache.json');
+      const payload = JSON.stringify({
         config: runtime.config,
         contacts: runtime.contacts,
         rules: runtime.rules,
-      })
-    );
-  } catch {
-    // Non-fatal cache write
-  }
+        knownContacts: Array.from(runtime.knownContacts.values()).slice(-500),
+        antiLinkGroups: Array.from(runtime.antiLinkGroups),
+        afkReason: runtime.afkReason,
+        afkSince: runtime.afkSince,
+      });
+      fs.promises.writeFile(cachePath, payload).catch(() => {});
+    } catch {
+      // Non-fatal cache write
+    }
+  }, 300);
 }
 
 function loadRuntimeCache(runtime: UserBotRuntime): void {
@@ -1746,10 +3028,29 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       config?: Partial<BotConfig>;
       contacts?: ApprovedContact[];
       rules?: ReplyRule[];
+      knownContacts?: DiscoveredContact[];
+      antiLinkGroups?: string[];
+      afkReason?: string | null;
+      afkSince?: number | null;
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
     if (Array.isArray(parsed.contacts)) runtime.contacts = parsed.contacts;
     if (Array.isArray(parsed.rules)) runtime.rules = parsed.rules;
+    if (Array.isArray(parsed.knownContacts)) {
+      for (const c of parsed.knownContacts) {
+        const key = c.phone || c.jid;
+        if (key) runtime.knownContacts.set(key, c);
+      }
+    }
+    if (Array.isArray(parsed.antiLinkGroups)) {
+      runtime.antiLinkGroups = new Set(parsed.antiLinkGroups);
+    }
+    if (typeof parsed.afkReason === 'string' || parsed.afkReason === null) {
+      runtime.afkReason = parsed.afkReason ?? null;
+    }
+    if (typeof parsed.afkSince === 'number' || parsed.afkSince === null) {
+      runtime.afkSince = parsed.afkSince ?? null;
+    }
   } catch {
     // Non-fatal cache read
   }
@@ -1974,6 +3275,9 @@ async function handleRevokeRecovery(
 
   const archived = runtime.messageArchive.get(targetMsgId);
   if (!archived) return;
+  if (archived.downloadPromise) {
+    await archived.downloadPromise.catch(() => {});
+  }
 
   runtime.recoveredRevokeIds.add(targetMsgId);
   if (runtime.recoveredRevokeIds.size > 500) {
@@ -2055,7 +3359,7 @@ async function handleRevokeRecovery(
   }
 }
 
-async function archiveAndInspectMedia(
+function archiveAndInspectMedia(
   runtime: UserBotRuntime,
   sock: WASocket,
   msg: WAMessage,
@@ -2067,32 +3371,14 @@ async function archiveAndInspectMedia(
     isGroup: boolean;
     text: string;
   }
-): Promise<ArchivedMessage | null> {
+): ArchivedMessage | null {
   const msgId = msg.key.id;
   if (!msgId || !msg.message) return null;
 
   const isViewOnce = isMessageViewOnce(msg.message);
   const desc = detectMediaDescriptor(msg.message);
-  let mediaId: string | undefined;
-  let fileSize: number | undefined;
-
-  const shouldDownloadMedia =
-    desc.mediaType !== 'text' &&
-    (!desc.fileLength || desc.fileLength <= 15 * 1024 * 1024) &&
-    ((isViewOnce && runtime.config.antiViewOnceEnabled) ||
-      (!meta.fromMe && runtime.config.autoSaveMedia) ||
-      (!meta.fromMe && runtime.config.antiDeleteEnabled && (!desc.fileLength || desc.fileLength <= 10 * 1024 * 1024)));
-
-  if (shouldDownloadMedia) {
-    const buffer = await downloadBaileysBuffer(sock, msg);
-    if (buffer && buffer.length > 0) {
-      const saved = saveMediaFile(runtime.uid, buffer, desc.mediaType, desc.mimeType);
-      mediaId = saved.mediaId;
-      fileSize = saved.fileSize;
-    }
-  }
-
   const nowIso = new Date().toISOString();
+
   const archived: ArchivedMessage = {
     id: msgId,
     remoteJid: meta.remoteJid,
@@ -2103,9 +3389,7 @@ async function archiveAndInspectMedia(
     mediaType: desc.mediaType,
     textContent: meta.text || undefined,
     caption: desc.caption,
-    mediaId,
     mimeType: desc.mediaType !== 'text' ? desc.mimeType : undefined,
-    fileSize,
     isViewOnce,
     rawMsg: msg,
     timestamp: nowIso,
@@ -2117,54 +3401,84 @@ async function archiveAndInspectMedia(
     if (oldest) runtime.messageArchive.delete(oldest);
   }
 
-  // Handle View-Once capture
   if (isViewOnce && runtime.config.antiViewOnceEnabled) {
     runtime.lastViewOnceByChat.set(meta.remoteJid, archived);
-    const vaultItem: VaultItem = {
-      id: makeId('vv'),
-      kind: 'view_once',
-      contactName: meta.senderName,
-      phone: meta.phone,
-      mediaType: desc.mediaType,
-      ...(meta.text ? { textContent: meta.text } : {}),
-      ...(desc.caption ? { caption: desc.caption } : {}),
-      ...(mediaId ? { mediaId } : {}),
-      ...(desc.mediaType !== 'text' ? { mimeType: desc.mimeType } : {}),
-      ...(typeof fileSize === 'number' ? { fileSize } : {}),
-      timestamp: nowIso,
-    };
-    runtime.pendingVaultItems = [...runtime.pendingVaultItems, vaultItem].slice(-50);
-    runtime.vaultStats.viewOnce += 1;
-
-    const ownJid = getOwnWhatsAppJid(sock);
-    if (runtime.config.forwardRecoveredToSelf && ownJid && mediaId) {
-      const media = readMediaBuffer(runtime.uid, mediaId);
-      if (media) {
-        const cap = `👁️ *View-Once Captured*\n*From:* ${meta.senderName}${meta.phone ? ` (+${meta.phone})` : ''}${desc.caption ? `\n*Caption:* ${desc.caption}` : ''}`;
-        sendMediaOrTextToJid(
-          runtime,
-          sock,
-          ownJid,
-          buildMediaPayload(media.buffer, media.mediaType, media.mimeType, cap)
-        ).catch(() => {});
-      }
-    }
-  } else if (!meta.fromMe && runtime.config.autoSaveMedia && mediaId && desc.mediaType !== 'text') {
-    const vaultItem: VaultItem = {
-      id: makeId('med'),
-      kind: 'media',
-      contactName: meta.senderName,
-      phone: meta.phone,
-      mediaType: desc.mediaType,
-      ...(desc.caption ? { caption: desc.caption } : {}),
-      mediaId,
-      mimeType: desc.mimeType,
-      fileSize,
-      timestamp: nowIso,
-    };
-    runtime.pendingVaultItems = [...runtime.pendingVaultItems, vaultItem].slice(-50);
-    runtime.vaultStats.media += 1;
   }
+
+  const shouldDownloadMedia =
+    desc.mediaType !== 'text' &&
+    (!desc.fileLength || desc.fileLength <= 15 * 1024 * 1024) &&
+    ((isViewOnce && runtime.config.antiViewOnceEnabled) ||
+      (!meta.fromMe && runtime.config.autoSaveMedia) ||
+      (!meta.fromMe && runtime.config.antiDeleteEnabled && (!desc.fileLength || desc.fileLength <= 10 * 1024 * 1024)));
+
+  if (!shouldDownloadMedia) {
+    return archived;
+  }
+
+  // Download and persist media in the background so incoming text/commands reply immediately
+  archived.downloadPromise = (async () => {
+    try {
+      let buffer = await downloadBaileysBuffer(sock, msg);
+      if ((!buffer || buffer.length === 0) && isViewOnce) {
+        await new Promise((r) => setTimeout(r, 450));
+        buffer = await downloadBaileysBuffer(sock, msg);
+      }
+      if (!buffer || buffer.length === 0) return;
+
+      const saved = saveMediaFile(runtime.uid, buffer, desc.mediaType, desc.mimeType);
+      archived.mediaId = saved.mediaId;
+      archived.fileSize = saved.fileSize;
+
+      if (isViewOnce && runtime.config.antiViewOnceEnabled) {
+        const vaultItem: VaultItem = {
+          id: makeId('vv'),
+          kind: 'view_once',
+          contactName: meta.senderName,
+          phone: meta.phone,
+          mediaType: desc.mediaType,
+          ...(meta.text ? { textContent: meta.text } : {}),
+          ...(desc.caption ? { caption: desc.caption } : {}),
+          mediaId: saved.mediaId,
+          mimeType: desc.mimeType,
+          fileSize: saved.fileSize,
+          timestamp: nowIso,
+        };
+        runtime.pendingVaultItems = [...runtime.pendingVaultItems, vaultItem].slice(-50);
+        runtime.vaultStats.viewOnce += 1;
+
+        const ownJid = getOwnWhatsAppJid(sock);
+        if (runtime.config.forwardRecoveredToSelf && ownJid) {
+          const cap = `👁️ *View-Once Captured*\n*From:* ${meta.senderName}${meta.phone ? ` (+${meta.phone})` : ''}${desc.caption ? `\n*Caption:* ${desc.caption}` : ''}`;
+          sendMediaOrTextToJid(
+            runtime,
+            sock,
+            ownJid,
+            buildMediaPayload(buffer, desc.mediaType, desc.mimeType, cap)
+          ).catch(() => {});
+        }
+      } else if (!meta.fromMe && runtime.config.autoSaveMedia) {
+        const vaultItem: VaultItem = {
+          id: makeId('med'),
+          kind: 'media',
+          contactName: meta.senderName,
+          phone: meta.phone,
+          mediaType: desc.mediaType,
+          ...(desc.caption ? { caption: desc.caption } : {}),
+          mediaId: saved.mediaId,
+          mimeType: desc.mimeType,
+          fileSize: saved.fileSize,
+          timestamp: nowIso,
+        };
+        runtime.pendingVaultItems = [...runtime.pendingVaultItems, vaultItem].slice(-50);
+        runtime.vaultStats.media += 1;
+      }
+    } catch {
+      // Non-fatal background media capture failure
+    } finally {
+      archived.downloadPromise = undefined;
+    }
+  })();
 
   return archived;
 }
@@ -2201,7 +3515,7 @@ async function startWhatsAppSocket(
   runtime.status = options?.pairPhone ? 'pairing' : 'connecting';
 
   const { state, saveCreds, flushNow } = await useFastSingleFileAuthState(sessionDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await getBaileysVersionSafe();
 
   const sock = makeWASocket({
     version,
@@ -2214,6 +3528,7 @@ async function startWhatsAppSocket(
     connectTimeoutMs: 60000,
     defaultQueryTimeoutMs: 60000,
     keepAliveIntervalMs: 25000,
+    cachedGroupMetadata: async (jid) => getCachedGroupMetadata(runtime, sock, jid),
     getMessage: async (key) => (key.id ? runtime.messageCache.get(key.id) : undefined),
     auth: {
       creds: state.creds,
@@ -2230,6 +3545,22 @@ async function startWhatsAppSocket(
     flushNow().catch(() => {});
   });
 
+  const scheduleReconnect = () => {
+    if (runtime.manualDisconnect || runtime.reconnectTimer) return;
+    const delay = Math.min(30000, Math.round(2500 * Math.pow(1.5, Math.min(runtime.reconnectAttempts, 6))));
+    runtime.reconnectAttempts += 1;
+    runtime.status = 'connecting';
+    runtime.reconnectTimer = setTimeout(() => {
+      runtime.reconnectTimer = null;
+      if (runtime.manualDisconnect) return;
+      startWhatsAppSocket(runtime).catch((err) => {
+        runtime.status = 'error';
+        runtime.errorMessage = err instanceof Error ? err.message : 'Reconnect failed';
+        scheduleReconnect();
+      });
+    }, delay);
+  };
+
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
     if (connection === 'close' && runtime.sock !== sock) {
@@ -2245,6 +3576,7 @@ async function startWhatsAppSocket(
       runtime.status = 'connected';
       runtime.pairingCode = null;
       runtime.errorMessage = null;
+      runtime.reconnectAttempts = 0;
       const userJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : '';
       runtime.phoneNumber = userJid ? userJid.split('@')[0] : runtime.phoneNumber;
       runtime.accountName = sock.user?.name || 'WhatsApp Linked';
@@ -2263,19 +3595,54 @@ async function startWhatsAppSocket(
         runtime.pairingCode = null;
         runtime.phoneNumber = null;
         runtime.accountName = null;
+        runtime.reconnectAttempts = 0;
         if (fs.existsSync(sessionDir)) {
           fs.rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3 });
         }
       } else {
-        runtime.status = 'connecting';
-        runtime.reconnectTimer = setTimeout(() => {
-          startWhatsAppSocket(runtime).catch((err) => {
-            runtime.status = 'error';
-            runtime.errorMessage = err instanceof Error ? err.message : 'Reconnect failed';
-          });
-        }, 2500);
+        scheduleReconnect();
       }
     }
+  });
+
+  // Capture WhatsApp contacts from Baileys events for quick selection
+  sock.ev.on('contacts.upsert', (contactsList) => {
+    for (const c of contactsList) {
+      saveKnownContact(runtime, {
+        jid: c.id,
+        name: c.name || c.notify || c.verifiedName,
+      });
+    }
+    saveRuntimeCache(runtime);
+  });
+
+  sock.ev.on('contacts.update', (updates) => {
+    for (const c of updates) {
+      if (c.id) {
+        saveKnownContact(runtime, {
+          jid: c.id,
+          name: c.name || c.notify || c.verifiedName,
+        });
+      }
+    }
+  });
+
+  sock.ev.on('chats.upsert', (chatsList) => {
+    for (const ch of chatsList) {
+      if (ch.id && !ch.id.endsWith('@g.us')) {
+        saveKnownContact(runtime, { jid: ch.id, name: ch.name || undefined });
+      }
+    }
+  });
+
+  sock.ev.on('groups.update', (updates) => {
+    for (const u of updates) {
+      if (u.id) runtime.groupMetadataCache.delete(u.id);
+    }
+  });
+
+  sock.ev.on('group-participants.update', (ev) => {
+    if (ev.id) runtime.groupMetadataCache.delete(ev.id);
   });
 
   // Listen for Anti-Delete updates (messages.update)
@@ -2292,182 +3659,244 @@ async function startWhatsAppSocket(
     }
   });
 
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-    for (const msg of messages) {
-      const remoteJid = msg.key.remoteJid;
-      const msgId = msg.key.id;
-      if (!remoteJid || !msgId) continue;
-      if (runtime.sentBotMessageIds.has(msgId)) continue;
-      if (remoteJid.endsWith('@newsletter')) continue;
+  const handleChatMessage = async (msg: WAMessage) => {
+    const remoteJid = msg.key.remoteJid;
+    const msgId = msg.key.id;
+    if (!remoteJid || !msgId) return;
 
-      // Auto-View & Auto-React to WhatsApp Status updates (status@broadcast)
-      if (remoteJid === 'status@broadcast') {
-        if (msg.key.fromMe) continue;
-        const participantJid = msg.key.participant || '';
-        const participantAlt = (msg.key as { participantAlt?: string }).participantAlt || '';
-        const ownJid = getOwnWhatsAppJid(sock);
-        const senderRaw = (participantAlt || participantJid).split('@')[0] || 'Contact';
-        const statusAuthor = msg.pushName?.trim() || (senderRaw ? `+${senderRaw}` : 'Status Contact');
-
-        if (runtime.config.autoViewStatus) {
-          await sock.readMessages([msg.key]).catch(() => {});
-        }
-
-        let reactedEmoji: string | null = null;
-        if (runtime.config.autoReactStatus && (participantJid || participantAlt)) {
-          const configuredEmoji = (runtime.config.statusReactEmoji || '❤️').trim();
-          const emoji =
-            configuredEmoji.toLowerCase() === 'random'
-              ? pickNonRepeating(runtime, 'status-react', ['❤️', '🔥', '👏', '😍', '🙌', '💯'])
-              : configuredEmoji;
-          const statusJidList = Array.from(
-            new Set([participantJid, participantAlt, ownJid].filter(Boolean))
-          );
-          try {
-            const sent = await sock.sendMessage(
-              'status@broadcast',
-              { react: { text: emoji, key: msg.key } },
-              { statusJidList }
-            );
-            if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
-            reactedEmoji = emoji;
-          } catch {
-            // Non-fatal status reaction failure
-          }
-        }
-
-        if (runtime.config.autoViewStatus || reactedEmoji) {
-          const nowIso = new Date().toISOString();
-          const captionPreview = extractWhatsAppText(msg).trim() || '[Status Update]';
-          const statusEvent: PendingWhatsAppEvent = {
-            threadId: 'status_updates',
-            contactName: statusAuthor,
-            phone: senderRaw || undefined,
-            skipThread: true,
-            incomingMessage: {
-              id: makeId('msg'),
-              role: 'contact',
-              text: captionPreview,
-              timestamp: nowIso,
-            },
-            logEntry: {
-              id: makeId('log'),
-              timestamp: nowIso,
-              source: 'whatsapp-linked',
-              contact: statusAuthor,
-              phone: senderRaw || undefined,
-              incomingMessage: `Status: ${captionPreview}`,
-              reply: reactedEmoji ? `Reacted ${reactedEmoji}` : 'Viewed status',
-              status: 'replied',
-              reason: reactedEmoji
-                ? `Auto-viewed & reacted ${reactedEmoji} to status`
-                : 'Auto-viewed status',
-              engine: 'policy',
-              latencyMs: 0,
-            },
-          };
-          runtime.pendingEvents = [...runtime.pendingEvents, statusEvent].slice(-50);
-        }
-        continue;
+    if (msg.message) {
+      runtime.messageCache.set(msgId, msg.message);
+      if (runtime.messageCache.size > 400) {
+        const oldest = runtime.messageCache.keys().next().value;
+        if (oldest) runtime.messageCache.delete(oldest);
       }
+    }
 
-      if (msg.message) {
-        runtime.messageCache.set(msgId, msg.message);
-        if (runtime.messageCache.size > 400) {
-          const oldest = runtime.messageCache.keys().next().value;
-          if (oldest) runtime.messageCache.delete(oldest);
-        }
-      }
+    // Check for protocolMessage REVOKE (Delete for Everyone)
+    const unwrapped = unwrapMessageContent(msg.message);
+    const protoMsg = unwrapped?.protocolMessage;
+    if (
+      protoMsg?.type === proto.Message.ProtocolMessage.Type.REVOKE &&
+      protoMsg.key?.id
+    ) {
+      await handleRevokeRecovery(runtime, sock, protoMsg.key.id);
+      return;
+    }
 
-      // Check for protocolMessage REVOKE (Delete for Everyone)
-      const unwrapped = unwrapMessageContent(msg.message);
-      const protoMsg = unwrapped?.protocolMessage;
-      if (
-        protoMsg?.type === proto.Message.ProtocolMessage.Type.REVOKE &&
-        protoMsg.key?.id
-      ) {
-        await handleRevokeRecovery(runtime, sock, protoMsg.key.id);
-        continue;
-      }
+    const normalizedRemote = jidNormalizedUser(remoteJid);
+    const remoteAlt = (msg.key as { remoteJidAlt?: string }).remoteJidAlt;
+    const normalizedAlt = remoteAlt ? jidNormalizedUser(remoteAlt) : '';
+    const ownJid = getOwnWhatsAppJid(sock);
+    const ownLid = (sock.user as { lid?: string } | undefined)?.lid
+      ? jidNormalizedUser((sock.user as { lid?: string }).lid!)
+      : '';
 
-      const normalizedRemote = jidNormalizedUser(remoteJid);
-      const remoteAlt = (msg.key as { remoteJidAlt?: string }).remoteJidAlt;
-      const normalizedAlt = remoteAlt ? jidNormalizedUser(remoteAlt) : '';
-      const ownJid = getOwnWhatsAppJid(sock);
-      const ownLid = (sock.user as { lid?: string } | undefined)?.lid
-        ? jidNormalizedUser((sock.user as { lid?: string }).lid!)
+    const isSelfChat = Boolean(
+      (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid)) ||
+        (ownLid && (normalizedRemote === ownLid || normalizedAlt === ownLid))
+    );
+
+    const isGroup = remoteJid.endsWith('@g.us');
+    const pnJid = remoteJid.endsWith('@s.whatsapp.net')
+      ? remoteJid
+      : remoteAlt?.endsWith('@s.whatsapp.net')
+        ? remoteAlt
         : '';
+    const rawPhone = pnJid ? pnJid.split('@')[0] : remoteJid.split('@')[0] ?? '';
+    const contactName = isSelfChat
+      ? 'My Notes (Self)'
+      : msg.pushName?.trim() || (rawPhone ? `+${rawPhone}` : remoteJid);
+    const isOwnerSender = Boolean(msg.key.fromMe || isSelfChat);
 
-      const isSelfChat = Boolean(
-        (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid)) ||
-          (ownLid && (normalizedRemote === ownLid || normalizedAlt === ownLid))
-      );
-
-      const isGroup = remoteJid.endsWith('@g.us');
-      const pnJid = remoteJid.endsWith('@s.whatsapp.net')
-        ? remoteJid
-        : remoteAlt?.endsWith('@s.whatsapp.net')
-          ? remoteAlt
-          : '';
-      const rawPhone = pnJid ? pnJid.split('@')[0] : remoteJid.split('@')[0] ?? '';
-      const contactName = isSelfChat
-        ? 'My Notes (Self)'
-        : msg.pushName?.trim() || (rawPhone ? `+${rawPhone}` : remoteJid);
-
-      const text = extractWhatsAppText(msg).trim();
-
-      // Always archive incoming/outgoing messages for Anti-Delete, View-Once, & Auto-Save Media
-      await archiveAndInspectMedia(runtime, sock, msg, {
-        remoteJid,
-        senderName: contactName,
-        phone: isGroup ? undefined : rawPhone,
-        fromMe: Boolean(msg.key.fromMe),
-        isGroup,
-        text,
+    // Save discovered DM contact for contact picker import
+    if (!isGroup && !isSelfChat && (pnJid || rawPhone)) {
+      saveKnownContact(runtime, {
+        jid: pnJid || remoteJid,
+        name: msg.pushName?.trim() || undefined,
+        phone: rawPhone,
       });
+    }
 
-      const prefix = runtime.config.menuPrefix || '!';
-      const commandPrefixes = Array.from(new Set([prefix, '!', '.', '/', '#']));
-      const isCommand = commandPrefixes.some((p) => text.startsWith(p));
+    const text = extractWhatsAppText(msg).trim();
 
-      // Allow owner to run commands anywhere; in self-chat, respond to every user message
-      if (msg.key.fromMe && !isSelfChat) {
-        if (!(runtime.config.menuEnabled && isCommand)) {
-          continue;
+    // Archive metadata synchronously; media downloads run in the background without delaying replies
+    archiveAndInspectMedia(runtime, sock, msg, {
+      remoteJid,
+      senderName: contactName,
+      phone: isGroup ? undefined : rawPhone,
+      fromMe: Boolean(msg.key.fromMe),
+      isGroup,
+      text,
+    });
+
+    const prefix = runtime.config.menuPrefix || '!';
+    const commandPrefixes = Array.from(new Set([prefix, '!', '.', '/', '#']));
+    const isCommand = commandPrefixes.some((p) => text.startsWith(p));
+
+    // Group Anti-Link enforcement for non-admin/non-owner messages
+    if (
+      isGroup &&
+      !isOwnerSender &&
+      runtime.antiLinkGroups.has(remoteJid) &&
+      /(https?:\/\/)?chat\.whatsapp\.com\/[A-Za-z0-9]+/i.test(text)
+    ) {
+      try {
+        const meta = await getCachedGroupMetadata(runtime, sock, remoteJid);
+        const senderJid = msg.key.participant || '';
+        const senderNorm = senderJid ? jidNormalizedUser(senderJid) : '';
+        const isAdmin = meta?.participants?.some(
+          (p) => (p.admin === 'admin' || p.admin === 'superadmin') && jidNormalizedUser(p.id) === senderNorm
+        );
+        if (!isAdmin) {
+          await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+          const warnSent = await sock
+            .sendMessage(remoteJid, {
+              text: `🛡️ @${(senderJid || 'member').split('@')[0]} WhatsApp group invite links are blocked here.`,
+              ...(senderJid ? { mentions: [senderJid] } : {}),
+            })
+            .catch(() => null);
+          if (warnSent?.key?.id) runtime.sentBotMessageIds.add(warnSent.key.id);
+          return;
         }
+      } catch {
+        // Non-fatal anti-link error
       }
+    }
 
-      if (!text) continue;
+    // Auto-clear AFK when owner sends a normal message
+    if (isOwnerSender && runtime.afkReason && !isCommand && text) {
+      runtime.afkReason = null;
+      runtime.afkSince = null;
+      runtime.afkRepliedChats.clear();
+      saveRuntimeCache(runtime);
+    }
 
-      console.log(
-        `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}): "${text.slice(0, 100)}"`
-      );
+    // Send AFK auto-notice once per chat while away (in public mode)
+    if (
+      !isOwnerSender &&
+      runtime.afkReason &&
+      text &&
+      (runtime.config.botMode || 'public') === 'public' &&
+      !runtime.afkRepliedChats.has(remoteJid)
+    ) {
+      const ctxInfo = extractContextInfo(msg.message);
+      const mentionedOwner =
+        isGroup &&
+        ((ownJid && ctxInfo?.mentionedJid?.some((j) => jidNormalizedUser(j) === ownJid)) ||
+          (ownJid && ctxInfo?.participant && jidNormalizedUser(ctxInfo.participant) === ownJid));
+      if (!isGroup || mentionedOwner) {
+        runtime.afkRepliedChats.add(remoteJid);
+        const awayMins = runtime.afkSince
+          ? Math.max(1, Math.round((Date.now() - runtime.afkSince) / 60000))
+          : null;
+        const afkNotice = `⏳ *Currently Away (AFK)*${awayMins ? ` (${awayMins}m ago)` : ''}\n${runtime.afkReason}`;
+        sendMediaOrTextToJid(runtime, sock, remoteJid, { text: afkNotice }, msg).catch(() => {});
+      }
+    }
 
-      const result = await generateAutoReplyForRuntime(runtime, {
-        contactName,
-        phone: isGroup ? undefined : rawPhone,
-        message: text,
-        isGroup,
-        source: 'whatsapp-linked',
-        ctx: { sock, remoteJid, rawMsg: msg, threadKey: contactName },
-      });
+    // Allow owner to run commands anywhere; in self-chat, respond to every user message
+    if (msg.key.fromMe && !isSelfChat) {
+      if (!(runtime.config.menuEnabled && isCommand)) {
+        return;
+      }
+    }
 
-      console.log(
-        `[WA:${runtime.uid}] Auto-reply result for "${contactName}": status=${result.status}, engine=${result.engine}, reason="${result.reason}", reply="${result.reply ? result.reply.slice(0, 80) : 'none'}"`
-      );
+    if (!text) return;
 
-      const nowIso = new Date().toISOString();
-      const incomingEntry: ChatMessage = {
-        id: makeId('msg'),
-        role: 'contact',
-        text,
-        timestamp: nowIso,
-      };
+    let presenceStarted = false;
+    const triggerImmediatePresence = () => {
+      if (presenceStarted) return;
+      presenceStarted = true;
+      void sock.readMessages([msg.key]).catch(() => {});
+      void sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+    };
 
-      let replyEntry: ChatMessage | undefined;
-      if (result.reply && !result.skipped && result.status === 'replied') {
-        if (result.alreadySentOnWhatsApp) {
+    if (isCommand && runtime.config.menuEnabled && ((runtime.config.botMode || 'public') === 'public' || isOwnerSender)) {
+      triggerImmediatePresence();
+    }
+
+    console.log(
+      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${text.slice(0, 100)}"`
+    );
+
+    const result = await generateAutoReplyForRuntime(runtime, {
+      contactName,
+      phone: isGroup ? undefined : rawPhone,
+      message: text,
+      isGroup,
+      source: 'whatsapp-linked',
+      ctx: {
+        sock,
+        remoteJid,
+        rawMsg: msg,
+        threadKey: contactName,
+        isOwnerSender,
+        onWillReply: triggerImmediatePresence,
+      },
+    });
+
+    console.log(
+      `[WA:${runtime.uid}] Auto-reply result for "${contactName}": status=${result.status}, engine=${result.engine}, latency=${result.latencyMs}ms, reason="${result.reason}"`
+    );
+
+    const nowIso = new Date().toISOString();
+    const incomingEntry: ChatMessage = {
+      id: makeId('msg'),
+      role: 'contact',
+      text,
+      timestamp: nowIso,
+    };
+
+    let replyEntry: ChatMessage | undefined;
+    if (result.reply && !result.skipped && result.status === 'replied') {
+      if (result.alreadySentOnWhatsApp) {
+        if (presenceStarted) {
+          void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+        }
+        replyEntry = {
+          id: makeId('msg'),
+          role: 'bot',
+          text: result.reply,
+          timestamp: new Date().toISOString(),
+          engine: result.engine,
+          latencyMs: result.latencyMs,
+          status: 'delivered',
+        };
+      } else {
+        try {
+          if (!presenceStarted) {
+            triggerImmediatePresence();
+          }
+
+          let sent;
+          try {
+            sent = await sock.sendMessage(
+              remoteJid,
+              { text: result.reply },
+              { quoted: msg }
+            );
+          } catch {
+            try {
+              sent = await sock.sendMessage(remoteJid, { text: result.reply });
+            } catch (primaryErr) {
+              if (pnJid && pnJid !== remoteJid) {
+                sent = await sock.sendMessage(pnJid, { text: result.reply });
+              } else {
+                throw primaryErr;
+              }
+            }
+          }
+
+          void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+
+          if (sent?.key?.id) {
+            runtime.sentBotMessageIds.add(sent.key.id);
+            if (runtime.sentBotMessageIds.size > 300) {
+              const first = runtime.sentBotMessageIds.values().next().value;
+              if (first) runtime.sentBotMessageIds.delete(first);
+            }
+          }
+          console.log(`[WA:${runtime.uid}] Delivered reply to ${remoteJid} in ${Date.now() - new Date(nowIso).getTime()}ms (gen ${result.latencyMs}ms)`);
           replyEntry = {
             id: makeId('msg'),
             role: 'bot',
@@ -2477,91 +3906,172 @@ async function startWhatsAppSocket(
             latencyMs: result.latencyMs,
             status: 'delivered',
           };
-        } else {
-          try {
-            await sock.readMessages([msg.key]).catch(() => {});
-            await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
-
-            let sent;
-            try {
-              sent = await sock.sendMessage(
-                remoteJid,
-                { text: result.reply },
-                { quoted: msg }
-              );
-            } catch {
-              try {
-                sent = await sock.sendMessage(remoteJid, { text: result.reply });
-              } catch (primaryErr) {
-                if (pnJid && pnJid !== remoteJid) {
-                  sent = await sock.sendMessage(pnJid, { text: result.reply });
-                } else {
-                  throw primaryErr;
-                }
-              }
-            }
-
-            await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
-
-            if (sent?.key?.id) {
-              runtime.sentBotMessageIds.add(sent.key.id);
-              if (runtime.sentBotMessageIds.size > 300) {
-                const first = runtime.sentBotMessageIds.values().next().value;
-                if (first) runtime.sentBotMessageIds.delete(first);
-              }
-            }
-            console.log(`[WA:${runtime.uid}] Successfully delivered WhatsApp reply to ${remoteJid}`);
-            replyEntry = {
-              id: makeId('msg'),
-              role: 'bot',
-              text: result.reply,
-              timestamp: new Date().toISOString(),
-              engine: result.engine,
-              latencyMs: result.latencyMs,
-              status: 'delivered',
-            };
-          } catch (sendErr) {
-            console.error(`[WA:${runtime.uid}] Failed to send WhatsApp reply to ${remoteJid}:`, sendErr);
-            result.status = 'error';
-            result.reason =
-              sendErr instanceof Error ? sendErr.message : 'Failed to send WhatsApp reply';
-            runtime.errorMessage = result.reason;
-          }
+        } catch (sendErr) {
+          void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+          console.error(`[WA:${runtime.uid}] Failed to send WhatsApp reply to ${remoteJid}:`, sendErr);
+          result.status = 'error';
+          result.reason =
+            sendErr instanceof Error ? sendErr.message : 'Failed to send WhatsApp reply';
+          runtime.errorMessage = result.reason;
         }
       }
+    } else if (presenceStarted) {
+      void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+    }
 
-      const prevMem = runtime.memory[contactName] ?? [];
-      runtime.memory[contactName] = [
-        ...prevMem,
-        incomingEntry,
-        ...(replyEntry ? [replyEntry] : []),
-      ].slice(-40);
+    const prevMem = runtime.memory[contactName] ?? [];
+    runtime.memory[contactName] = [
+      ...prevMem,
+      incomingEntry,
+      ...(replyEntry ? [replyEntry] : []),
+    ].slice(-40);
 
-      const logEntry: ActivityLogEntry = {
-        id: makeId('log'),
-        timestamp: nowIso,
-        source: 'whatsapp-linked',
-        contact: contactName,
+    const logEntry: ActivityLogEntry = {
+      id: makeId('log'),
+      timestamp: nowIso,
+      source: 'whatsapp-linked',
+      contact: contactName,
+      phone: isGroup ? undefined : rawPhone,
+      incomingMessage: text,
+      reply: replyEntry?.text ?? null,
+      status: result.status,
+      reason: result.reason,
+      engine: result.engine,
+      latencyMs: result.latencyMs,
+    };
+
+    runtime.pendingEvents = [
+      ...runtime.pendingEvents,
+      {
+        threadId: remoteJid,
+        contactName,
         phone: isGroup ? undefined : rawPhone,
-        incomingMessage: text,
-        reply: replyEntry?.text ?? null,
-        status: result.status,
-        reason: result.reason,
-        engine: result.engine,
-        latencyMs: result.latencyMs,
-      };
+        incomingMessage: incomingEntry,
+        replyMessage: replyEntry,
+        logEntry,
+      },
+    ].slice(-50);
+  };
 
-      runtime.pendingEvents = [
-        ...runtime.pendingEvents,
-        {
-          threadId: remoteJid,
-          contactName,
-          phone: isGroup ? undefined : rawPhone,
-          incomingMessage: incomingEntry,
-          replyMessage: replyEntry,
-          logEntry,
-        },
-      ].slice(-50);
+  sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const msg of messages) {
+      const remoteJid = msg.key.remoteJid;
+      const msgId = msg.key.id;
+      if (!remoteJid || !msgId) continue;
+      if (runtime.sentBotMessageIds.has(msgId)) continue;
+      if (remoteJid.endsWith('@newsletter')) continue;
+
+      // Auto-View & Auto-React to WhatsApp Status updates (non-blocking)
+      if (remoteJid === 'status@broadcast') {
+        if (msg.key.fromMe) continue;
+        const participantJid = msg.key.participant || '';
+        const participantAlt = (msg.key as { participantAlt?: string }).participantAlt || '';
+        const ownJid = getOwnWhatsAppJid(sock);
+        const senderRaw = (participantAlt || participantJid).split('@')[0] || 'Contact';
+        const statusAuthor = msg.pushName?.trim() || (senderRaw ? `+${senderRaw}` : 'Status Contact');
+
+        if (participantAlt || participantJid) {
+          saveKnownContact(runtime, {
+            jid: participantAlt || participantJid,
+            name: msg.pushName?.trim() || undefined,
+            phone: senderRaw,
+          });
+        }
+
+        const statusDesc = detectMediaDescriptor(msg.message);
+        const statusCaption = extractWhatsAppText(msg).trim() || statusDesc.caption;
+        runtime.recentStatuses = [
+          ...runtime.recentStatuses,
+          {
+            id: msgId,
+            authorName: statusAuthor,
+            phone: senderRaw || undefined,
+            caption: statusCaption || undefined,
+            mediaType: statusDesc.mediaType,
+            mimeType: statusDesc.mediaType !== 'text' ? statusDesc.mimeType : undefined,
+            rawMsg: msg,
+            timestamp: new Date().toISOString(),
+          },
+        ].slice(-25);
+
+        void (async () => {
+          if (runtime.config.autoViewStatus) {
+            await sock.readMessages([msg.key]).catch(() => {});
+          }
+
+          let reactedEmoji: string | null = null;
+          if (runtime.config.autoReactStatus && (participantJid || participantAlt)) {
+            const configuredEmoji = (runtime.config.statusReactEmoji || '❤️').trim();
+            const emoji =
+              configuredEmoji.toLowerCase() === 'random'
+                ? pickNonRepeating(runtime, 'status-react', ['❤️', '🔥', '👏', '😍', '🙌', '💯'])
+                : configuredEmoji;
+            const statusJidList = Array.from(
+              new Set([participantJid, participantAlt, ownJid].filter(Boolean))
+            );
+            try {
+              const sent = await sock.sendMessage(
+                'status@broadcast',
+                { react: { text: emoji, key: msg.key } },
+                { statusJidList }
+              );
+              if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+              reactedEmoji = emoji;
+            } catch {
+              // Non-fatal status reaction failure
+            }
+          }
+
+          if (runtime.config.autoViewStatus || reactedEmoji) {
+            const nowIso = new Date().toISOString();
+            const captionPreview = statusCaption || '[Status Update]';
+            const statusEvent: PendingWhatsAppEvent = {
+              threadId: 'status_updates',
+              contactName: statusAuthor,
+              phone: senderRaw || undefined,
+              skipThread: true,
+              incomingMessage: {
+                id: makeId('msg'),
+                role: 'contact',
+                text: captionPreview,
+                timestamp: nowIso,
+              },
+              logEntry: {
+                id: makeId('log'),
+                timestamp: nowIso,
+                source: 'whatsapp-linked',
+                contact: statusAuthor,
+                phone: senderRaw || undefined,
+                incomingMessage: `Status: ${captionPreview}`,
+                reply: reactedEmoji ? `Reacted ${reactedEmoji}` : 'Viewed status',
+                status: 'replied',
+                reason: reactedEmoji
+                  ? `Auto-viewed & reacted ${reactedEmoji} to status`
+                  : 'Auto-viewed status',
+                engine: 'policy',
+                latencyMs: 0,
+              },
+            };
+            runtime.pendingEvents = [...runtime.pendingEvents, statusEvent].slice(-50);
+          }
+        })().catch(() => {});
+        continue;
+      }
+
+      // Queue per chat JID so different chats process concurrently without Head-of-Line blocking
+      const prevQueue = runtime.chatQueues.get(remoteJid) ?? Promise.resolve();
+      const nextQueue = prevQueue
+        .then(() => handleChatMessage(msg))
+        .catch((err) => {
+          console.error(`[WA:${runtime.uid}] Error handling message from ${remoteJid}:`, err);
+        })
+        .finally(() => {
+          if (runtime.chatQueues.get(remoteJid) === nextQueue) {
+            runtime.chatQueues.delete(remoteJid);
+          }
+        });
+      runtime.chatQueues.set(remoteJid, nextQueue);
     }
   });
 
@@ -2624,6 +4134,8 @@ async function startServer(): Promise<void> {
       return;
     }
     res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('Content-Length', String(media.buffer.length));
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.send(media.buffer);
   });
@@ -2682,7 +4194,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Get live WhatsApp Linked Device status & drain queued incoming events & vault items
+  // Get live WhatsApp Linked Device status & drain queued incoming events, vault items & config updates
   app.get('/api/wa/status', async (req, res) => {
     const uid = await requireFirebaseAuth(req, res);
     if (!uid) return;
@@ -2692,6 +4204,9 @@ async function startServer(): Promise<void> {
     runtime.pendingEvents = [];
     const vaultItems = runtime.pendingVaultItems;
     runtime.pendingVaultItems = [];
+    const configPatch =
+      Object.keys(runtime.pendingConfigPatch).length > 0 ? runtime.pendingConfigPatch : undefined;
+    runtime.pendingConfigPatch = {};
 
     res.json({
       status: runtime.status,
@@ -2702,7 +4217,37 @@ async function startServer(): Promise<void> {
       menuCommands: MENU_COMMANDS,
       events,
       vaultItems,
+      configPatch,
     });
+  });
+
+  // Discover contacts from linked WhatsApp session & cached chats/groups for selective auto-reply
+  app.get('/api/wa/contacts', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const runtime = getOrCreateRuntime(uid);
+    if (runtime.sock && runtime.status === 'connected') {
+      try {
+        const groups = await runtime.sock.groupFetchAllParticipating();
+        for (const group of Object.values(groups)) {
+          for (const p of group.participants ?? []) {
+            if (p.id && p.id.endsWith('@s.whatsapp.net')) {
+              saveKnownContact(runtime, { jid: p.id });
+            }
+          }
+        }
+      } catch {
+        // Non-fatal group participant scan error
+      }
+    }
+
+    const ownPhone = normalizePhone(runtime.phoneNumber ?? undefined);
+    const list = Array.from(runtime.knownContacts.values())
+      .filter((c) => !ownPhone || c.phone !== ownPhone)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    res.json({ contacts: list });
   });
 
   // Generate an 8-character WhatsApp Linked Device pairing code for user's phone number
@@ -2850,7 +4395,7 @@ async function startServer(): Promise<void> {
       message,
       isGroup: false,
       source: 'app',
-      ctx: { sock: runtime.sock, threadKey: contact },
+      ctx: { sock: runtime.sock, threadKey: contact, isOwnerSender: true },
     });
 
     if (result.error) {
@@ -2918,28 +4463,49 @@ async function startServer(): Promise<void> {
     });
   }
 
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error('[Express Error]:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Internal server error' });
+      }
+    }
+  );
+
   const port = Number(process.env.PORT) || 3000;
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`X-Corp AI server running on http://0.0.0.0:${port}`);
 
-    try {
-      const entries = fs.readdirSync(WA_SESSIONS_DIR, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const uid = entry.name;
-        const sessionDir = path.join(WA_SESSIONS_DIR, uid);
-        if (hasSavedSessionFiles(sessionDir).registered) {
-          const rt = getOrCreateRuntime(uid);
-          loadRuntimeCache(rt);
-          startWhatsAppSocket(rt).catch((err) => {
-            rt.status = 'error';
-            rt.errorMessage = err instanceof Error ? err.message : 'Auto-resume failed';
-          });
+    const resumeRegisteredSessions = () => {
+      try {
+        const entries = fs.readdirSync(WA_SESSIONS_DIR, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const uid = entry.name;
+          const sessionDir = path.join(WA_SESSIONS_DIR, uid);
+          if (hasSavedSessionFiles(sessionDir).registered) {
+            const rt = getOrCreateRuntime(uid);
+            loadRuntimeCache(rt);
+            if ((rt.status === 'disconnected' || rt.status === 'error') && !rt.manualDisconnect && !rt.reconnectTimer) {
+              startWhatsAppSocket(rt).catch((err) => {
+                rt.status = 'error';
+                rt.errorMessage = err instanceof Error ? err.message : 'Auto-resume failed';
+              });
+            }
+          }
         }
+      } catch {
+        // No saved sessions yet
       }
-    } catch {
-      // No saved sessions yet
-    }
+    };
+
+    resumeRegisteredSessions();
+    setInterval(resumeRegisteredSessions, 30000);
   });
 }
 
