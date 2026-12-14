@@ -11,6 +11,7 @@ import {
   Video,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { apiUrl } from '../lib/api';
 import type { BotConfig, VaultItem, VaultItemKind } from '../types/bot';
 
 interface VaultViewProps {
@@ -74,7 +75,7 @@ function VaultMediaPreview({
       try {
         const token = await auth.currentUser?.getIdToken();
         if (!token) throw new Error('Not signed in');
-        const res = await fetch(`/api/wa/media/${encodeURIComponent(mediaId)}`, {
+        const res = await fetch(apiUrl(`/api/wa/media/${encodeURIComponent(mediaId)}`), {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!res.ok) throw new Error('Media unavailable');

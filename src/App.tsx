@@ -10,6 +10,7 @@ import {
   Archive,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
+import { apiUrl, readApiJson } from './lib/api';
 import {
   addContactDoc,
   addRuleDoc,
@@ -175,7 +176,7 @@ export default function App() {
         for (const [contactName, thread] of Object.entries(threads)) {
           memory[contactName] = thread.messages;
         }
-        await fetch('/api/sync-config', {
+        await fetch(apiUrl('/api/sync-config'), {
           method: 'POST',
           headers,
           body: JSON.stringify({ config, contacts, rules, memory }),
@@ -194,7 +195,7 @@ export default function App() {
     if (!current) return;
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/wa/status', { headers });
+      const res = await fetch(apiUrl('/api/wa/status'), { headers });
       if (!res.ok) return;
       const data = (await res.json()) as WhatsAppLinkStatus & {
         events?: PendingWhatsAppEvent[];
@@ -288,17 +289,17 @@ export default function App() {
 
   async function handleRequestPairingCode(phone: string) {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/wa/pair', {
+    const res = await fetch(apiUrl('/api/wa/pair'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ phoneNumber: phone }),
     });
-    const data = (await res.json()) as {
+    const data = await readApiJson<{
       status?: WhatsAppLinkStatus['status'];
       pairingCode?: string | null;
       phoneNumber?: string | null;
       error?: string;
-    };
+    }>(res);
     if (!res.ok) {
       throw new Error(data.error || 'Failed to generate pairing code.');
     }
@@ -313,12 +314,12 @@ export default function App() {
 
   async function handleDisconnectWhatsApp() {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/wa/disconnect', {
+    const res = await fetch(apiUrl('/api/wa/disconnect'), {
       method: 'POST',
       headers,
     });
     if (!res.ok) {
-      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      const payload = await readApiJson<{ error?: string }>(res);
       throw new Error(payload.error || 'Failed to unlink WhatsApp.');
     }
     setWaStatus((prev) => ({
@@ -341,7 +342,7 @@ export default function App() {
     if (item.mediaId) {
       try {
         const headers = await getAuthHeaders();
-        await fetch(`/api/wa/media/${encodeURIComponent(item.mediaId)}`, {
+        await fetch(apiUrl(`/api/wa/media/${encodeURIComponent(item.mediaId)}`), {
           method: 'DELETE',
           headers,
         });
@@ -362,7 +363,7 @@ export default function App() {
         const headers = await getAuthHeaders();
         await Promise.all(
           mediaIds.map((mediaId) =>
-            fetch(`/api/wa/media/${encodeURIComponent(mediaId)}`, {
+            fetch(apiUrl(`/api/wa/media/${encodeURIComponent(mediaId)}`), {
               method: 'DELETE',
               headers,
             }).catch(() => undefined)
