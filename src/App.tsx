@@ -40,6 +40,7 @@ import type {
   VaultItem,
   WhatsAppGroupInfo,
   WhatsAppLinkStatus,
+  WhatsAppStatusPrivacy,
 } from './types/bot';
 import AuthGate from './components/AuthGate';
 import HomeView from './components/HomeView';
@@ -216,6 +217,7 @@ export default function App() {
         accountName: data.accountName ?? null,
         errorMessage: data.errorMessage ?? null,
         menuCommands: Array.isArray(data.menuCommands) ? data.menuCommands : [],
+        statusPrivacy: data.statusPrivacy,
       });
 
       if (data.configPatch && Object.keys(data.configPatch).length > 0) {
@@ -419,6 +421,23 @@ export default function App() {
     return { summary: data.summary || 'Uploaded to WhatsApp Status.' };
   }
 
+  async function handleSaveStatusPrivacy(privacy: WhatsAppStatusPrivacy): Promise<void> {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/wa/status-privacy', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(privacy),
+    });
+    const data = await readApiJson<{ ok?: boolean; statusPrivacy?: WhatsAppStatusPrivacy; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to save status privacy settings.');
+    }
+    setWaStatus((prev) => ({
+      ...prev,
+      statusPrivacy: data.statusPrivacy ?? privacy,
+    }));
+  }
+
   const handleFetchWhatsAppGroups = useCallback(async (): Promise<WhatsAppGroupInfo[]> => {
     const headers = await getAuthHeaders();
     const res = await fetch('/api/wa/groups', { headers });
@@ -618,6 +637,7 @@ export default function App() {
                   onUpdateConfig={handleUpdateConfig}
                   onNavigate={(tab) => setActiveTab(tab)}
                   onPostStatus={handlePostWhatsAppStatus}
+                  onSaveStatusPrivacy={handleSaveStatusPrivacy}
                   onFetchGroups={handleFetchWhatsAppGroups}
                   onSendGroupReply={handleSendGroupReply}
                 />

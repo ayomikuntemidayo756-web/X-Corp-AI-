@@ -128,8 +128,24 @@ const MENU_COMMANDS = [
   { command: 'replygroup', description: 'Quote-reply a group member (!replygroup Group | who | msg)', category: 'Core' },
   { command: 'say', description: 'Make the bot repeat your exact message here', category: 'Core' },
   { command: 'poststatus', description: 'Post a WhatsApp Status (text or photo/video)', category: 'Core' },
+  { command: 'statusprivacy', description: 'Set Status privacy (all / only / except)', category: 'Core' },
+  { command: 'edit', description: 'Edit a quoted message you sent (!edit new text)', category: 'Core' },
+  { command: 'react', description: 'React with an emoji to quoted msg (!react 🔥)', category: 'Core' },
+  { command: 'pin', description: 'Pin current chat on WhatsApp (owner)', category: 'Core' },
+  { command: 'unpin', description: 'Unpin current chat on WhatsApp (owner)', category: 'Core' },
+  { command: 'archive', description: 'Archive current chat on WhatsApp (owner)', category: 'Core' },
+  { command: 'unarchive', description: 'Unarchive current chat on WhatsApp (owner)', category: 'Core' },
+  { command: 'mute', description: 'Mute current chat (!mute 8h or !mute off)', category: 'Core' },
+  { command: 'unmute', description: 'Unmute current chat on WhatsApp (owner)', category: 'Core' },
+  { command: 'markunread', description: 'Mark current chat as unread (owner)', category: 'Core' },
+  { command: 'vcard', description: 'Send a WhatsApp contact card (!vcard Name or Phone)', category: 'Core' },
+  { command: 'block', description: 'Block a contact (!block or reply to user)', category: 'Core' },
+  { command: 'unblock', description: 'Unblock a contact (!unblock Phone)', category: 'Core' },
+  { command: 'setbio', description: 'Update your WhatsApp About bio (owner)', category: 'Core' },
+  { command: 'setname', description: 'Update your WhatsApp display name (owner)', category: 'Core' },
   { command: 'ai', description: 'Ask AI anything (!ai explain quantum physics)', category: 'AI Realm' },
   { command: 'gemini', description: 'Direct Gemini AI assistant', category: 'AI Realm' },
+  { command: 'search', description: 'Live web search (!search latest football scores)', category: 'AI Realm' },
   { command: 'summarize', description: 'Summarize recent chat or quoted text', category: 'AI Realm' },
   { command: 'translate', description: 'Translate text or quoted chat (!translate Spanish hi)', category: 'AI Realm' },
   { command: 'define', description: 'Dictionary definition & example sentence', category: 'AI Realm' },
@@ -139,8 +155,8 @@ const MENU_COMMANDS = [
   { command: 'save', description: 'Save quoted media permanently to Vault', category: 'Media Vault' },
   { command: 'savestatus', description: 'Save & forward recent status media to Vault', category: 'Media Vault' },
   { command: 'vault', description: 'Check recovered deleted & View-Once count', category: 'Media Vault' },
-  { command: 'analyze', description: 'Describe an image or transcribe a voice note', category: 'Media Vault' },
-  { command: 'read', description: 'Extract text or read details from media', category: 'Media Vault' },
+  { command: 'analyze', description: 'Read sticker, image, voice note, video, or PDF', category: 'Media Vault' },
+  { command: 'read', description: 'Extract text or read sticker/document/audio', category: 'Media Vault' },
   { command: 'getpp', description: 'Fetch profile photo of chat or quoted user', category: 'Media Vault' },
   { command: 'toimage', description: 'Convert a quoted sticker into an image', category: 'Media Vault' },
   { command: 'qr', description: 'Generate a scannable QR code image (!qr hello)', category: 'Media Vault' },
@@ -150,6 +166,11 @@ const MENU_COMMANDS = [
   { command: 'groupinfo', description: 'Show group name, member count & admins', category: 'Group & Shield' },
   { command: 'listadmins', description: 'Tag and list all admins in this group', category: 'Group & Shield' },
   { command: 'grouplink', description: 'Get the current group invite link', category: 'Group & Shield' },
+  { command: 'revoke', description: 'Reset group invite link (admin/owner)', category: 'Group & Shield' },
+  { command: 'creategroup', description: 'Create group (!creategroup Title | Name1, Name2)', category: 'Group & Shield' },
+  { command: 'add', description: 'Add a member to group (!add 2348012345678)', category: 'Group & Shield' },
+  { command: 'join', description: 'Join group from invite link (!join https://chat...)', category: 'Group & Shield' },
+  { command: 'leave', description: 'Leave current group (owner)', category: 'Group & Shield' },
   { command: 'tagall', description: 'Mention all members in a group (owner/admin)', category: 'Group & Shield' },
   { command: 'hidetag', description: 'Silent tag-all announcement (owner/admin)', category: 'Group & Shield' },
   { command: 'tagadmins', description: 'Mention all group admins', category: 'Group & Shield' },
@@ -161,11 +182,12 @@ const MENU_COMMANDS = [
   { command: 'demote', description: 'Remove admin role from quoted/tagged user', category: 'Group & Shield' },
   { command: 'kick', description: 'Remove quoted/tagged user from group', category: 'Group & Shield' },
   { command: 'antilink', description: 'Auto-delete WhatsApp invite links in group', category: 'Group & Shield' },
-  { command: 'del', description: 'Delete a quoted bot/group message', category: 'Group & Shield' },
+  { command: 'del', description: 'Delete/unsend a quoted message', category: 'Group & Shield' },
 
   // Power Tools
   { command: 'calc', description: 'Evaluate math expressions (!calc (45*12)/3)', category: 'Power Tools' },
   { command: 'time', description: 'Current world time (!time Lagos or Tokyo)', category: 'Power Tools' },
+  { command: 'location', description: 'Send a WhatsApp location pin (!location Lagos)', category: 'Power Tools' },
   { command: 'remind', description: 'Set a reminder timer (!remind 10m call Alex)', category: 'Power Tools' },
   { command: 'weather', description: 'Live weather forecast (!weather Lagos)', category: 'Power Tools' },
   { command: 'currency', description: 'Live exchange rate (!currency 100 USD NGN)', category: 'Power Tools' },
@@ -341,6 +363,17 @@ interface DiscoveredContact {
   lastSeenAt: string;
 }
 
+type StatusPrivacyMode = 'all_contacts' | 'only_share_with' | 'exclude_contacts';
+
+interface KnownChatEntry {
+  id: string;
+  name?: string;
+  isGroup: boolean;
+  lastMessage?: string;
+  lastTimestamp?: string;
+  unreadCount?: number;
+}
+
 interface UserBotRuntime {
   uid: string;
   config: BotConfig;
@@ -348,6 +381,7 @@ interface UserBotRuntime {
   rules: ReplyRule[];
   memory: Record<string, ChatMessage[]>;
   knownContacts: Map<string, DiscoveredContact>;
+  knownChats: Map<string, KnownChatEntry>;
   recentStatuses: Array<{
     id: string;
     authorName: string;
@@ -364,6 +398,8 @@ interface UserBotRuntime {
   afkReason: string | null;
   afkSince: number | null;
   afkRepliedChats: Set<string>;
+  statusPrivacyMode: StatusPrivacyMode;
+  statusPrivacyContacts: string[];
   pendingConfigPatch: Partial<BotConfig>;
   pendingEvents: PendingWhatsAppEvent[];
   pendingVaultItems: VaultItem[];
@@ -430,11 +466,14 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       rules: [],
       memory: {},
       knownContacts: new Map<string, DiscoveredContact>(),
+      knownChats: new Map<string, KnownChatEntry>(),
       recentStatuses: [],
       antiLinkGroups: new Set<string>(),
       afkReason: null,
       afkSince: null,
       afkRepliedChats: new Set<string>(),
+      statusPrivacyMode: 'all_contacts',
+      statusPrivacyContacts: [],
       pendingConfigPatch: {},
       pendingEvents: [],
       pendingVaultItems: [],
@@ -1220,6 +1259,19 @@ const OWNER_ONLY_COMMANDS = new Set([
   'statuspost',
   'mystatus',
   'setstatus',
+  'statusprivacy',
+  'edit',
+  'pin',
+  'unpin',
+  'archive',
+  'unarchive',
+  'mute',
+  'unmute',
+  'markunread',
+  'block',
+  'unblock',
+  'setbio',
+  'setname',
   'mode',
   'setprefix',
   'antidelete',
@@ -1235,10 +1287,15 @@ const OWNER_ONLY_COMMANDS = new Set([
   'lock',
   'unlock',
   'kick',
+  'add',
   'promote',
   'demote',
   'groupname',
   'groupdesc',
+  'creategroup',
+  'join',
+  'leave',
+  'revoke',
 ]);
 
 const WMO_WEATHER_LABELS: Record<number, string> = {
@@ -1594,19 +1651,74 @@ async function sendGifOrTextOnWhatsApp(
   return true;
 }
 
-async function collectStatusRecipientJids(runtime: UserBotRuntime, sock: WASocket): Promise<string[]> {
-  const jids = new Set<string>();
+function convertStickerToPngBuffer(webpBuffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve) => {
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const tmpIn = path.join(os.tmpdir(), `xcorp_stk_${id}.webp`);
+    const tmpOut = path.join(os.tmpdir(), `xcorp_stk_${id}.png`);
+    fs.promises
+      .writeFile(tmpIn, webpBuffer)
+      .then(() => {
+        execFile(
+          'ffmpeg',
+          ['-y', '-i', tmpIn, '-vframes', '1', tmpOut],
+          { timeout: 6000 },
+          async (err) => {
+            try {
+              if (!err) {
+                const out = await fs.promises.readFile(tmpOut);
+                if (out.length > 0) {
+                  resolve(out);
+                  return;
+                }
+              }
+            } catch {
+              // fallback
+            } finally {
+              fs.promises.unlink(tmpIn).catch(() => {});
+              fs.promises.unlink(tmpOut).catch(() => {});
+            }
+            resolve(webpBuffer);
+          }
+        );
+      })
+      .catch(() => resolve(webpBuffer));
+  });
+}
+
+async function collectStatusRecipientJids(
+  runtime: UserBotRuntime,
+  sock: WASocket,
+  options?: {
+    privacyMode?: StatusPrivacyMode;
+    privacyContacts?: string[];
+  }
+): Promise<{
+  jids: string[];
+  appliedMode: StatusPrivacyMode;
+  matchedLabels: string[];
+}> {
+  const jidToLabel = new Map<string, string>();
   const ownJid = getOwnWhatsAppJid(sock);
-  if (ownJid) jids.add(ownJid);
+  if (ownJid) jidToLabel.set(ownJid, 'You');
+
+  const addEntry = (jidRaw: string, label?: string) => {
+    const norm = jidNormalizedUser(jidRaw);
+    if (!norm || !norm.endsWith('@s.whatsapp.net')) return;
+    if (!jidToLabel.has(norm) || (label && !label.startsWith('+'))) {
+      jidToLabel.set(norm, label || `+${norm.split('@')[0]}`);
+    }
+  };
+
   for (const c of runtime.contacts) {
     const digits = normalizePhone(c.phone);
-    if (digits.length >= 7) jids.add(`${digits}@s.whatsapp.net`);
+    if (digits.length >= 7) addEntry(`${digits}@s.whatsapp.net`, c.name);
   }
   for (const kc of runtime.knownContacts.values()) {
     if (kc.jid && kc.jid.endsWith('@s.whatsapp.net')) {
-      jids.add(jidNormalizedUser(kc.jid));
+      addEntry(kc.jid, kc.name);
     } else if (kc.phone && kc.phone.length >= 7) {
-      jids.add(`${kc.phone}@s.whatsapp.net`);
+      addEntry(`${kc.phone}@s.whatsapp.net`, kc.name);
     }
   }
   try {
@@ -1614,14 +1726,77 @@ async function collectStatusRecipientJids(runtime: UserBotRuntime, sock: WASocke
     for (const group of Object.values(groups)) {
       for (const p of group.participants ?? []) {
         if (p.id && p.id.endsWith('@s.whatsapp.net')) {
-          jids.add(jidNormalizedUser(p.id));
+          addEntry(p.id);
         }
       }
     }
   } catch {
     // Non-fatal group participant collection
   }
-  return Array.from(jids).slice(0, 800);
+
+  const mode: StatusPrivacyMode = options?.privacyMode ?? runtime.statusPrivacyMode ?? 'all_contacts';
+  const rawTargets = (
+    options?.privacyContacts && options.privacyContacts.length > 0
+      ? options.privacyContacts
+      : runtime.statusPrivacyContacts
+  )
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (mode === 'all_contacts' || rawTargets.length === 0) {
+    return {
+      jids: Array.from(jidToLabel.keys()).slice(0, 800),
+      appliedMode: 'all_contacts',
+      matchedLabels: [],
+    };
+  }
+
+  const matchedJids = new Set<string>();
+  const matchedLabels = new Set<string>();
+
+  for (const query of rawTargets) {
+    const qLower = query.toLowerCase();
+    const qDigits = normalizePhone(query);
+    let foundAny = false;
+
+    for (const [jid, label] of jidToLabel.entries()) {
+      if (ownJid && jid === ownJid) continue;
+      const phone = jid.split('@')[0] || '';
+      const matchesName = qLower.length >= 2 && label.toLowerCase().includes(qLower);
+      const matchesPhone = qDigits.length >= 7 && (phone === qDigits || phone.endsWith(qDigits));
+      const matchesJid = qLower === jid.toLowerCase();
+      if (matchesName || matchesPhone || matchesJid) {
+        matchedJids.add(jid);
+        matchedLabels.add(label);
+        foundAny = true;
+      }
+    }
+
+    if (!foundAny && qDigits.length >= 7 && qDigits.length <= 15) {
+      const syntheticJid = `${qDigits}@s.whatsapp.net`;
+      matchedJids.add(syntheticJid);
+      matchedLabels.add(`+${qDigits}`);
+    }
+  }
+
+  if (mode === 'only_share_with') {
+    const resultSet = new Set<string>();
+    if (ownJid) resultSet.add(ownJid);
+    for (const j of matchedJids) resultSet.add(j);
+    return {
+      jids: Array.from(resultSet).slice(0, 800),
+      appliedMode: 'only_share_with',
+      matchedLabels: Array.from(matchedLabels),
+    };
+  }
+
+  // exclude_contacts ("My contacts except...")
+  const filtered = Array.from(jidToLabel.keys()).filter((j) => (ownJid && j === ownJid) || !matchedJids.has(j));
+  return {
+    jids: filtered.slice(0, 800),
+    appliedMode: 'exclude_contacts',
+    matchedLabels: Array.from(matchedLabels),
+  };
 }
 
 async function resolveWhatsAppRecipient(
@@ -1804,6 +1979,46 @@ function findRecentArchivedMessageInChat(
   );
 }
 
+function recordOutgoingMessageInArchive(
+  runtime: UserBotRuntime,
+  remoteJid: string,
+  senderName: string,
+  sent: WAMessage | undefined,
+  text: string,
+  mediaType: VaultMediaType = 'text',
+  caption?: string
+): void {
+  const msgId = sent?.key?.id;
+  const nowIso = new Date().toISOString();
+  const isGroup = remoteJid.endsWith('@g.us');
+  runtime.knownChats.set(remoteJid, {
+    id: remoteJid,
+    name: senderName || runtime.knownChats.get(remoteJid)?.name,
+    isGroup,
+    lastMessage: (text || caption || `[${mediaType}]`).slice(0, 140),
+    lastTimestamp: nowIso,
+  });
+  if (!msgId) return;
+  const archived: ArchivedMessage = {
+    id: msgId,
+    remoteJid,
+    senderName: 'You',
+    fromMe: true,
+    isGroup,
+    mediaType,
+    textContent: text || undefined,
+    caption,
+    isViewOnce: false,
+    rawMsg: sent,
+    timestamp: nowIso,
+  };
+  runtime.messageArchive.set(msgId, archived);
+  if (runtime.messageArchive.size > 1500) {
+    const oldest = runtime.messageArchive.keys().next().value;
+    if (oldest) runtime.messageArchive.delete(oldest);
+  }
+}
+
 async function sendWhatsAppMessageAction(
   runtime: UserBotRuntime,
   sock: WASocket | null | undefined,
@@ -1814,13 +2029,16 @@ async function sendWhatsAppMessageAction(
     replyToMsgId?: string;
     replyToQuery?: string;
     gifReaction?: string;
+    asVoiceNote?: boolean;
+    mentionAll?: boolean;
+    vaultMediaId?: string;
   }
-): Promise<{ ok: boolean; summary: string; jid?: string; label?: string }> {
+): Promise<{ ok: boolean; summary: string; jid?: string; label?: string; messageId?: string }> {
   if (!sock || runtime.status !== 'connected') {
     return { ok: false, summary: 'WhatsApp is not linked right now. Link your WhatsApp first.' };
   }
   const cleanMsg = messageText.trim();
-  if (!cleanMsg) {
+  if (!cleanMsg && !options?.vaultMediaId) {
     return { ok: false, summary: 'Message text cannot be empty.' };
   }
   const resolved = await resolveWhatsAppRecipient(runtime, sock, recipientQuery, {
@@ -1844,10 +2062,58 @@ async function sendWhatsAppMessageAction(
     }
   }
 
+  let mentions: string[] | undefined;
+  if (options?.mentionAll && resolved.jid.endsWith('@g.us')) {
+    try {
+      const meta = await getCachedGroupMetadata(runtime, sock, resolved.jid);
+      mentions = (meta?.participants ?? []).map((p) => p.id).filter(Boolean);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   try {
-    let sent;
+    let sent: WAMessage | undefined;
+    let sentMediaType: VaultMediaType = 'text';
+
+    if (options?.vaultMediaId) {
+      const media = readMediaBuffer(runtime.uid, options.vaultMediaId);
+      if (media) {
+        const payload = buildMediaPayload(
+          media.buffer,
+          media.mediaType,
+          media.mimeType,
+          cleanMsg || undefined
+        );
+        sent = await sock.sendMessage(
+          resolved.jid,
+          payload,
+          quotedTarget ? { quoted: quotedTarget } : undefined
+        ).catch(() => sock.sendMessage(resolved.jid!, payload));
+        sentMediaType = media.mediaType;
+      }
+    }
+
+    if (!sent && options?.asVoiceNote && cleanMsg) {
+      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en&client=tw-ob&q=${encodeURIComponent(cleanMsg.slice(0, 200))}`;
+      const audioRes = await fetch(ttsUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (audioRes.ok) {
+        const audioBuf = Buffer.from(await audioRes.arrayBuffer());
+        if (audioBuf.length >= 100) {
+          sent = await sock.sendMessage(
+            resolved.jid,
+            { audio: audioBuf, mimetype: 'audio/mpeg', ptt: true },
+            quotedTarget ? { quoted: quotedTarget } : undefined
+          ).catch(() =>
+            sock.sendMessage(resolved.jid!, { audio: audioBuf, mimetype: 'audio/mpeg', ptt: true })
+          );
+          sentMediaType = 'audio';
+        }
+      }
+    }
+
     const gifTag = options?.gifReaction?.trim();
-    if (gifTag) {
+    if (!sent && gifTag) {
       const gifItem = await fetchReactionGifAsMp4(gifTag);
       if (gifItem?.mp4) {
         const gifPayload: AnyMessageContent = {
@@ -1856,6 +2122,7 @@ async function sendWhatsAppMessageAction(
           gifPlayback: true,
           ...(gifItem.jpegThumbnail ? { jpegThumbnail: gifItem.jpegThumbnail } : {}),
           caption: cleanMsg,
+          ...(mentions && mentions.length > 0 ? { mentions } : {}),
         };
         try {
           sent = await sock.sendMessage(
@@ -1866,29 +2133,44 @@ async function sendWhatsAppMessageAction(
         } catch {
           sent = await sock.sendMessage(resolved.jid, gifPayload);
         }
+        sentMediaType = 'video';
       }
     }
+
     if (!sent) {
+      const textPayload: AnyMessageContent = {
+        text: cleanMsg,
+        ...(mentions && mentions.length > 0 ? { mentions } : {}),
+      };
       try {
         sent = await sock.sendMessage(
           resolved.jid,
-          { text: cleanMsg },
+          textPayload,
           quotedTarget ? { quoted: quotedTarget } : undefined
         );
       } catch {
-        sent = await sock.sendMessage(resolved.jid, { text: cleanMsg });
+        sent = await sock.sendMessage(resolved.jid, textPayload);
       }
     }
+
     if (sent?.key?.id) {
       runtime.sentBotMessageIds.add(sent.key.id);
     }
-    // Store strictly in the recipient/group's isolated chat memory
+    recordOutgoingMessageInArchive(
+      runtime,
+      resolved.jid,
+      resolved.label || resolved.jid,
+      sent,
+      cleanMsg,
+      sentMediaType
+    );
+
     const targetThreadKey = canonicalThreadKey(resolved.jid);
     const prev = runtime.memory[targetThreadKey] ?? [];
     const nextEntry: ChatMessage = {
       id: makeId('msg'),
       role: 'owner',
-      text: cleanMsg,
+      text: cleanMsg || `[Sent ${sentMediaType}]`,
       timestamp: new Date().toISOString(),
       engine: 'manual',
       status: 'delivered',
@@ -1898,13 +2180,950 @@ async function sendWhatsAppMessageAction(
       ok: true,
       jid: resolved.jid,
       label: resolved.label,
-      summary: `Sent message to ${resolved.label || resolved.jid}${quotedSummary}: "${cleanMsg}"`,
+      messageId: sent?.key?.id || undefined,
+      summary: `Sent ${options?.asVoiceNote ? 'voice note ' : ''}to ${resolved.label || resolved.jid}${quotedSummary}: "${cleanMsg}"`,
     };
   } catch (err) {
     return {
       ok: false,
       summary: `Failed to send to ${resolved.label}: ${err instanceof Error ? err.message : 'Unknown error'}`,
     };
+  }
+}
+
+async function resolveChatAndMessageTarget(
+  runtime: UserBotRuntime,
+  sock: WASocket,
+  options: {
+    chat?: string;
+    messageId?: string;
+    query?: string;
+    onlyFromMe?: boolean;
+    preferGroup?: boolean;
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{
+  ok: boolean;
+  jid?: string;
+  label?: string;
+  archived?: ArchivedMessage;
+  error?: string;
+}> {
+  const rawChat = (options.chat || '').trim();
+  let jid = '';
+  let label = '';
+
+  if (!rawChat || ['current', 'this', 'here', 'this chat'].includes(rawChat.toLowerCase())) {
+    jid = options.ctx?.remoteJid || getOwnWhatsAppJid(sock);
+    label = jid || 'current chat';
+  } else {
+    const resolved = await resolveWhatsAppRecipient(runtime, sock, rawChat, {
+      preferGroup: options.preferGroup,
+    });
+    if (!resolved.ok || !resolved.jid) {
+      return { ok: false, error: resolved.error || `Could not find chat "${rawChat}".` };
+    }
+    jid = resolved.jid;
+    label = resolved.label || rawChat;
+  }
+
+  // If messageId was specified directly, find it
+  if (options.messageId) {
+    const direct = runtime.messageArchive.get(options.messageId);
+    if (direct) {
+      return { ok: true, jid: direct.remoteJid || jid, label, archived: direct };
+    }
+  }
+
+  // Also allow quoted target from current message when targeting current chat
+  if (!options.query && !options.messageId && options.ctx?.rawMsg?.message && (!rawChat || jid === options.ctx.remoteJid)) {
+    const ctxInfo = extractContextInfo(options.ctx.rawMsg.message);
+    if (ctxInfo?.stanzaId) {
+      const qArchived = runtime.messageArchive.get(ctxInfo.stanzaId);
+      if (qArchived && (!options.onlyFromMe || qArchived.fromMe)) {
+        return { ok: true, jid: qArchived.remoteJid || jid, label, archived: qArchived };
+      }
+      if (!options.onlyFromMe || (ctxInfo.participant && getOwnWhatsAppJid(sock) === jidNormalizedUser(ctxInfo.participant))) {
+        const synthetic: ArchivedMessage = {
+          id: ctxInfo.stanzaId,
+          remoteJid: jid,
+          senderName: ctxInfo.participant ? `+${ctxInfo.participant.split('@')[0]}` : 'Contact',
+          fromMe: !ctxInfo.participant || jidNormalizedUser(ctxInfo.participant) === getOwnWhatsAppJid(sock),
+          isGroup: jid.endsWith('@g.us'),
+          mediaType: detectMediaDescriptor(ctxInfo.quotedMessage).mediaType,
+          isViewOnce: false,
+          rawMsg: {
+            key: {
+              remoteJid: jid,
+              id: ctxInfo.stanzaId,
+              fromMe: !ctxInfo.participant || jidNormalizedUser(ctxInfo.participant) === getOwnWhatsAppJid(sock),
+              ...(ctxInfo.participant ? { participant: ctxInfo.participant } : {}),
+            },
+            message: ctxInfo.quotedMessage || undefined,
+          } as WAMessage,
+          timestamp: new Date().toISOString(),
+        };
+        return { ok: true, jid, label, archived: synthetic };
+      }
+    }
+  }
+
+  const needle = (options.query || '').trim().toLowerCase();
+  const list = Array.from(runtime.messageArchive.values())
+    .reverse()
+    .filter((m) => m.remoteJid === jid && (!options.onlyFromMe || m.fromMe));
+
+  const match = needle
+    ? list.find(
+        (m) =>
+          (m.senderName || '').toLowerCase().includes(needle) ||
+          (m.textContent || '').toLowerCase().includes(needle) ||
+          (m.caption || '').toLowerCase().includes(needle) ||
+          m.mediaType.toLowerCase().includes(needle)
+      )
+    : list[0];
+
+  if (!match) {
+    return {
+      ok: true,
+      jid,
+      label,
+      archived: undefined,
+    };
+  }
+  return { ok: true, jid, label, archived: match };
+}
+
+async function deleteWhatsAppMessageAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    chat?: string;
+    messageId?: string;
+    query?: string;
+    forMeOnly?: boolean;
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const target = await resolveChatAndMessageTarget(runtime, sock, {
+    chat: params.chat,
+    messageId: params.messageId,
+    query: params.query,
+    onlyFromMe: !params.forMeOnly && !params.messageId && !params.query ? true : undefined,
+    ctx: params.ctx,
+  });
+  if (!target.ok || !target.jid) {
+    return { ok: false, summary: target.error || 'Chat not found.' };
+  }
+  if (!target.archived?.rawMsg?.key?.id) {
+    return { ok: false, summary: `Could not find a recent message to delete in ${target.label}.` };
+  }
+
+  const key = target.archived.rawMsg.key;
+  try {
+    if (params.forMeOnly) {
+      const ts = Number(target.archived.rawMsg.messageTimestamp) || Math.floor(Date.now() / 1000);
+      await sock.chatModify(
+        {
+          deleteForMe: {
+            deleteMedia: true,
+            key,
+            timestamp: ts,
+          },
+        },
+        target.jid
+      );
+      return { ok: true, summary: `Deleted message from your chat history in ${target.label}.` };
+    }
+
+    await sock.sendMessage(target.jid, { delete: key });
+    runtime.messageArchive.delete(target.archived.id);
+    const preview = (target.archived.textContent || target.archived.caption || `[${target.archived.mediaType}]`).slice(0, 60);
+    return { ok: true, summary: `Deleted/unsent message in ${target.label}: "${preview}"` };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Could not delete message: ${err instanceof Error ? err.message : 'Permission required (you can only delete for everyone your own messages or, as group admin, group messages).'}`,
+    };
+  }
+}
+
+async function editWhatsAppMessageAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    chat?: string;
+    messageId?: string;
+    query?: string;
+    newText: string;
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const cleanText = params.newText.trim();
+  if (!cleanText) {
+    return { ok: false, summary: 'New message text cannot be empty.' };
+  }
+  const target = await resolveChatAndMessageTarget(runtime, sock, {
+    chat: params.chat,
+    messageId: params.messageId,
+    query: params.query,
+    onlyFromMe: true,
+    ctx: params.ctx,
+  });
+  if (!target.ok || !target.jid) {
+    return { ok: false, summary: target.error || 'Chat not found.' };
+  }
+  if (!target.archived?.rawMsg?.key?.id) {
+    return { ok: false, summary: `Could not find a recent message you sent in ${target.label} to edit.` };
+  }
+  try {
+    const sent = await sock.sendMessage(target.jid, {
+      text: cleanText,
+      edit: target.archived.rawMsg.key,
+    });
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+    target.archived.textContent = cleanText;
+    return { ok: true, summary: `Edited message in ${target.label} to: "${cleanText}"` };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Could not edit message (WhatsApp only allows editing your own recent text messages): ${err instanceof Error ? err.message : 'Failed'}`,
+    };
+  }
+}
+
+async function reactWhatsAppMessageAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    chat?: string;
+    messageId?: string;
+    query?: string;
+    emoji: string;
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const target = await resolveChatAndMessageTarget(runtime, sock, {
+    chat: params.chat,
+    messageId: params.messageId,
+    query: params.query,
+    ctx: params.ctx,
+  });
+  if (!target.ok || !target.jid) {
+    return { ok: false, summary: target.error || 'Chat not found.' };
+  }
+  if (!target.archived?.rawMsg?.key?.id) {
+    return { ok: false, summary: `Could not find a recent message in ${target.label} to react to.` };
+  }
+  const emoji = params.emoji.trim();
+  try {
+    const sent = await sock.sendMessage(target.jid, {
+      react: {
+        text: emoji,
+        key: target.archived.rawMsg.key,
+      },
+    });
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+    return {
+      ok: true,
+      summary: emoji
+        ? `Reacted ${emoji} to ${target.archived.senderName}'s message in ${target.label}.`
+        : `Removed reaction from ${target.archived.senderName}'s message in ${target.label}.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Failed to react to message: ${err instanceof Error ? err.message : 'Unknown error'}`,
+    };
+  }
+}
+
+async function manageWhatsAppChatAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    chat?: string;
+    action: 'archive' | 'unarchive' | 'pin' | 'unpin' | 'mute_8h' | 'mute_1w' | 'unmute' | 'mark_read' | 'mark_unread';
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const target = await resolveChatAndMessageTarget(runtime, sock, {
+    chat: params.chat,
+    ctx: params.ctx,
+  });
+  if (!target.ok || !target.jid) {
+    return { ok: false, summary: target.error || 'Chat not found.' };
+  }
+  const jid = target.jid;
+  const lastArchived = Array.from(runtime.messageArchive.values())
+    .reverse()
+    .find((m) => m.remoteJid === jid);
+  const lastMessages = lastArchived?.rawMsg?.key
+    ? [
+        {
+          key: lastArchived.rawMsg.key,
+          messageTimestamp: Number(lastArchived.rawMsg.messageTimestamp) || Math.floor(Date.now() / 1000),
+        },
+      ]
+    : [];
+
+  try {
+    switch (params.action) {
+      case 'archive':
+        await sock.chatModify({ archive: true, lastMessages }, jid);
+        return { ok: true, summary: `Archived chat ${target.label}.` };
+      case 'unarchive':
+        await sock.chatModify({ archive: false, lastMessages }, jid);
+        return { ok: true, summary: `Unarchived chat ${target.label}.` };
+      case 'pin':
+        await sock.chatModify({ pin: true }, jid);
+        return { ok: true, summary: `Pinned chat ${target.label}.` };
+      case 'unpin':
+        await sock.chatModify({ pin: false }, jid);
+        return { ok: true, summary: `Unpinned chat ${target.label}.` };
+      case 'mute_8h':
+        await sock.chatModify({ mute: Date.now() + 8 * 3600 * 1000 }, jid);
+        return { ok: true, summary: `Muted ${target.label} for 8 hours.` };
+      case 'mute_1w':
+        await sock.chatModify({ mute: Date.now() + 7 * 86400 * 1000 }, jid);
+        return { ok: true, summary: `Muted ${target.label} for 1 week.` };
+      case 'unmute':
+        await sock.chatModify({ mute: null }, jid);
+        return { ok: true, summary: `Unmuted ${target.label}.` };
+      case 'mark_read':
+        await sock.chatModify({ markRead: true, lastMessages }, jid);
+        return { ok: true, summary: `Marked ${target.label} as read.` };
+      case 'mark_unread':
+        await sock.chatModify({ markRead: false, lastMessages }, jid);
+        return { ok: true, summary: `Marked ${target.label} as unread.` };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Could not ${params.action} chat: ${err instanceof Error ? err.message : 'Unknown error'}`,
+    };
+  }
+}
+
+async function forwardWhatsAppMessageAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    fromChat?: string;
+    messageId?: string;
+    query?: string;
+    toRecipient: string;
+    toIsGroup?: boolean;
+    caption?: string;
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const dest = await resolveWhatsAppRecipient(runtime, sock, params.toRecipient, {
+    preferGroup: params.toIsGroup,
+  });
+  if (!dest.ok || !dest.jid) {
+    return { ok: false, summary: dest.error || 'Destination contact or group not found.' };
+  }
+
+  const src = await resolveChatAndMessageTarget(runtime, sock, {
+    chat: params.fromChat,
+    messageId: params.messageId,
+    query: params.query,
+    ctx: params.ctx,
+  });
+  if (!src.archived) {
+    return { ok: false, summary: `Could not find a message in ${src.label || 'that chat'} to forward.` };
+  }
+
+  const item = src.archived;
+  if (item.downloadPromise) await item.downloadPromise.catch(() => {});
+
+  try {
+    let sent: WAMessage | undefined;
+    if (item.mediaType !== 'text') {
+      let buf: Buffer | null = null;
+      let mimeType = item.mimeType || 'application/octet-stream';
+      if (item.mediaId) {
+        const read = readMediaBuffer(runtime.uid, item.mediaId);
+        if (read) {
+          buf = read.buffer;
+          mimeType = read.mimeType;
+        }
+      } else if (item.rawMsg) {
+        buf = await downloadBaileysBuffer(sock, item.rawMsg);
+      }
+      if (buf && buf.length > 0) {
+        const cap = (params.caption || item.caption || item.textContent || '').trim() || undefined;
+        const payload: AnyMessageContent =
+          item.mediaType === 'sticker'
+            ? { sticker: buf }
+            : buildMediaPayload(buf, item.mediaType, mimeType, cap);
+        sent = await sock.sendMessage(dest.jid, payload);
+      }
+    }
+
+    if (!sent) {
+      const textOut = (params.caption ? `${params.caption}\n\n` : '') + (item.textContent || item.caption || '');
+      if (!textOut.trim()) {
+        return { ok: false, summary: 'Selected message has no text or downloadable media to forward.' };
+      }
+      sent = await sock.sendMessage(dest.jid, { text: textOut.trim() });
+    }
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+    recordOutgoingMessageInArchive(runtime, dest.jid, dest.label || dest.jid, sent, item.textContent || '[Forwarded]', item.mediaType, item.caption);
+    return { ok: true, summary: `Forwarded ${item.mediaType} from ${item.senderName} to ${dest.label}.` };
+  } catch (err) {
+    return { ok: false, summary: `Forward failed: ${err instanceof Error ? err.message : 'Unknown error'}` };
+  }
+}
+
+async function inspectAndReadChatMediaAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    chat?: string;
+    messageId?: string;
+    query?: string;
+    prompt?: string;
+    ctx?: CommandExecutionContext;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!process.env.GEMINI_API_KEY) {
+    return { ok: false, summary: 'GEMINI_API_KEY is not configured in Settings > Secrets.' };
+  }
+
+  let buffer: Buffer | null = null;
+  let mimeType = 'image/jpeg';
+  let mediaType: VaultMediaType = 'text';
+  let fileNameHint = '';
+  let senderLabel = '';
+
+  // 1. Direct media attached to current message
+  if (sock && params.ctx?.rawMsg?.message && (!params.chat || params.chat === 'current') && !params.messageId && !params.query) {
+    const directDesc = detectMediaDescriptor(params.ctx.rawMsg.message);
+    if (directDesc.mediaType !== 'text') {
+      buffer = await downloadBaileysBuffer(sock, params.ctx.rawMsg);
+      mimeType = directDesc.mimeType;
+      mediaType = directDesc.mediaType;
+      fileNameHint = directDesc.caption || '';
+    } else {
+      const ctxInfo = extractContextInfo(params.ctx.rawMsg.message);
+      const qId = ctxInfo?.stanzaId;
+      const archived = qId ? runtime.messageArchive.get(qId) : undefined;
+      if (archived?.downloadPromise) await archived.downloadPromise.catch(() => {});
+      if (archived?.mediaId) {
+        const read = readMediaBuffer(runtime.uid, archived.mediaId);
+        if (read) {
+          buffer = read.buffer;
+          mimeType = read.mimeType;
+          mediaType = read.mediaType;
+          senderLabel = archived.senderName;
+        }
+      }
+      if (!buffer && ctxInfo?.quotedMessage) {
+        const qDesc = detectMediaDescriptor(ctxInfo.quotedMessage);
+        if (qDesc.mediaType !== 'text') {
+          buffer = await downloadBaileysBuffer(sock, {
+            key: { remoteJid: params.ctx.remoteJid || '', id: qId || makeId('med') },
+            message: ctxInfo.quotedMessage,
+          } as WAMessage);
+          mimeType = qDesc.mimeType;
+          mediaType = qDesc.mediaType;
+          fileNameHint = qDesc.caption || '';
+        }
+      }
+    }
+  }
+
+  // 2. Search archived messages in target/current chat (or specific messageId)
+  if (!buffer && sock) {
+    let targetJid = params.ctx?.remoteJid || '';
+    if (params.chat && !['current', 'this', 'here', 'this chat'].includes(params.chat.trim().toLowerCase())) {
+      const resolved = await resolveWhatsAppRecipient(runtime, sock, params.chat);
+      if (resolved.ok && resolved.jid) targetJid = resolved.jid;
+    }
+
+    const candidates = Array.from(runtime.messageArchive.values())
+      .reverse()
+      .filter((m) => m.mediaType !== 'text' && (!targetJid || m.remoteJid === targetJid));
+
+    const qLower = (params.query || '').trim().toLowerCase();
+    const matched = params.messageId
+      ? runtime.messageArchive.get(params.messageId)
+      : qLower
+        ? candidates.find(
+            (m) =>
+              m.mediaType.toLowerCase().includes(qLower) ||
+              (m.senderName || '').toLowerCase().includes(qLower) ||
+              (m.caption || '').toLowerCase().includes(qLower) ||
+              (m.mimeType || '').toLowerCase().includes(qLower)
+          ) || candidates[0]
+        : candidates[0];
+
+    if (matched) {
+      if (matched.downloadPromise) await matched.downloadPromise.catch(() => {});
+      if (matched.mediaId) {
+        const read = readMediaBuffer(runtime.uid, matched.mediaId);
+        if (read) {
+          buffer = read.buffer;
+          mimeType = read.mimeType;
+          mediaType = read.mediaType;
+          senderLabel = matched.senderName;
+          fileNameHint = matched.caption || '';
+        }
+      } else if (matched.rawMsg) {
+        buffer = await downloadBaileysBuffer(sock, matched.rawMsg);
+        mimeType = matched.mimeType || 'application/octet-stream';
+        mediaType = matched.mediaType;
+        senderLabel = matched.senderName;
+        fileNameHint = matched.caption || '';
+      }
+    }
+  }
+
+  if (!buffer || mediaType === 'text') {
+    return {
+      ok: false,
+      summary: 'No image, sticker, voice note, video, or document was found to inspect in that chat.',
+    };
+  }
+
+  if (buffer.length > 16 * 1024 * 1024) {
+    return { ok: false, summary: 'Media file exceeds the 16 MB inspection limit.' };
+  }
+
+  let cleanMime = mimeType.split(';')[0].trim().toLowerCase();
+  // Convert WebP stickers to PNG so Gemini inspects every sticker reliably
+  if (mediaType === 'sticker' || cleanMime === 'image/webp') {
+    const pngBuf = await convertStickerToPngBuffer(buffer);
+    if (pngBuf !== buffer) {
+      buffer = pngBuf;
+      cleanMime = 'image/png';
+    }
+  }
+
+  const question =
+    (params.prompt || '').trim() ||
+    (mediaType === 'audio'
+      ? 'Transcribe this audio/voice note word-for-word, then give a brief summary.'
+      : mediaType === 'sticker'
+        ? 'Describe this WhatsApp sticker clearly and read any text written inside it.'
+        : mediaType === 'document'
+          ? 'Read this document thoroughly, extract its key contents/text, and summarize it clearly.'
+          : 'Describe clearly what is shown or spoken in this media and read any visible text accurately.');
+
+  try {
+    // Plain-text / JSON / CSV / XML / Code documents
+    const isPlainTextDoc =
+      cleanMime.startsWith('text/') ||
+      ['application/json', 'application/xml', 'application/javascript', 'application/csv'].includes(cleanMime) ||
+      /\.(txt|md|csv|json|xml|log|js|ts|py|html|css)$/i.test(fileNameHint);
+
+    let contentsPayload: any;
+    if (isPlainTextDoc) {
+      const docText = buffer.toString('utf-8').slice(0, 60000);
+      contentsPayload = `${question}\n\nDocument (${fileNameHint || cleanMime}):\n${docText}`;
+    } else {
+      contentsPayload = {
+        parts: [
+          { inlineData: { mimeType: cleanMime || 'application/octet-stream', data: buffer.toString('base64') } },
+          { text: question },
+        ],
+      };
+    }
+
+    const resp = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: contentsPayload,
+      config: {
+        systemInstruction:
+          'You are inspecting WhatsApp media (sticker, photo, voice note, video, or document) for the account owner. Be accurate, thorough, and concise.',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const out = (resp.text ?? '').trim();
+    if (!out) return { ok: false, summary: 'Could not extract readable content from that media.' };
+    return {
+      ok: true,
+      summary: `${senderLabel ? `[From ${senderLabel}] ` : ''}${out}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Could not read ${mediaType}: ${err instanceof Error ? err.message : 'Unsupported format'}`,
+    };
+  }
+}
+
+async function runLiveWebSearchAction(queryOrUrl: string): Promise<{ ok: boolean; summary: string }> {
+  if (!process.env.GEMINI_API_KEY) {
+    return { ok: false, summary: 'GEMINI_API_KEY is not configured in Settings > Secrets.' };
+  }
+  const clean = queryOrUrl.trim();
+  if (!clean) return { ok: false, summary: 'Please provide a search query or URL.' };
+
+  const hasUrl = /https?:\/\/\S+/i.test(clean);
+  try {
+    const resp = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: clean,
+      config: {
+        systemInstruction:
+          'Provide accurate, up-to-date answers based on live Google Search or webpage context. Format cleanly for WhatsApp reading.',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        tools: hasUrl ? [{ urlContext: {} }] : [{ googleSearch: {} }],
+      },
+    });
+    const text = (resp.text ?? '').trim();
+    const chunks = resp.candidates?.[0]?.groundingMetadata?.groundingChunks as
+      | Array<{ web?: { uri?: string; title?: string } }>
+      | undefined;
+    const links = (chunks ?? [])
+      .map((c) => c.web)
+      .filter((w): w is { uri: string; title?: string } => Boolean(w?.uri))
+      .slice(0, 3);
+    const sourcesBlock =
+      links.length > 0
+        ? `\n\n*Sources:*\n${links.map((l) => `• ${l.title ? `${l.title}: ` : ''}${l.uri}`).join('\n')}`
+        : '';
+    return {
+      ok: true,
+      summary: `${text || 'No results found.'}${sourcesBlock}`.trim(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Web search failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+    };
+  }
+}
+
+async function sendLocationAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    recipient: string;
+    placeName?: string;
+    latitude?: number;
+    longitude?: number;
+    isGroup?: boolean;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const dest = await resolveWhatsAppRecipient(runtime, sock, params.recipient, {
+    preferGroup: params.isGroup,
+  });
+  if (!dest.ok || !dest.jid) {
+    return { ok: false, summary: dest.error || 'Recipient not found.' };
+  }
+
+  let lat = params.latitude;
+  let lng = params.longitude;
+  let displayName = params.placeName?.trim() || 'Shared Location';
+
+  if ((lat === undefined || lng === undefined) && params.placeName?.trim()) {
+    try {
+      const geoRes = await fetch(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(params.placeName.trim())}&count=1&language=en&format=json`,
+        { signal: AbortSignal.timeout(6000) }
+      );
+      const geo = (await geoRes.json()) as {
+        results?: Array<{ name: string; country?: string; latitude: number; longitude: number }>;
+      };
+      const first = geo.results?.[0];
+      if (first) {
+        lat = first.latitude;
+        lng = first.longitude;
+        displayName = `${first.name}${first.country ? `, ${first.country}` : ''}`;
+      }
+    } catch {
+      // ignore geocode error
+    }
+  }
+
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { ok: false, summary: `Could not resolve coordinates for "${params.placeName || 'location'}".` };
+  }
+
+  try {
+    const sent = await sock.sendMessage(dest.jid, {
+      location: {
+        degreesLatitude: lat,
+        degreesLongitude: lng,
+        name: displayName,
+        address: displayName,
+      },
+    });
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+    return { ok: true, summary: `Sent WhatsApp location pin (${displayName}) to ${dest.label}.` };
+  } catch (err) {
+    return { ok: false, summary: `Failed to send location: ${err instanceof Error ? err.message : 'Unknown error'}` };
+  }
+}
+
+async function sendContactCardAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    toRecipient: string;
+    contactQuery: string;
+    isGroup?: boolean;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  const dest = await resolveWhatsAppRecipient(runtime, sock, params.toRecipient, {
+    preferGroup: params.isGroup,
+  });
+  if (!dest.ok || !dest.jid) {
+    return { ok: false, summary: dest.error || 'Destination chat not found.' };
+  }
+  const shared = await resolveWhatsAppRecipient(runtime, sock, params.contactQuery, { preferGroup: false });
+  if (!shared.ok || !shared.jid || shared.jid.endsWith('@g.us')) {
+    return { ok: false, summary: shared.error || `Could not find individual contact "${params.contactQuery}".` };
+  }
+  const phone = normalizePhone(shared.jid.split('@')[0]);
+  const cleanName = (shared.label || `+${phone}`).replace(/\s*\(\+?\d+\)$/, '').trim() || `+${phone}`;
+  const vcard = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `FN:${cleanName}`,
+    `TEL;type=CELL;type=VOICE;waid=${phone}:+${phone}`,
+    'END:VCARD',
+  ].join('\n');
+
+  try {
+    const sent = await sock.sendMessage(dest.jid, {
+      contacts: {
+        displayName: cleanName,
+        contacts: [{ vcard }],
+      },
+    });
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+    return { ok: true, summary: `Sent contact card for ${cleanName} (+${phone}) to ${dest.label}.` };
+  } catch (err) {
+    return { ok: false, summary: `Failed to send contact card: ${err instanceof Error ? err.message : 'Unknown error'}` };
+  }
+}
+
+async function manageWhatsAppGroupAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    action:
+      | 'create'
+      | 'add_member'
+      | 'remove_member'
+      | 'promote_member'
+      | 'demote_member'
+      | 'rename'
+      | 'set_description'
+      | 'lock'
+      | 'unlock'
+      | 'get_invite_link'
+      | 'revoke_invite_link'
+      | 'join'
+      | 'leave';
+    group?: string;
+    value?: string;
+    members?: string[];
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+
+  const resolveMemberJids = async (queries: string[]): Promise<string[]> => {
+    const out: string[] = [];
+    for (const q of queries) {
+      const r = await resolveWhatsAppRecipient(runtime, sock, q, { preferGroup: false });
+      if (r.ok && r.jid && !r.jid.endsWith('@g.us')) {
+        out.push(r.jid);
+      }
+    }
+    return Array.from(new Set(out));
+  };
+
+  try {
+    if (params.action === 'create') {
+      const title = (params.value || params.group || 'New Group').trim().slice(0, 100);
+      const memberJids = await resolveMemberJids(params.members ?? []);
+      if (memberJids.length === 0) {
+        return { ok: false, summary: 'Provide at least one contact name or phone number to create a group.' };
+      }
+      const created = await sock.groupCreate(title, memberJids);
+      return {
+        ok: true,
+        summary: `Created WhatsApp group "${created.subject || title}" with ${memberJids.length} participant(s).`,
+      };
+    }
+
+    if (params.action === 'join') {
+      const rawLink = (params.value || params.group || '').trim();
+      const match = rawLink.match(/chat\.whatsapp\.com\/([A-Za-z0-9]+)/i);
+      const code = match ? match[1] : rawLink.replace(/^https?:\/\//i, '').trim();
+      if (!code) return { ok: false, summary: 'Provide a valid WhatsApp group invite link or code.' };
+      const joinedJid = await sock.groupAcceptInvite(code);
+      return { ok: true, summary: `Joined WhatsApp group${joinedJid ? ` (${joinedJid})` : ''}.` };
+    }
+
+    const groupRes = await resolveWhatsAppRecipient(runtime, sock, params.group || '', { preferGroup: true });
+    if (!groupRes.ok || !groupRes.jid || !groupRes.jid.endsWith('@g.us')) {
+      return { ok: false, summary: groupRes.error || 'Target WhatsApp group not found.' };
+    }
+    const gJid = groupRes.jid;
+
+    if (params.action === 'leave') {
+      await sock.groupLeave(gJid);
+      return { ok: true, summary: `Left ${groupRes.label}.` };
+    }
+    if (params.action === 'get_invite_link') {
+      const code = await sock.groupInviteCode(gJid);
+      return { ok: true, summary: `Invite link for ${groupRes.label}: https://chat.whatsapp.com/${code}` };
+    }
+    if (params.action === 'revoke_invite_link') {
+      const code = await sock.groupRevokeInvite(gJid);
+      return { ok: true, summary: `Reset invite link for ${groupRes.label}: https://chat.whatsapp.com/${code}` };
+    }
+    if (params.action === 'lock') {
+      await sock.groupSettingUpdate(gJid, 'announcement');
+      return { ok: true, summary: `Locked ${groupRes.label} (only admins can message).` };
+    }
+    if (params.action === 'unlock') {
+      await sock.groupSettingUpdate(gJid, 'not_announcement');
+      return { ok: true, summary: `Unlocked ${groupRes.label} (all members can message).` };
+    }
+    if (params.action === 'rename') {
+      if (!params.value?.trim()) return { ok: false, summary: 'Provide the new group name.' };
+      await sock.groupUpdateSubject(gJid, params.value.trim().slice(0, 100));
+      return { ok: true, summary: `Renamed ${groupRes.label} to "${params.value.trim().slice(0, 100)}".` };
+    }
+    if (params.action === 'set_description') {
+      await sock.groupUpdateDescription(gJid, (params.value || '').trim());
+      return { ok: true, summary: `Updated description for ${groupRes.label}.` };
+    }
+
+    const targets = await resolveMemberJids([
+      ...(params.members ?? []),
+      ...(params.value ? [params.value] : []),
+    ]);
+    if (targets.length === 0) {
+      return { ok: false, summary: 'Could not resolve the contact/phone number for this group action.' };
+    }
+    const opMap = {
+      add_member: 'add',
+      remove_member: 'remove',
+      promote_member: 'promote',
+      demote_member: 'demote',
+    } as const;
+    await sock.groupParticipantsUpdate(gJid, targets, opMap[params.action]);
+    return { ok: true, summary: `Executed ${params.action} for ${targets.length} contact(s) in ${groupRes.label}.` };
+  } catch (err) {
+    return {
+      ok: false,
+      summary: `Group action failed: ${err instanceof Error ? err.message : 'Admin permission may be required'}`,
+    };
+  }
+}
+
+async function manageWhatsAppAccountAction(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  params: {
+    action: 'check_number' | 'block' | 'unblock' | 'get_profile_pic' | 'get_bio' | 'set_bio' | 'set_name';
+    target?: string;
+    value?: string;
+    replyToJid?: string;
+  }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!sock || runtime.status !== 'connected') {
+    return { ok: false, summary: 'WhatsApp is not linked right now.' };
+  }
+  try {
+    if (params.action === 'set_bio') {
+      const bio = (params.value || params.target || '').trim();
+      if (!bio) return { ok: false, summary: 'Provide the About/bio text to set.' };
+      await sock.updateProfileStatus(bio.slice(0, 139));
+      return { ok: true, summary: `Updated your WhatsApp About bio to: "${bio.slice(0, 139)}"` };
+    }
+    if (params.action === 'set_name') {
+      const name = (params.value || params.target || '').trim();
+      if (!name) return { ok: false, summary: 'Provide the new display name to set.' };
+      await sock.updateProfileName(name.slice(0, 50));
+      runtime.accountName = name.slice(0, 50);
+      return { ok: true, summary: `Updated your WhatsApp profile display name to: "${name.slice(0, 50)}"` };
+    }
+    if (params.action === 'check_number') {
+      const digits = normalizePhone(params.target || params.value);
+      if (digits.length < 7 || digits.length > 15) {
+        return { ok: false, summary: 'Provide a valid phone number with country code.' };
+      }
+      const res = await sock.onWhatsApp(`${digits}@s.whatsapp.net`);
+      const match = res?.[0];
+      return {
+        ok: true,
+        summary: match?.exists
+          ? `+${digits} is on WhatsApp (JID: ${match.jid}).`
+          : `+${digits} is NOT registered on WhatsApp.`,
+      };
+    }
+
+    const resolved = await resolveWhatsAppRecipient(runtime, sock, params.target || '');
+    if (!resolved.ok || !resolved.jid) {
+      return { ok: false, summary: resolved.error || 'Target contact/group not found.' };
+    }
+
+    if (params.action === 'block' || params.action === 'unblock') {
+      if (resolved.jid.endsWith('@g.us')) {
+        return { ok: false, summary: 'Cannot block/unblock a group — specify an individual contact or phone number.' };
+      }
+      await sock.updateBlockStatus(resolved.jid, params.action);
+      return { ok: true, summary: `${params.action === 'block' ? 'Blocked' : 'Unblocked'} ${resolved.label}.` };
+    }
+    if (params.action === 'get_bio') {
+      const statusRes = await sock.fetchStatus(resolved.jid).catch(() => undefined);
+      const bio = (statusRes?.[0] as { status?: string } | undefined)?.status;
+      return {
+        ok: true,
+        summary: bio ? `${resolved.label}'s About bio: "${bio}"` : `No About bio visible for ${resolved.label} (privacy hidden or empty).`,
+      };
+    }
+    if (params.action === 'get_profile_pic') {
+      const url = await sock.profilePictureUrl(resolved.jid, 'image').catch(() => '');
+      if (!url) return { ok: false, summary: `Profile photo for ${resolved.label} is hidden or unavailable.` };
+      if (params.replyToJid) {
+        const imgRes = await fetch(url);
+        if (imgRes.ok) {
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          await sendMediaOrTextToJid(runtime, sock, params.replyToJid, {
+            image: buf,
+            caption: `🖼️ Profile photo for ${resolved.label}`,
+          });
+        }
+      }
+      return { ok: true, summary: `Fetched profile photo for ${resolved.label}.` };
+    }
+    return { ok: false, summary: 'Unsupported account action.' };
+  } catch (err) {
+    return { ok: false, summary: `Action failed: ${err instanceof Error ? err.message : 'Unknown error'}` };
   }
 }
 
@@ -1920,12 +3139,34 @@ async function postWhatsAppStatusAction(
     mediaType?: VaultMediaType;
     mimeType?: string;
     vaultMediaId?: string;
+    privacyMode?: StatusPrivacyMode;
+    privacyContacts?: string[];
   }
 ): Promise<{ ok: boolean; summary: string }> {
   if (!sock || runtime.status !== 'connected') {
     return { ok: false, summary: 'WhatsApp is not linked right now. Link your WhatsApp first.' };
   }
-  const statusJidList = await collectStatusRecipientJids(runtime, sock);
+  const { jids: statusJidList, appliedMode, matchedLabels } = await collectStatusRecipientJids(
+    runtime,
+    sock,
+    {
+      privacyMode: params.privacyMode,
+      privacyContacts: params.privacyContacts,
+    }
+  );
+  if (appliedMode === 'only_share_with' && matchedLabels.length === 0) {
+    return {
+      ok: false,
+      summary: 'No matching contacts found for "Only share with...". Specify valid contact names or phone numbers.',
+    };
+  }
+  const privacyNote =
+    appliedMode === 'only_share_with'
+      ? `only shared with ${matchedLabels.join(', ')}`
+      : appliedMode === 'exclude_contacts' && matchedLabels.length > 0
+        ? `shared with ${statusJidList.length} contacts (except: ${matchedLabels.join(', ')})`
+        : `shared with ${statusJidList.length} contacts`;
+
   const text = (params.text || '').trim();
 
   let mediaBuffer: Buffer | null = params.mediaBuffer ?? null;
@@ -2024,10 +3265,11 @@ async function postWhatsAppStatusAction(
         statusJidList,
         mediaUploadTimeoutMs: 60000,
       });
+      recordOutgoingMessageInArchive(runtime, 'status@broadcast', 'My Status', sent, text || `[Status ${mediaType}]`, mediaType, text);
       if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
       return {
         ok: true,
-        summary: `Uploaded ${mediaType} to your WhatsApp Status${text ? ` with caption "${text}"` : ''} (shared with ${statusJidList.length} contacts).`,
+        summary: `Uploaded ${mediaType} to your WhatsApp Status${text ? ` with caption "${text}"` : ''} (${privacyNote}).`,
       };
     }
 
@@ -2054,10 +3296,11 @@ async function postWhatsAppStatusAction(
         font: 1,
       }
     );
+    recordOutgoingMessageInArchive(runtime, 'status@broadcast', 'My Status', sent, text.slice(0, 700), 'text');
     if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
     return {
       ok: true,
-      summary: `Posted text WhatsApp Status: "${text.slice(0, 120)}" (shared with ${statusJidList.length} contacts).`,
+      summary: `Posted text WhatsApp Status: "${text.slice(0, 120)}" (${privacyNote}).`,
     };
   } catch (err) {
     return {
@@ -2083,6 +3326,28 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'list_chats',
+    description:
+      'List recent 1-on-1 personal DM chats and WhatsApp group chats with their names, chat IDs, and latest message previews.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Optional contact or group name filter.',
+        },
+        only_dms: {
+          type: Type.BOOLEAN,
+          description: 'Optional filter for 1-on-1 direct message chats only.',
+        },
+        only_groups: {
+          type: Type.BOOLEAN,
+          description: 'Optional filter for group chats only.',
+        },
+      },
+    },
+  },
+  {
     name: 'list_groups',
     description:
       'List joined WhatsApp group chats with their exact group names and JIDs.',
@@ -2094,6 +3359,25 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
           description: 'Optional group name filter.',
         },
       },
+    },
+  },
+  {
+    name: 'get_chat_messages',
+    description:
+      'Read recent message history from ANY WhatsApp chat — works for BOTH 1-on-1 personal DM chats and Group chats! Shows message IDs, sender, media type (text, image, sticker, audio, video, document), and message text.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        chat: {
+          type: Type.STRING,
+          description: 'Contact name, phone number, group name, or JID (or "current" for this chat).',
+        },
+        limit: {
+          type: Type.NUMBER,
+          description: 'How many recent messages to return (default 20, max 40).',
+        },
+      },
+      required: ['chat'],
     },
   },
   {
@@ -2112,9 +3396,35 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'read_chat_media',
+    description:
+      'Inspect, read, or transcribe any sticker, photo/image, voice note/audio, video, or PDF/text document in the current chat or any DM/group chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        chat: {
+          type: Type.STRING,
+          description: 'Contact name, group name, phone number, or "current" for this Self-Chat (default: current).',
+        },
+        message_id: {
+          type: Type.STRING,
+          description: 'Optional exact message ID from get_chat_messages.',
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Optional media type or sender filter (e.g. "sticker", "audio", "pdf", "John").',
+        },
+        prompt: {
+          type: Type.STRING,
+          description: 'What to answer, transcribe, or extract from the media.',
+        },
+      },
+    },
+  },
+  {
     name: 'send_whatsapp_message',
     description:
-      'Send an exact WhatsApp message to a contact or group chat, optionally quoting/replying to a specific message in that chat or attaching a reaction GIF.',
+      'Send an exact WhatsApp text, voice note, or reaction GIF message to any contact or group chat, optionally quote-replying to a specific message.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -2132,24 +3442,166 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
         },
         reply_to_sender_or_text: {
           type: Type.STRING,
-          description: 'Optional sender name or snippet of the message to quote-reply to in that group/chat.',
+          description: 'Optional sender name or snippet of the message to quote-reply to in that chat.',
         },
         reply_to_message_id: {
           type: Type.STRING,
-          description: 'Optional exact message ID from get_group_recent_messages to quote-reply to.',
+          description: 'Optional exact message ID from get_chat_messages to quote-reply to.',
         },
         gif_reaction: {
           type: Type.STRING,
           description: 'Optional animated GIF tag (e.g. hug, dance, celebrate, laugh) to attach with the message.',
+        },
+        as_voice_note: {
+          type: Type.BOOLEAN,
+          description: 'Set true to send the message as a WhatsApp voice note (PTT audio) instead of text.',
+        },
+        mention_all: {
+          type: Type.BOOLEAN,
+          description: 'Set true in a group chat to silently mention/notify all members.',
         },
       },
       required: ['recipient', 'message'],
     },
   },
   {
+    name: 'forward_whatsapp_message',
+    description:
+      'Forward or copy a message or media item (photo, video, sticker, voice note, document) from one chat to another contact or group.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        from_chat: {
+          type: Type.STRING,
+          description: 'Source chat name, phone, group, or "current" (default: current).',
+        },
+        message_id: {
+          type: Type.STRING,
+          description: 'Optional message ID from get_chat_messages.',
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Optional snippet, sender, or media type to locate the message.',
+        },
+        to_recipient: {
+          type: Type.STRING,
+          description: 'Destination contact name, phone number, or group name.',
+        },
+        to_is_group: {
+          type: Type.BOOLEAN,
+          description: 'Set true if destination is a group chat.',
+        },
+        caption: {
+          type: Type.STRING,
+          description: 'Optional caption or note to include.',
+        },
+      },
+      required: ['to_recipient'],
+    },
+  },
+  {
+    name: 'delete_whatsapp_message',
+    description:
+      'Delete / unsend an already-sent WhatsApp message (for everyone or for me only) in any DM chat, group chat, or status@broadcast.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        chat: {
+          type: Type.STRING,
+          description: 'Contact name, group name, "status@broadcast", or "current" (default: current).',
+        },
+        message_id: {
+          type: Type.STRING,
+          description: 'Optional exact message ID from get_chat_messages.',
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Optional text snippet or sender to match the message to delete (defaults to latest sent message in that chat).',
+        },
+        for_me_only: {
+          type: Type.BOOLEAN,
+          description: 'Set true to delete only from owner device instead of unsending for everyone.',
+        },
+      },
+    },
+  },
+  {
+    name: 'edit_whatsapp_message',
+    description:
+      'Edit an already-sent text message in any WhatsApp DM or group chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        chat: {
+          type: Type.STRING,
+          description: 'Contact name, group name, or "current" (default: current).',
+        },
+        new_text: {
+          type: Type.STRING,
+          description: 'The updated message text.',
+        },
+        message_id: {
+          type: Type.STRING,
+          description: 'Optional message ID from get_chat_messages.',
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Optional snippet of the original message to edit (defaults to latest sent message).',
+        },
+      },
+      required: ['new_text'],
+    },
+  },
+  {
+    name: 'react_whatsapp_message',
+    description:
+      'React with an emoji (e.g. ❤️, 😂, 🔥, 👍) or remove reaction ("") on any message in a DM or group chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        chat: {
+          type: Type.STRING,
+          description: 'Contact name, group name, or "current".',
+        },
+        emoji: {
+          type: Type.STRING,
+          description: 'Single emoji reaction, or empty string "" to remove reaction.',
+        },
+        message_id: {
+          type: Type.STRING,
+          description: 'Optional message ID.',
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Optional sender or text snippet of the target message.',
+        },
+      },
+      required: ['emoji'],
+    },
+  },
+  {
+    name: 'manage_whatsapp_chat',
+    description:
+      'Archive/unarchive, pin/unpin, mute/unmute, or mark read/unread any DM or group chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        chat: {
+          type: Type.STRING,
+          description: 'Contact name, phone number, group name, or JID.',
+        },
+        action: {
+          type: Type.STRING,
+          description: 'One of: archive, unarchive, pin, unpin, mute_8h, mute_1w, unmute, mark_read, mark_unread.',
+        },
+      },
+      required: ['chat', 'action'],
+    },
+  },
+  {
     name: 'post_whatsapp_status',
     description:
-      'Post a WhatsApp Status update — supports text statuses OR uploading an attached, quoted, recently-sent, or Vault picture/video.',
+      'Post a WhatsApp Status (text, picture, or video) with full WhatsApp privacy control (all_contacts, only_share_with, or exclude_contacts).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -2161,7 +3613,173 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
           type: Type.STRING,
           description: 'Optional 6-digit hex background color like #0D9488 for text status.',
         },
+        privacy_mode: {
+          type: Type.STRING,
+          description: 'Status audience: "all_contacts", "only_share_with", or "exclude_contacts" (My contacts except...).',
+        },
+        privacy_contacts: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'List of contact names or phone numbers to include (for only_share_with) or exclude (for exclude_contacts).',
+        },
       },
+    },
+  },
+  {
+    name: 'list_recent_statuses',
+    description:
+      'List recent WhatsApp Status updates posted by your contacts.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Optional contact name filter.',
+        },
+      },
+    },
+  },
+  {
+    name: 'reply_to_status',
+    description:
+      'Send a reply directly to a contact’s WhatsApp Status update.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        contact: {
+          type: Type.STRING,
+          description: 'Contact name or phone number whose status to reply to.',
+        },
+        message: {
+          type: Type.STRING,
+          description: 'Exact reply text.',
+        },
+      },
+      required: ['contact', 'message'],
+    },
+  },
+  {
+    name: 'send_whatsapp_poll',
+    description:
+      'Create and send a live interactive WhatsApp poll to any contact or group chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        recipient: {
+          type: Type.STRING,
+          description: 'Contact name, group name, or "current" (default: current).',
+        },
+        question: {
+          type: Type.STRING,
+          description: 'Poll question.',
+        },
+        options: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: '2 to 12 poll option choices.',
+        },
+        is_group: {
+          type: Type.BOOLEAN,
+          description: 'Set true for group chat.',
+        },
+      },
+      required: ['question', 'options'],
+    },
+  },
+  {
+    name: 'send_whatsapp_location',
+    description:
+      'Send a WhatsApp map location pin to any contact or group chat by place name or latitude/longitude.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        recipient: {
+          type: Type.STRING,
+          description: 'Contact name, group name, or "current".',
+        },
+        place_name: {
+          type: Type.STRING,
+          description: 'Place or city name to geocode and pin (e.g. "Victoria Island Lagos").',
+        },
+        latitude: { type: Type.NUMBER, description: 'Optional explicit latitude.' },
+        longitude: { type: Type.NUMBER, description: 'Optional explicit longitude.' },
+        is_group: { type: Type.BOOLEAN, description: 'Set true for group chat.' },
+      },
+      required: ['recipient'],
+    },
+  },
+  {
+    name: 'send_whatsapp_contact',
+    description:
+      'Share a real WhatsApp contact card (vCard) of a saved contact or phone number to any chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        to_recipient: {
+          type: Type.STRING,
+          description: 'Chat/contact/group receiving the contact card.',
+        },
+        contact_to_share: {
+          type: Type.STRING,
+          description: 'Name or phone number of the person whose contact card you want to share.',
+        },
+        to_is_group: { type: Type.BOOLEAN, description: 'Set true if destination is a group.' },
+      },
+      required: ['to_recipient', 'contact_to_share'],
+    },
+  },
+  {
+    name: 'manage_whatsapp_group',
+    description:
+      'Perform native WhatsApp group management: create group, add/remove/promote/demote members, rename, update description, lock/unlock, get/revoke invite link, join via link, or leave group.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: 'One of: create, add_member, remove_member, promote_member, demote_member, rename, set_description, lock, unlock, get_invite_link, revoke_invite_link, join, leave.',
+        },
+        group: { type: Type.STRING, description: 'Group name or JID (or new title when creating).' },
+        value: { type: Type.STRING, description: 'New title, description, member name/phone, or invite URL.' },
+        members: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Contact names or phone numbers (for create/add/remove/promote/demote).',
+        },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'manage_whatsapp_account',
+    description:
+      'Check if a phone number is on WhatsApp, block/unblock a contact, fetch a user profile picture or About bio, or update the owner’s own WhatsApp display name or About bio.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: 'One of: check_number, block, unblock, get_profile_pic, get_bio, set_bio, set_name.',
+        },
+        target: { type: Type.STRING, description: 'Contact name, phone number, or group.' },
+        value: { type: Type.STRING, description: 'New bio or display name when using set_bio / set_name.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'web_search',
+    description:
+      'Search the live internet with Google Search or read any webpage URL in real time (live news, sports scores, facts, articles, links).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Search query or URL (https://...) with question.',
+        },
+      },
+      required: ['query'],
     },
   },
   {
@@ -2190,7 +3808,7 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'update_bot_settings',
     description:
-      'Update bot controls such as public/private mode, auto-reply toggle, status view/react, or AFK away message.',
+      'Update bot controls such as public/private mode, auto-reply toggle, status view/react, AFK away message, or default status privacy.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -2214,19 +3832,28 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
           type: Type.STRING,
           description: 'Set AFK away auto-message, or "off" to clear AFK.',
         },
+        status_privacy_mode: {
+          type: Type.STRING,
+          description: 'Default status privacy: "all_contacts", "only_share_with", or "exclude_contacts".',
+        },
+        status_privacy_contacts: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Default contact names/phones for status privacy.',
+        },
       },
     },
   },
   {
     name: 'run_bot_command',
     description:
-      'Execute any built-in bot command/tool such as hug, pat, slap, dance, gif, joke, dice, flip, rps, slot, weather, crypto, currency, calc, time, wiki, bible, poll, qr, tts, vault, status, alive, menu.',
+      'Execute any built-in bot command/tool such as hug, kiss, cuddle, laugh, blush, dance, slap, gif, joke, dice, flip, rps, slot, weather, crypto, currency, calc, time, wiki, bible, qr, tts, vault, status, alive, menu.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         command_text: {
           type: Type.STRING,
-          description: 'Command with arguments, e.g. "!hug", "!gif celebrate", "!dice", "!joke", "!weather Lagos", "!poll Lunch? | Pizza | Tacos".',
+          description: 'Command with arguments, e.g. "!hug", "!gif celebrate", "!dice", "!joke", "!weather Lagos".',
         },
       },
       required: ['command_text'],
@@ -2262,9 +3889,37 @@ async function runOwnerAssistantChat(
       parts: [{ text: m.text.slice(0, 600) }],
     }));
 
+  // If the owner directly attached an image/sticker/voice note/audio/PDF with this message, attach it inline
+  const initialUserParts: any[] = [{ text: userMessage }];
+  if (ctx?.sock && ctx.rawMsg?.message) {
+    const desc = detectMediaDescriptor(ctx.rawMsg.message);
+    if (desc.mediaType !== 'text' && desc.mediaType !== 'video' && (!desc.fileLength || desc.fileLength <= 10 * 1024 * 1024)) {
+      try {
+        let buf = await downloadBaileysBuffer(ctx.sock, ctx.rawMsg);
+        if (buf && buf.length > 0 && buf.length <= 10 * 1024 * 1024) {
+          let mime = desc.mimeType.split(';')[0].trim().toLowerCase();
+          if (desc.mediaType === 'sticker' || mime === 'image/webp') {
+            const png = await convertStickerToPngBuffer(buf);
+            if (png !== buf) {
+              buf = png;
+              mime = 'image/png';
+            }
+          }
+          if (mime.startsWith('text/') || ['application/json', 'application/csv'].includes(mime)) {
+            initialUserParts.push({ text: `\n[Attached file content]:\n${buf.toString('utf-8').slice(0, 20000)}` });
+          } else {
+            initialUserParts.unshift({ inlineData: { mimeType: mime || 'application/octet-stream', data: buf.toString('base64') } });
+          }
+        }
+      } catch {
+        // Non-fatal direct media inline fallback; read_chat_media tool still handles it
+      }
+    }
+  }
+
   const contents: Array<{ role: 'user' | 'model'; parts: any[] }> = [
     ...historyTurns,
-    { role: 'user', parts: [{ text: userMessage }] },
+    { role: 'user', parts: initialUserParts },
   ];
 
   const contactsPreview = Array.from(runtime.contacts)
@@ -2273,16 +3928,22 @@ async function runOwnerAssistantChat(
     .join(', ');
 
   const systemInstruction = [
-    `You are ${runtime.config.botName}, the owner's personal WhatsApp AI assistant.`,
+    `You are ${runtime.config.botName}, the owner's personal WhatsApp AI assistant with full control over their WhatsApp account.`,
     'You are chatting DIRECTLY with the account owner (NOT replying to an external contact).',
-    'You can do almost anything for the owner: answer any question, chat naturally, send WhatsApp messages or replies into DM chats and GROUP chats, post text/photo/video WhatsApp Status updates, schedule messages/reminders, toggle bot settings, and run fun GIF reactions/games/tools.',
+    'CAPABILITIES — You CAN do almost everything on WhatsApp and live web search:',
+    '- Send messages, voice notes (as_voice_note=true), polls, locations, contact cards (vCards), and moving animated reaction GIFs to DMs or Groups.',
+    '- Delete/unsend sent messages (delete_whatsapp_message), edit sent messages (edit_whatsapp_message), react with emojis (react_whatsapp_message), forward messages/media (forward_whatsapp_message), and archive/pin/mute/mark-unread chats (manage_whatsapp_chat).',
+    '- Read BOTH personal 1-on-1 DM chat history AND group chat history (list_chats, get_chat_messages, get_group_recent_messages).',
+    '- Inspect and read stickers, photos, voice notes/audio, videos, and PDF/text documents (read_chat_media).',
+    '- Post text, photo, or video WhatsApp Statuses WITH custom privacy filters: All Contacts, Only Share With, or Everyone Except (post_whatsapp_status with privacy_mode + privacy_contacts), plus view/reply to contacts’ statuses (list_recent_statuses, reply_to_status).',
+    '- Create and manage WhatsApp groups (create, add/remove/promote/demote, rename, lock/unlock, invite links, join, leave via manage_whatsapp_group) and account settings (check numbers, block/unblock, fetch/set bio, profile pic, display name via manage_whatsapp_account).',
+    '- Search the live web and read webpages in real time (web_search).',
+    '- Execute all fun/game/GIF reaction commands (run_bot_command sends real moving MP4/gifPlayback animated GIFs directly on WhatsApp!).',
     'CRITICAL RULES:',
-    '- VERBATIM MESSAGE RULE: Whenever the owner tells you what to send or reply to someone or to a group chat (e.g. "tell Tech Group I am on my way" or "reply to John in Family group saying Call me at 6"), call send_whatsapp_message with the owner’s EXACT wording unchanged. Never paraphrase, shorten, reword, or add fluff unless the owner explicitly asks you to draft/write a message.',
-    '- For group chats: call list_groups if you need the exact group name, and call get_group_recent_messages if the owner asks to reply to someone specific in that group, then call send_whatsapp_message with is_group=true and reply_to_message_id or reply_to_sender_or_text.',
-    '- Whenever the owner asks you to upload/post a picture, video, or text to their WhatsApp status, call post_whatsapp_status (it automatically grabs an attached, quoted, or recently-sent picture/video!).',
-    '- Whenever the owner asks for a GIF, reaction (hug, dance, slap, laugh, etc.), game (dice, flip, rps, slot), joke, roast, weather, crypto, currency, poll, or vault, call run_bot_command so the real animated GIF / live action executes!',
-    '- Never claim you sent a message or posted a status unless the tool succeeded.',
-    `- Current Bot Mode: ${(runtime.config.botMode || 'public').toUpperCase()} | Auto-Reply: ${runtime.config.automationEnabled ? 'Active' : 'Paused'} | Prefix: ${prefix}`,
+    '- VERBATIM MESSAGE RULE: Whenever the owner tells you what to send or reply to someone or to a group chat (e.g. "tell Tech Group I am on my way" or "reply to John in Family group saying Call me at 6"), call send_whatsapp_message with the owner’s EXACT wording unchanged. Never paraphrase or alter the owner’s words unless explicitly asked to compose/draft.',
+    '- Never tell the user you lack WhatsApp capabilities listed above (deleting/editing messages, reading DM history, reading stickers/audio/PDFs, sending real animated GIFs on WhatsApp, applying status privacy filters, or live web search) — USE the tools! Only external non-WhatsApp phone apps (banking, Instagram, phone OS settings) are outside WhatsApp.',
+    '- Never claim you sent, edited, deleted, or posted anything unless the tool succeeded.',
+    `- Current Bot Mode: ${(runtime.config.botMode || 'public').toUpperCase()} | Auto-Reply: ${runtime.config.automationEnabled ? 'Active' : 'Paused'} | Status Privacy Default: ${runtime.statusPrivacyMode}${runtime.statusPrivacyContacts.length ? ` (${runtime.statusPrivacyContacts.join(', ')})` : ''} | Prefix: ${prefix}`,
     contactsPreview ? `- Saved Contacts: ${contactsPreview}` : '',
   ]
     .filter(Boolean)
@@ -2294,7 +3955,7 @@ async function runOwnerAssistantChat(
   const actionsTaken: string[] = [];
 
   try {
-    for (let step = 0; step < 5; step++) {
+    for (let step = 0; step < 6; step++) {
       const resp = await ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
         contents,
@@ -2337,8 +3998,57 @@ async function runOwnerAssistantChat(
           }
           const matches = Array.from(combined.values())
             .filter((c) => !q || c.name.toLowerCase().includes(q) || c.phone.includes(normalizePhone(q)))
-            .slice(0, 25);
+            .slice(0, 30);
           output = { ok: true, count: matches.length, contacts: matches };
+        } else if (call.name === 'list_chats') {
+          const q = String(args.query || '').trim().toLowerCase();
+          const onlyDms = Boolean(args.only_dms);
+          const onlyGroups = Boolean(args.only_groups);
+          const chatMap = new Map<string, { chat_id: string; name: string; is_group: boolean; last_message: string; last_timestamp: string }>();
+
+          for (const ch of runtime.knownChats.values()) {
+            chatMap.set(ch.id, {
+              chat_id: ch.id,
+              name: ch.name || ch.id,
+              is_group: ch.isGroup,
+              last_message: ch.lastMessage || '',
+              last_timestamp: ch.lastTimestamp || '',
+            });
+          }
+          for (const m of runtime.messageArchive.values()) {
+            const prev = chatMap.get(m.remoteJid);
+            chatMap.set(m.remoteJid, {
+              chat_id: m.remoteJid,
+              name: prev?.name && !prev.name.includes('@') ? prev.name : m.isGroup ? prev?.name || m.remoteJid : m.senderName,
+              is_group: m.isGroup,
+              last_message: (m.textContent || m.caption || `[${m.mediaType}]`).slice(0, 120),
+              last_timestamp: m.timestamp,
+            });
+          }
+          if (ctx?.sock && runtime.status === 'connected') {
+            try {
+              const groups = await ctx.sock.groupFetchAllParticipating();
+              for (const g of Object.values(groups)) {
+                const prev = chatMap.get(g.id);
+                chatMap.set(g.id, {
+                  chat_id: g.id,
+                  name: g.subject || g.id,
+                  is_group: true,
+                  last_message: prev?.last_message || '',
+                  last_timestamp: prev?.last_timestamp || '',
+                });
+              }
+            } catch {
+              // Non-fatal
+            }
+          }
+          const list = Array.from(chatMap.values())
+            .filter((c) => c.chat_id !== 'status@broadcast')
+            .filter((c) => (!onlyDms || !c.is_group) && (!onlyGroups || c.is_group))
+            .filter((c) => !q || c.name.toLowerCase().includes(q) || c.chat_id.toLowerCase().includes(q))
+            .sort((a, b) => (b.last_timestamp || '').localeCompare(a.last_timestamp || ''))
+            .slice(0, 30);
+          output = { ok: true, count: list.length, chats: list };
         } else if (call.name === 'list_groups') {
           if (!ctx?.sock || runtime.status !== 'connected') {
             output = { ok: false, error: 'WhatsApp is not linked.' };
@@ -2359,35 +4069,65 @@ async function runOwnerAssistantChat(
               output = { ok: false, error: err instanceof Error ? err.message : 'Failed to list groups.' };
             }
           }
-        } else if (call.name === 'get_group_recent_messages') {
+        } else if (call.name === 'get_chat_messages' || call.name === 'get_group_recent_messages') {
           if (!ctx?.sock || runtime.status !== 'connected') {
             output = { ok: false, error: 'WhatsApp is not linked.' };
           } else {
-            const groupQuery = String(args.group || '');
-            const resolved = await resolveWhatsAppRecipient(runtime, ctx.sock, groupQuery, {
-              preferGroup: true,
-            });
-            if (!resolved.ok || !resolved.jid) {
-              output = { ok: false, error: resolved.error || 'Group not found.' };
+            const rawTarget = String(args.chat || args.group || '');
+            const isGroupCall = call.name === 'get_group_recent_messages';
+            const limit = Math.min(40, Math.max(1, Number(args.limit) || 20));
+            const targetJid =
+              !rawTarget || ['current', 'this', 'here'].includes(rawTarget.trim().toLowerCase())
+                ? ctx.remoteJid
+                : (await resolveWhatsAppRecipient(runtime, ctx.sock, rawTarget, { preferGroup: isGroupCall })).jid;
+
+            if (!targetJid) {
+              output = { ok: false, error: `Could not find chat or group "${rawTarget}".` };
             } else {
               const archivedList = Array.from(runtime.messageArchive.values())
-                .filter((m) => m.remoteJid === resolved.jid)
-                .slice(-15)
+                .filter((m) => m.remoteJid === targetJid)
+                .slice(-limit)
                 .map((m) => ({
                   message_id: m.id,
-                  sender: m.senderName,
+                  sender: m.fromMe ? 'You' : m.senderName,
                   from_me: m.fromMe,
-                  text: (m.textContent || m.caption || `[${m.mediaType}]`).slice(0, 240),
+                  media_type: m.mediaType,
+                  text: (m.textContent || m.caption || `[${m.mediaType}]`).slice(0, 300),
                   timestamp: m.timestamp,
                 }));
+
+              // Fallback to conversation memory if messageArchive has fewer items
+              const memKey = canonicalThreadKey(targetJid);
+              const memList = archivedList.length > 0
+                ? []
+                : (runtime.memory[memKey] ?? []).slice(-limit).map((m) => ({
+                    message_id: m.id,
+                    sender: m.role === 'contact' ? rawTarget : 'You/Bot',
+                    from_me: m.role !== 'contact',
+                    media_type: 'text',
+                    text: m.text.slice(0, 300),
+                    timestamp: m.timestamp,
+                  }));
+
+              const messages = archivedList.length > 0 ? archivedList : memList;
               output = {
                 ok: true,
-                group: resolved.label,
-                jid: resolved.jid,
-                messages: archivedList,
+                jid: targetJid,
+                count: messages.length,
+                messages,
               };
             }
           }
+        } else if (call.name === 'read_chat_media') {
+          const res = await inspectAndReadChatMediaAction(runtime, ctx?.sock, {
+            chat: typeof args.chat === 'string' ? args.chat : undefined,
+            messageId: typeof args.message_id === 'string' ? args.message_id : undefined,
+            query: typeof args.query === 'string' ? args.query : undefined,
+            prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+            ctx,
+          });
+          if (res.ok) actionsTaken.push('read_media');
+          output = { ok: res.ok, summary: res.summary };
         } else if (call.name === 'send_whatsapp_message') {
           const res = await sendWhatsAppMessageAction(
             runtime,
@@ -2400,18 +4140,193 @@ async function runOwnerAssistantChat(
               replyToQuery:
                 typeof args.reply_to_sender_or_text === 'string' ? args.reply_to_sender_or_text : undefined,
               gifReaction: typeof args.gif_reaction === 'string' ? args.gif_reaction : undefined,
+              asVoiceNote: Boolean(args.as_voice_note),
+              mentionAll: Boolean(args.mention_all),
             }
           );
           if (res.ok) actionsTaken.push('sent_message');
+          output = { ok: res.ok, summary: res.summary, message_id: res.messageId };
+        } else if (call.name === 'forward_whatsapp_message') {
+          const res = await forwardWhatsAppMessageAction(runtime, ctx?.sock, {
+            fromChat: typeof args.from_chat === 'string' ? args.from_chat : undefined,
+            messageId: typeof args.message_id === 'string' ? args.message_id : undefined,
+            query: typeof args.query === 'string' ? args.query : undefined,
+            toRecipient: String(args.to_recipient || ''),
+            toIsGroup: Boolean(args.to_is_group),
+            caption: typeof args.caption === 'string' ? args.caption : undefined,
+            ctx,
+          });
+          if (res.ok) actionsTaken.push('forwarded_message');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'delete_whatsapp_message') {
+          const res = await deleteWhatsAppMessageAction(runtime, ctx?.sock, {
+            chat: typeof args.chat === 'string' ? args.chat : undefined,
+            messageId: typeof args.message_id === 'string' ? args.message_id : undefined,
+            query: typeof args.query === 'string' ? args.query : undefined,
+            forMeOnly: Boolean(args.for_me_only),
+            ctx,
+          });
+          if (res.ok) actionsTaken.push('deleted_message');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'edit_whatsapp_message') {
+          const res = await editWhatsAppMessageAction(runtime, ctx?.sock, {
+            chat: typeof args.chat === 'string' ? args.chat : undefined,
+            messageId: typeof args.message_id === 'string' ? args.message_id : undefined,
+            query: typeof args.query === 'string' ? args.query : undefined,
+            newText: String(args.new_text || ''),
+            ctx,
+          });
+          if (res.ok) actionsTaken.push('edited_message');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'react_whatsapp_message') {
+          const res = await reactWhatsAppMessageAction(runtime, ctx?.sock, {
+            chat: typeof args.chat === 'string' ? args.chat : undefined,
+            messageId: typeof args.message_id === 'string' ? args.message_id : undefined,
+            query: typeof args.query === 'string' ? args.query : undefined,
+            emoji: String(args.emoji ?? ''),
+            ctx,
+          });
+          if (res.ok) actionsTaken.push('reacted_message');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'manage_whatsapp_chat') {
+          const res = await manageWhatsAppChatAction(runtime, ctx?.sock, {
+            chat: typeof args.chat === 'string' ? args.chat : undefined,
+            action: String(args.action || 'mark_read') as any,
+            ctx,
+          });
+          if (res.ok) actionsTaken.push('managed_chat');
           output = { ok: res.ok, summary: res.summary };
         } else if (call.name === 'post_whatsapp_status') {
+          const pMode =
+            args.privacy_mode === 'only_share_with' ||
+            args.privacy_mode === 'exclude_contacts' ||
+            args.privacy_mode === 'all_contacts'
+              ? (args.privacy_mode as StatusPrivacyMode)
+              : undefined;
+          const pContacts = Array.isArray(args.privacy_contacts)
+            ? args.privacy_contacts.map((v) => String(v)).filter(Boolean)
+            : undefined;
           const res = await postWhatsAppStatusAction(runtime, ctx?.sock, {
             text: typeof args.text === 'string' ? args.text : '',
             backgroundColor: typeof args.background_color === 'string' ? args.background_color : undefined,
             rawMsg: ctx?.rawMsg,
             remoteJid: ctx?.remoteJid,
+            privacyMode: pMode,
+            privacyContacts: pContacts,
           });
           if (res.ok) actionsTaken.push('posted_status');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'list_recent_statuses') {
+          const q = String(args.query || '').trim().toLowerCase();
+          const list = [...runtime.recentStatuses]
+            .reverse()
+            .filter((s) => !q || s.authorName.toLowerCase().includes(q) || (s.phone || '').includes(q))
+            .slice(0, 20)
+            .map((s) => ({
+              id: s.id,
+              author: s.authorName,
+              phone: s.phone || '',
+              media_type: s.mediaType,
+              caption: s.caption || '',
+              timestamp: s.timestamp,
+            }));
+          output = { ok: true, count: list.length, statuses: list };
+        } else if (call.name === 'reply_to_status') {
+          if (!ctx?.sock || runtime.status !== 'connected') {
+            output = { ok: false, summary: 'WhatsApp is not linked.' };
+          } else {
+            const q = String(args.contact || '').trim().toLowerCase();
+            const qDigits = normalizePhone(q);
+            const st = [...runtime.recentStatuses]
+              .reverse()
+              .find(
+                (s) =>
+                  s.authorName.toLowerCase().includes(q) ||
+                  (qDigits && s.phone && s.phone.includes(qDigits))
+              );
+            const replyText = String(args.message || '').trim();
+            if (!st || !replyText) {
+              output = { ok: false, summary: `Could not find a recent status from "${args.contact}" or message is empty.` };
+            } else {
+              const targetJid = st.rawMsg.key.participant || (st.phone ? `${st.phone}@s.whatsapp.net` : '');
+              if (!targetJid) {
+                output = { ok: false, summary: 'Status sender JID unavailable.' };
+              } else {
+                const sent = await ctx.sock.sendMessage(targetJid, { text: replyText }, { quoted: st.rawMsg });
+                if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+                actionsTaken.push('replied_status');
+                output = { ok: true, summary: `Replied to ${st.authorName}'s status: "${replyText}"` };
+              }
+            }
+          }
+        } else if (call.name === 'send_whatsapp_poll') {
+          if (!ctx?.sock || runtime.status !== 'connected') {
+            output = { ok: false, summary: 'WhatsApp is not linked.' };
+          } else {
+            const rec = String(args.recipient || 'current');
+            const targetJid =
+              rec === 'current' || !rec
+                ? ctx.remoteJid
+                : (await resolveWhatsAppRecipient(runtime, ctx.sock, rec, { preferGroup: Boolean(args.is_group) })).jid;
+            const question = String(args.question || '').trim();
+            const options = Array.isArray(args.options)
+              ? args.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 12)
+              : [];
+            if (!targetJid || !question || options.length < 2) {
+              output = { ok: false, summary: 'Provide recipient, question, and at least 2 poll options.' };
+            } else {
+              const sent = await ctx.sock.sendMessage(targetJid, {
+                poll: { name: question.slice(0, 255), values: options, selectableCount: 1 },
+              });
+              if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+              if (targetJid === ctx.remoteJid) alreadySentMediaOrPoll = true;
+              actionsTaken.push('sent_poll');
+              output = { ok: true, summary: `Sent poll "${question}" (${options.join(', ')})` };
+            }
+          }
+        } else if (call.name === 'send_whatsapp_location') {
+          const rec = String(args.recipient || 'current');
+          const resolvedRec = rec === 'current' && ctx?.remoteJid ? ctx.remoteJid : rec;
+          const res = await sendLocationAction(runtime, ctx?.sock, {
+            recipient: resolvedRec,
+            placeName: typeof args.place_name === 'string' ? args.place_name : undefined,
+            latitude: typeof args.latitude === 'number' ? args.latitude : undefined,
+            longitude: typeof args.longitude === 'number' ? args.longitude : undefined,
+            isGroup: Boolean(args.is_group),
+          });
+          if (res.ok) actionsTaken.push('sent_location');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'send_whatsapp_contact') {
+          const rec = String(args.to_recipient || 'current');
+          const resolvedRec = rec === 'current' && ctx?.remoteJid ? ctx.remoteJid : rec;
+          const res = await sendContactCardAction(runtime, ctx?.sock, {
+            toRecipient: resolvedRec,
+            contactQuery: String(args.contact_to_share || ''),
+            isGroup: Boolean(args.to_is_group),
+          });
+          if (res.ok) actionsTaken.push('sent_contact');
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'manage_whatsapp_group') {
+          const res = await manageWhatsAppGroupAction(runtime, ctx?.sock, {
+            action: String(args.action || '') as any,
+            group: typeof args.group === 'string' ? args.group : undefined,
+            value: typeof args.value === 'string' ? args.value : undefined,
+            members: Array.isArray(args.members) ? args.members.map((m) => String(m)) : undefined,
+          });
+          if (res.ok) actionsTaken.push(`group:${String(args.action)}`);
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'manage_whatsapp_account') {
+          const res = await manageWhatsAppAccountAction(runtime, ctx?.sock, {
+            action: String(args.action || '') as any,
+            target: typeof args.target === 'string' ? args.target : undefined,
+            value: typeof args.value === 'string' ? args.value : undefined,
+            replyToJid: ctx?.remoteJid,
+          });
+          if (res.ok) actionsTaken.push(`account:${String(args.action)}`);
+          output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'web_search') {
+          const res = await runLiveWebSearchAction(String(args.query || ''));
+          if (res.ok) actionsTaken.push('web_search');
           output = { ok: res.ok, summary: res.summary };
         } else if (call.name === 'schedule_whatsapp_message') {
           const delayStr = String(args.delay || '10m');
@@ -2493,6 +4408,20 @@ async function runOwnerAssistantChat(
               runtime.afkRepliedChats.clear();
               changes.push('afk=on');
             }
+            saveRuntimeCache(runtime);
+          }
+          if (
+            args.status_privacy_mode === 'all_contacts' ||
+            args.status_privacy_mode === 'only_share_with' ||
+            args.status_privacy_mode === 'exclude_contacts'
+          ) {
+            runtime.statusPrivacyMode = args.status_privacy_mode;
+            changes.push(`statusPrivacy=${args.status_privacy_mode}`);
+            saveRuntimeCache(runtime);
+          }
+          if (Array.isArray(args.status_privacy_contacts)) {
+            runtime.statusPrivacyContacts = args.status_privacy_contacts.map((v) => String(v).trim()).filter(Boolean);
+            changes.push(`statusContacts=${runtime.statusPrivacyContacts.length}`);
             saveRuntimeCache(runtime);
           }
           if (Object.keys(patch).length > 0) {
@@ -2701,6 +4630,174 @@ async function runMenuCommand(
       reply: postRes.ok ? `✅ ${postRes.summary}` : `⚠️ ${postRes.summary}`,
       reason: `Command: ${cmd}`,
     };
+  }
+  if (cmd === 'statusprivacy') {
+    const lower = arg.toLowerCase();
+    if (!arg) {
+      const modeLabel =
+        runtime.statusPrivacyMode === 'only_share_with'
+          ? `Only share with (${runtime.statusPrivacyContacts.join(', ') || 'none'})`
+          : runtime.statusPrivacyMode === 'exclude_contacts'
+            ? `My contacts except (${runtime.statusPrivacyContacts.join(', ') || 'none'})`
+            : 'All contacts';
+      return {
+        matched: true,
+        reply: `🔒 *Current Status Privacy:* ${modeLabel}\n\nChange it with:\n• *${prefix}statusprivacy all*\n• *${prefix}statusprivacy only John, Mary*\n• *${prefix}statusprivacy except Boss, Dave*`,
+        reason: 'Command: statusprivacy view',
+      };
+    }
+    if (lower === 'all' || lower === 'all_contacts' || lower === 'everyone') {
+      runtime.statusPrivacyMode = 'all_contacts';
+      runtime.statusPrivacyContacts = [];
+      saveRuntimeCache(runtime);
+      return { matched: true, reply: '✅ Status privacy set to *All Contacts*.', reason: 'Command: statusprivacy all' };
+    }
+    if (lower.startsWith('only ') || lower.startsWith('except ')) {
+      const isOnly = lower.startsWith('only ');
+      const listRaw = arg.slice(isOnly ? 5 : 7).trim();
+      const names = listRaw.split(/[,;|]+/).map((s) => s.trim()).filter(Boolean);
+      if (names.length === 0) {
+        return { matched: true, reply: `Specify at least one contact name or phone number after *${isOnly ? 'only' : 'except'}*.`, reason: 'Command: statusprivacy hint' };
+      }
+      runtime.statusPrivacyMode = isOnly ? 'only_share_with' : 'exclude_contacts';
+      runtime.statusPrivacyContacts = names;
+      saveRuntimeCache(runtime);
+      return {
+        matched: true,
+        reply: isOnly
+          ? `✅ Status privacy set to *Only Share With:* ${names.join(', ')}`
+          : `✅ Status privacy set to *My Contacts Except:* ${names.join(', ')}`,
+        reason: `Command: statusprivacy ${runtime.statusPrivacyMode}`,
+      };
+    }
+    return {
+      matched: true,
+      reply: `Usage:\n• *${prefix}statusprivacy all*\n• *${prefix}statusprivacy only Alice, Bob*\n• *${prefix}statusprivacy except Boss*`,
+      reason: 'Command: statusprivacy hint',
+    };
+  }
+  if (cmd === 'search' || cmd === 'google') {
+    if (!arg) {
+      return { matched: true, reply: `Usage: *${prefix}search latest AI news* or paste any webpage URL.`, reason: 'Command: search hint' };
+    }
+    ctx?.onWillReply?.();
+    const res = await runLiveWebSearchAction(arg);
+    return { matched: true, reply: res.ok ? res.summary : `⚠️ ${res.summary}`, reason: 'Command: search' };
+  }
+  if (cmd === 'creategroup') {
+    const sep = arg.indexOf('|');
+    if (sep === -1) {
+      return { matched: true, reply: `Usage: *${prefix}creategroup Project Team | John, 2348012345678*`, reason: 'Command: creategroup hint' };
+    }
+    const title = arg.slice(0, sep).trim();
+    const members = arg.slice(sep + 1).split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+    const res = await manageWhatsAppGroupAction(runtime, ctx?.sock, { action: 'create', value: title, members });
+    return { matched: true, reply: res.ok ? `✅ ${res.summary}` : `⚠️ ${res.summary}`, reason: 'Command: creategroup' };
+  }
+  if (cmd === 'join') {
+    if (!arg) return { matched: true, reply: `Usage: *${prefix}join https://chat.whatsapp.com/...*`, reason: 'Command: join hint' };
+    const res = await manageWhatsAppGroupAction(runtime, ctx?.sock, { action: 'join', value: arg });
+    return { matched: true, reply: res.ok ? `✅ ${res.summary}` : `⚠️ ${res.summary}`, reason: 'Command: join' };
+  }
+  if (cmd === 'edit') {
+    if (!arg) {
+      return { matched: true, reply: `Reply to your sent message with *${prefix}edit new message text*`, reason: 'Command: edit hint' };
+    }
+    const res = await editWhatsAppMessageAction(runtime, ctx?.sock, { newText: arg, ctx });
+    return {
+      matched: true,
+      reply: res.ok ? res.summary : `⚠️ ${res.summary}`,
+      alreadySentOnWhatsApp: res.ok,
+      reason: 'Command: edit',
+    };
+  }
+  if (cmd === 'react') {
+    const emoji = arg.toLowerCase() === 'clear' || arg.toLowerCase() === 'remove' ? '' : arg;
+    if (!arg) {
+      return { matched: true, reply: `Reply to a message with *${prefix}react 🔥* (or *${prefix}react clear*)`, reason: 'Command: react hint' };
+    }
+    const res = await reactWhatsAppMessageAction(runtime, ctx?.sock, { emoji, ctx });
+    return {
+      matched: true,
+      reply: res.ok ? res.summary : `⚠️ ${res.summary}`,
+      alreadySentOnWhatsApp: res.ok,
+      reason: 'Command: react',
+    };
+  }
+  if (
+    cmd === 'pin' ||
+    cmd === 'unpin' ||
+    cmd === 'archive' ||
+    cmd === 'unarchive' ||
+    cmd === 'mute' ||
+    cmd === 'unmute' ||
+    cmd === 'markunread'
+  ) {
+    const actionMap: Record<string, 'pin' | 'unpin' | 'archive' | 'unarchive' | 'mute_8h' | 'mute_1w' | 'unmute' | 'mark_unread'> = {
+      pin: 'pin',
+      unpin: 'unpin',
+      archive: 'archive',
+      unarchive: 'unarchive',
+      mute: 'mute_8h',
+      unmute: 'unmute',
+      markunread: 'mark_unread',
+    };
+    const res = await manageWhatsAppChatAction(runtime, ctx?.sock, {
+      chat: arg || undefined,
+      action: actionMap[cmd],
+      ctx,
+    });
+    return { matched: true, reply: res.ok ? `✅ ${res.summary}` : `⚠️ ${res.summary}`, reason: `Command: ${cmd}` };
+  }
+  if (cmd === 'vcard' || cmd === 'contact') {
+    if (!arg || !ctx?.remoteJid) {
+      return { matched: true, reply: `Usage: *${prefix}vcard John*`, reason: 'Command: vcard hint' };
+    }
+    const res = await sendContactCardAction(runtime, ctx.sock, {
+      toRecipient: ctx.remoteJid,
+      contactQuery: arg,
+      isGroup: ctx.remoteJid.endsWith('@g.us'),
+    });
+    return {
+      matched: true,
+      reply: res.ok ? res.summary : `⚠️ ${res.summary}`,
+      alreadySentOnWhatsApp: res.ok,
+      reason: 'Command: vcard',
+    };
+  }
+  if (cmd === 'location' || cmd === 'loc') {
+    if (!arg || !ctx?.remoteJid) {
+      return { matched: true, reply: `Usage: *${prefix}location Victoria Island, Lagos*`, reason: 'Command: location hint' };
+    }
+    const res = await sendLocationAction(runtime, ctx.sock, {
+      recipient: ctx.remoteJid,
+      placeName: arg,
+      isGroup: ctx.remoteJid.endsWith('@g.us'),
+    });
+    return {
+      matched: true,
+      reply: res.ok ? res.summary : `⚠️ ${res.summary}`,
+      alreadySentOnWhatsApp: res.ok,
+      reason: 'Command: location',
+    };
+  }
+  if (cmd === 'block' || cmd === 'unblock') {
+    const target = arg || (!ctx?.remoteJid?.endsWith('@g.us') ? ctx?.remoteJid || '' : '');
+    if (!target) {
+      return { matched: true, reply: `Usage: *${prefix}${cmd} 2348012345678* (or run in a DM)`, reason: `Command: ${cmd} hint` };
+    }
+    const res = await manageWhatsAppAccountAction(runtime, ctx?.sock, { action: cmd, target });
+    return { matched: true, reply: res.ok ? `✅ ${res.summary}` : `⚠️ ${res.summary}`, reason: `Command: ${cmd}` };
+  }
+  if (cmd === 'setbio' || cmd === 'setname') {
+    if (!arg) {
+      return { matched: true, reply: `Usage: *${prefix}${cmd} New text*`, reason: `Command: ${cmd} hint` };
+    }
+    const res = await manageWhatsAppAccountAction(runtime, ctx?.sock, {
+      action: cmd === 'setbio' ? 'set_bio' : 'set_name',
+      value: arg,
+    });
+    return { matched: true, reply: res.ok ? `✅ ${res.summary}` : `⚠️ ${res.summary}`, reason: `Command: ${cmd}` };
   }
   if (cmd === 'ping') {
     const ms = Math.max(1, Date.now() - startedAt);
@@ -3053,11 +5150,12 @@ async function runMenuCommand(
     if (!buf) {
       return { matched: true, reply: `Reply directly to a sticker with *${prefix}toimage*.`, reason: 'Command: toimage (no sticker)' };
     }
+    const pngBuf = await convertStickerToPngBuffer(buf);
     await sendMediaOrTextToJid(
       runtime,
       ctx.sock,
       ctx.remoteJid,
-      { image: buf, caption: '🖼️ Converted sticker to image.' },
+      { image: pngBuf, caption: '🖼️ Converted sticker to image.' },
       ctx.rawMsg
     );
     return {
@@ -3142,6 +5240,7 @@ async function runMenuCommand(
     'ginfo',
     'listadmins',
     'grouplink',
+    'revoke',
     'tagall',
     'hidetag',
     'tagadmins',
@@ -3152,6 +5251,8 @@ async function runMenuCommand(
     'promote',
     'demote',
     'kick',
+    'add',
+    'leave',
     'antilink',
   ]);
 
@@ -3220,6 +5321,25 @@ async function runMenuCommand(
           reply: `🔗 *Group Invite Link:*\nhttps://chat.whatsapp.com/${code}`,
           reason: 'Command: grouplink',
         };
+      }
+
+      if (cmd === 'revoke') {
+        const res = await manageWhatsAppGroupAction(runtime, sock, { action: 'revoke_invite_link', group: groupJid });
+        return { matched: true, reply: res.ok ? `🔄 ${res.summary}` : `⚠️ ${res.summary}`, reason: 'Command: revoke' };
+      }
+
+      if (cmd === 'leave') {
+        const res = await manageWhatsAppGroupAction(runtime, sock, { action: 'leave', group: groupJid });
+        return { matched: true, reply: res.ok ? `👋 ${res.summary}` : `⚠️ ${res.summary}`, alreadySentOnWhatsApp: res.ok, reason: 'Command: leave' };
+      }
+
+      if (cmd === 'add') {
+        const members = arg.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+        if (members.length === 0) {
+          return { matched: true, reply: `Usage: *${prefix}add 2348012345678* (or contact name)`, reason: 'Command: add hint' };
+        }
+        const res = await manageWhatsAppGroupAction(runtime, sock, { action: 'add_member', group: groupJid, members });
+        return { matched: true, reply: res.ok ? `✅ ${res.summary}` : `⚠️ ${res.summary}`, reason: 'Command: add' };
       }
 
       if (cmd === 'tagall') {
@@ -3295,31 +5415,19 @@ async function runMenuCommand(
     }
   }
 
-  // Delete quoted message (!del)
+  // Delete / unsend message (!del)
   if (cmd === 'del' || cmd === 'delete') {
     if (!ctx?.sock || !ctx.remoteJid) {
       return { matched: true, reply: 'Reply to a message on WhatsApp with *!del*.', reason: 'Command: del' };
     }
-    const ctxInfo = extractContextInfo(ctx.rawMsg?.message);
-    if (!ctxInfo?.stanzaId) {
-      return { matched: true, reply: `Reply directly to the message you want to delete with *${prefix}del*.`, reason: 'Command: del hint' };
-    }
-    try {
-      const ownJid = getOwnWhatsAppJid(ctx.sock);
-      const qParticipant = ctxInfo.participant;
-      const isFromBot = !qParticipant || (ownJid && jidNormalizedUser(qParticipant) === ownJid);
-      await ctx.sock.sendMessage(ctx.remoteJid, {
-        delete: {
-          remoteJid: ctx.remoteJid,
-          fromMe: Boolean(isFromBot),
-          id: ctxInfo.stanzaId,
-          ...(qParticipant ? { participant: qParticipant } : {}),
-        },
-      });
-      return { matched: true, reply: 'Message deleted', alreadySentOnWhatsApp: true, reason: 'Command: del' };
-    } catch (err) {
-      return { matched: true, reply: `Could not delete message: ${err instanceof Error ? err.message : 'Permission required'}`, reason: 'Command: del' };
-    }
+    const forMeOnly = arg.toLowerCase() === 'forme' || arg.toLowerCase() === 'me';
+    const res = await deleteWhatsAppMessageAction(runtime, ctx.sock, { forMeOnly, ctx });
+    return {
+      matched: true,
+      reply: res.ok ? res.summary : `⚠️ ${res.summary}`,
+      alreadySentOnWhatsApp: res.ok,
+      reason: 'Command: del',
+    };
   }
 
   // Power Tools: Weather, Currency, Crypto, GitHub, Wiki, Bible, Password, Base64, Binary, UUID
@@ -4014,92 +6122,25 @@ async function runMenuCommand(
 
   // Multimodal Analyze / Read command (!analyze, !read, !transcribe)
   if (cmd === 'analyze' || cmd === 'read' || cmd === 'describe' || cmd === 'transcribe') {
-    if (!process.env.GEMINI_API_KEY) {
-      return { matched: true, error: 'GEMINI_API_KEY is not configured in Settings > Secrets.' };
-    }
-    let buffer: Buffer | null = null;
-    let mimeType = 'image/jpeg';
-    let mediaType: VaultMediaType = 'text';
-
-    if (ctx?.sock && ctx.rawMsg?.message) {
-      const selfDesc = detectMediaDescriptor(ctx.rawMsg.message);
-      if (selfDesc.mediaType !== 'text') {
-        buffer = await downloadBaileysBuffer(ctx.sock, ctx.rawMsg);
-        mimeType = selfDesc.mimeType;
-        mediaType = selfDesc.mediaType;
-      } else {
-        const contextInfo = extractContextInfo(ctx.rawMsg.message);
-        const quotedId = contextInfo?.stanzaId;
-        const archived = quotedId ? runtime.messageArchive.get(quotedId) : undefined;
-        if (archived?.downloadPromise) {
-          await archived.downloadPromise.catch(() => {});
-        }
-        if (archived?.mediaId) {
-          const read = readMediaBuffer(runtime.uid, archived.mediaId);
-          if (read) {
-            buffer = read.buffer;
-            mimeType = read.mimeType;
-            mediaType = read.mediaType;
-          }
-        }
-        if (!buffer && contextInfo?.quotedMessage) {
-          const qDesc = detectMediaDescriptor(contextInfo.quotedMessage);
-          if (qDesc.mediaType !== 'text') {
-            const qMsg = {
-              key: { remoteJid: ctx.remoteJid || '', id: quotedId || makeId('analyze') },
-              message: contextInfo.quotedMessage,
-            } as WAMessage;
-            buffer = await downloadBaileysBuffer(ctx.sock, qMsg);
-            mimeType = qDesc.mimeType;
-            mediaType = qDesc.mediaType;
-          }
-        }
-      }
-    }
-
-    if (!buffer || mediaType === 'text') {
+    ctx?.onWillReply?.();
+    const res = await inspectAndReadChatMediaAction(runtime, ctx?.sock, {
+      prompt:
+        arg ||
+        (cmd === 'transcribe'
+          ? 'Transcribe this audio/voice note word-for-word, then give a brief summary.'
+          : cmd === 'read'
+            ? 'Read and extract all visible text or document contents accurately, then summarize clearly.'
+            : undefined),
+      ctx,
+    });
+    if (!res.ok) {
       return {
         matched: true,
-        reply: `Reply to an image, voice note, or PDF with *${prefix}${cmd}* (or send an image with *${prefix}${cmd}* as the caption).`,
-        reason: `Command: ${cmd} (no media)`,
+        reply: `${res.summary} (Reply to any image, sticker, voice note, video, or document with *${prefix}${cmd}*.)`,
+        reason: `Command: ${cmd}`,
       };
     }
-
-    if (buffer.length > 15 * 1024 * 1024) {
-      return { matched: true, reply: 'Media file is too large (max 15 MB for AI analysis).', reason: `Command: ${cmd}` };
-    }
-
-    const cleanMime = mimeType.split(';')[0].trim();
-    const promptText =
-      arg ||
-      (mediaType === 'audio'
-        ? 'Transcribe this audio clearly and summarize the key message in 1-2 lines.'
-        : cmd === 'read'
-          ? 'Extract and read all visible text accurately, plus summarize what is shown.'
-          : 'Describe clearly what is in this image or document in concise WhatsApp format.');
-
-    ctx?.onWillReply?.();
-    try {
-      const resp = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: {
-          parts: [
-            { inlineData: { mimeType: cleanMime, data: buffer.toString('base64') } },
-            { text: promptText },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'You are an accurate multimodal WhatsApp assistant. Keep answers clean and easy to read on mobile.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        },
-      });
-      const text = (resp.text ?? '').trim();
-      if (!text) throw new Error('Could not analyze media.');
-      return { matched: true, reply: text, reason: `Command: ${cmd}` };
-    } catch (err) {
-      return { matched: true, error: err instanceof Error ? err.message : 'Media analysis failed.' };
-    }
+    return { matched: true, reply: res.summary, reason: `Command: ${cmd}` };
   }
 
   // AI-enhanced commands with anti-repetition
@@ -4563,6 +6604,8 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
         antiLinkGroups: Array.from(runtime.antiLinkGroups),
         afkReason: runtime.afkReason,
         afkSince: runtime.afkSince,
+        statusPrivacyMode: runtime.statusPrivacyMode,
+        statusPrivacyContacts: runtime.statusPrivacyContacts,
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
     } catch {
@@ -4584,6 +6627,8 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       antiLinkGroups?: string[];
       afkReason?: string | null;
       afkSince?: number | null;
+      statusPrivacyMode?: StatusPrivacyMode;
+      statusPrivacyContacts?: string[];
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
     if (Array.isArray(parsed.contacts)) runtime.contacts = parsed.contacts;
@@ -4602,6 +6647,16 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     }
     if (typeof parsed.afkSince === 'number' || parsed.afkSince === null) {
       runtime.afkSince = parsed.afkSince ?? null;
+    }
+    if (
+      parsed.statusPrivacyMode === 'all_contacts' ||
+      parsed.statusPrivacyMode === 'only_share_with' ||
+      parsed.statusPrivacyMode === 'exclude_contacts'
+    ) {
+      runtime.statusPrivacyMode = parsed.statusPrivacyMode;
+    }
+    if (Array.isArray(parsed.statusPrivacyContacts)) {
+      runtime.statusPrivacyContacts = parsed.statusPrivacyContacts.filter((s) => typeof s === 'string');
     }
   } catch {
     // Non-fatal cache read
@@ -4949,16 +7004,23 @@ function archiveAndInspectMedia(
   };
 
   runtime.messageArchive.set(msgId, archived);
-  if (runtime.messageArchive.size > 600) {
+  if (runtime.messageArchive.size > 1500) {
     const oldest = runtime.messageArchive.keys().next().value;
     if (oldest) runtime.messageArchive.delete(oldest);
   }
+  runtime.knownChats.set(meta.remoteJid, {
+    id: meta.remoteJid,
+    name: meta.isSelfChat ? 'My Notes (Self)' : meta.senderName,
+    isGroup: meta.isGroup,
+    lastMessage: (meta.text || desc.caption || `[${desc.mediaType}]`).slice(0, 140),
+    lastTimestamp: nowIso,
+  });
 
   if (isViewOnce && runtime.config.antiViewOnceEnabled) {
     runtime.lastViewOnceByChat.set(meta.remoteJid, archived);
   }
 
-  const isSelfMedia = Boolean(meta.isSelfChat && (desc.mediaType === 'image' || desc.mediaType === 'video'));
+  const isSelfMedia = Boolean(meta.isSelfChat && desc.mediaType !== 'text');
   const shouldDownloadMedia =
     desc.mediaType !== 'text' &&
     (!desc.fileLength || desc.fileLength <= 20 * 1024 * 1024) &&
@@ -5079,7 +7141,7 @@ async function startWhatsAppSocket(
     browser: Browsers.ubuntu('Chrome'),
     markOnlineOnConnect: true,
     syncFullHistory: false,
-    shouldSyncHistoryMessage: () => false,
+    shouldSyncHistoryMessage: () => true,
     connectTimeoutMs: 60000,
     defaultQueryTimeoutMs: 60000,
     keepAliveIntervalMs: 25000,
@@ -5184,10 +7246,116 @@ async function startWhatsAppSocket(
 
   sock.ev.on('chats.upsert', (chatsList) => {
     for (const ch of chatsList) {
-      if (ch.id && !ch.id.endsWith('@g.us')) {
+      if (!ch.id || ch.id.endsWith('@newsletter') || ch.id === 'status@broadcast') continue;
+      const isGroup = ch.id.endsWith('@g.us');
+      if (!isGroup) {
         saveKnownContact(runtime, { jid: ch.id, name: ch.name || undefined });
       }
+      const existing = runtime.knownChats.get(ch.id);
+      runtime.knownChats.set(ch.id, {
+        id: ch.id,
+        name: ch.name || existing?.name,
+        isGroup,
+        lastMessage: existing?.lastMessage,
+        lastTimestamp: ch.conversationTimestamp
+          ? new Date(Number(ch.conversationTimestamp) * 1000).toISOString()
+          : existing?.lastTimestamp,
+        unreadCount: typeof ch.unreadCount === 'number' ? ch.unreadCount : existing?.unreadCount,
+      });
     }
+  });
+
+  sock.ev.on('chats.update', (updates) => {
+    for (const ch of updates) {
+      if (!ch.id || ch.id.endsWith('@newsletter') || ch.id === 'status@broadcast') continue;
+      const existing = runtime.knownChats.get(ch.id);
+      runtime.knownChats.set(ch.id, {
+        id: ch.id,
+        name: ch.name || existing?.name,
+        isGroup: ch.id.endsWith('@g.us'),
+        lastMessage: existing?.lastMessage,
+        lastTimestamp: ch.conversationTimestamp
+          ? new Date(Number(ch.conversationTimestamp) * 1000).toISOString()
+          : existing?.lastTimestamp,
+        unreadCount: typeof ch.unreadCount === 'number' ? ch.unreadCount : existing?.unreadCount,
+      });
+    }
+  });
+
+  sock.ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
+    for (const c of contacts ?? []) {
+      if (c.id) {
+        saveKnownContact(runtime, { jid: c.id, name: c.name || c.notify || c.verifiedName });
+      }
+    }
+    for (const ch of chats ?? []) {
+      if (!ch.id || ch.id.endsWith('@newsletter') || ch.id === 'status@broadcast') continue;
+      const isGroup = ch.id.endsWith('@g.us');
+      if (!isGroup) {
+        saveKnownContact(runtime, { jid: ch.id, name: ch.name || undefined });
+      }
+      const existing = runtime.knownChats.get(ch.id);
+      runtime.knownChats.set(ch.id, {
+        id: ch.id,
+        name: ch.name || existing?.name,
+        isGroup,
+        lastMessage: existing?.lastMessage,
+        lastTimestamp: ch.conversationTimestamp
+          ? new Date(Number(ch.conversationTimestamp) * 1000).toISOString()
+          : existing?.lastTimestamp,
+        unreadCount: typeof ch.unreadCount === 'number' ? ch.unreadCount : existing?.unreadCount,
+      });
+    }
+    const recentMsgs = (messages ?? []).slice(-350);
+    for (const histMsg of recentMsgs) {
+      const rJid = histMsg.key?.remoteJid;
+      const mId = histMsg.key?.id;
+      if (!rJid || !mId || !histMsg.message) continue;
+      if (rJid === 'status@broadcast' || rJid.endsWith('@newsletter')) continue;
+      const hText = extractWhatsAppText(histMsg).trim();
+      const hDesc = detectMediaDescriptor(histMsg.message);
+      const tsSec = Number(histMsg.messageTimestamp);
+      const iso = Number.isFinite(tsSec) && tsSec > 0 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString();
+      const isGroup = rJid.endsWith('@g.us');
+      const rawPhone = !isGroup ? rJid.split('@')[0] : undefined;
+      const senderLabel = histMsg.key.fromMe
+        ? 'You'
+        : histMsg.pushName?.trim() || runtime.knownChats.get(rJid)?.name || (rawPhone ? `+${rawPhone}` : rJid);
+
+      if (!runtime.messageArchive.has(mId)) {
+        runtime.messageArchive.set(mId, {
+          id: mId,
+          remoteJid: rJid,
+          senderName: senderLabel,
+          phone: rawPhone,
+          fromMe: Boolean(histMsg.key.fromMe),
+          isGroup,
+          mediaType: hDesc.mediaType,
+          textContent: hText || undefined,
+          caption: hDesc.caption,
+          mimeType: hDesc.mediaType !== 'text' ? hDesc.mimeType : undefined,
+          isViewOnce: isMessageViewOnce(histMsg.message),
+          rawMsg: histMsg,
+          timestamp: iso,
+        });
+        if (runtime.messageArchive.size > 1500) {
+          const oldest = runtime.messageArchive.keys().next().value;
+          if (oldest) runtime.messageArchive.delete(oldest);
+        }
+      }
+      const chatEntry = runtime.knownChats.get(rJid);
+      if (!chatEntry?.lastTimestamp || iso >= chatEntry.lastTimestamp) {
+        runtime.knownChats.set(rJid, {
+          id: rJid,
+          name: chatEntry?.name || (!histMsg.key.fromMe && !isGroup ? senderLabel : undefined),
+          isGroup,
+          lastMessage: (hText || hDesc.caption || `[${hDesc.mediaType}]`).slice(0, 140),
+          lastTimestamp: iso,
+          unreadCount: chatEntry?.unreadCount,
+        });
+      }
+    }
+    saveRuntimeCache(runtime);
   });
 
   sock.ev.on('groups.update', (updates) => {
@@ -5357,7 +7525,30 @@ async function startWhatsAppSocket(
       }
     }
 
-    if (!text) return;
+    let effectiveText = text;
+    if (!effectiveText && isSelfChat && msg.message) {
+      const selfDesc = detectMediaDescriptor(msg.message);
+      if (selfDesc.mediaType === 'audio') {
+        void sock.readMessages([msg.key]).catch(() => {});
+        void sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+        const audioRead = await inspectAndReadChatMediaAction(runtime, sock, {
+          prompt: 'Transcribe ONLY the spoken words in this voice note cleanly and verbatim (no extra commentary).',
+          ctx: {
+            sock,
+            remoteJid,
+            rawMsg: msg,
+            threadKey: canonicalThreadKey(`self_${remoteJid}`),
+            isOwnerSender: true,
+            isSelfChat: true,
+          },
+        });
+        if (audioRead.ok && audioRead.summary) {
+          effectiveText = audioRead.summary.replace(/^\[From [^\]]+\]\s*/i, '').trim();
+        }
+      }
+    }
+
+    if (!effectiveText) return;
 
     let presenceStarted = false;
     const triggerImmediatePresence = () => {
@@ -5367,20 +7558,21 @@ async function startWhatsAppSocket(
       void sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
     };
 
-    if (isCommand && runtime.config.menuEnabled && ((runtime.config.botMode || 'public') === 'public' || isOwnerSender)) {
+    const effectiveIsCommand = commandPrefixes.some((p) => effectiveText.startsWith(p));
+    if (effectiveIsCommand && runtime.config.menuEnabled && ((runtime.config.botMode || 'public') === 'public' || isOwnerSender)) {
       triggerImmediatePresence();
     }
 
     const threadKey = canonicalThreadKey(isSelfChat ? `self_${remoteJid}` : remoteJid);
 
     console.log(
-      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, threadKey: ${threadKey}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${text.slice(0, 100)}"`
+      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, threadKey: ${threadKey}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${effectiveText.slice(0, 100)}"`
     );
 
     const result = await generateAutoReplyForRuntime(runtime, {
       contactName,
       phone: isGroup ? undefined : rawPhone,
-      message: text,
+      message: effectiveText,
       isGroup,
       source: 'whatsapp-linked',
       ctx: {
@@ -5403,7 +7595,7 @@ async function startWhatsAppSocket(
     const incomingEntry: ChatMessage = {
       id: makeId('msg'),
       role: 'contact',
-      text,
+      text: effectiveText,
       timestamp: nowIso,
     };
 
@@ -5455,6 +7647,7 @@ async function startWhatsAppSocket(
               const first = runtime.sentBotMessageIds.values().next().value;
               if (first) runtime.sentBotMessageIds.delete(first);
             }
+            recordOutgoingMessageInArchive(runtime, remoteJid, contactName, sent, result.reply, 'text');
           }
           console.log(`[WA:${runtime.uid}] Delivered reply to ${remoteJid} in ${Date.now() - new Date(nowIso).getTime()}ms (gen ${result.latencyMs}ms)`);
           replyEntry = {
@@ -5692,6 +7885,8 @@ async function startServer(): Promise<void> {
       mediaType?: unknown;
       mimeType?: unknown;
       vaultMediaId?: unknown;
+      privacyMode?: unknown;
+      privacyContacts?: unknown;
     };
 
     const text =
@@ -5704,6 +7899,15 @@ async function startServer(): Promise<void> {
       typeof body.backgroundColor === 'string' ? body.backgroundColor.trim() : undefined;
     const vaultMediaId =
       typeof body.vaultMediaId === 'string' ? body.vaultMediaId.trim() : undefined;
+    const privacyMode: StatusPrivacyMode | undefined =
+      body.privacyMode === 'all_contacts' ||
+      body.privacyMode === 'only_share_with' ||
+      body.privacyMode === 'exclude_contacts'
+        ? body.privacyMode
+        : undefined;
+    const privacyContacts = Array.isArray(body.privacyContacts)
+      ? body.privacyContacts.map((v) => String(v).trim()).filter(Boolean)
+      : undefined;
 
     let mediaBuffer: Buffer | undefined;
     let mediaType: VaultMediaType | undefined;
@@ -5734,6 +7938,8 @@ async function startServer(): Promise<void> {
       mediaType,
       mimeType,
       vaultMediaId,
+      privacyMode,
+      privacyContacts,
     });
 
     if (!result.ok) {
@@ -5926,9 +8132,41 @@ async function startServer(): Promise<void> {
       accountName: runtime.accountName,
       errorMessage: runtime.errorMessage,
       menuCommands: MENU_COMMANDS,
+      statusPrivacy: {
+        mode: runtime.statusPrivacyMode,
+        contacts: runtime.statusPrivacyContacts,
+      },
       events,
       vaultItems,
       configPatch,
+    });
+  });
+
+  // Update default WhatsApp Status privacy audience (All Contacts / Only Share With / Exclude Contacts)
+  app.post('/api/wa/status-privacy', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as { mode?: unknown; contacts?: unknown };
+    const mode: StatusPrivacyMode =
+      body.mode === 'only_share_with' || body.mode === 'exclude_contacts'
+        ? body.mode
+        : 'all_contacts';
+    const contacts = Array.isArray(body.contacts)
+      ? body.contacts.map((v) => String(v).trim()).filter(Boolean)
+      : [];
+
+    runtime.statusPrivacyMode = mode;
+    runtime.statusPrivacyContacts = mode === 'all_contacts' ? [] : contacts;
+    saveRuntimeCache(runtime);
+
+    res.json({
+      ok: true,
+      statusPrivacy: {
+        mode: runtime.statusPrivacyMode,
+        contacts: runtime.statusPrivacyContacts,
+      },
     });
   });
 

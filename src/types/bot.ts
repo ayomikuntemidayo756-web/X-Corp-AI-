@@ -97,6 +97,13 @@ export interface VaultItem {
   timestamp: string;
 }
 
+export type StatusPrivacyMode = 'all_contacts' | 'only_share_with' | 'exclude_contacts';
+
+export interface WhatsAppStatusPrivacy {
+  mode: StatusPrivacyMode;
+  contacts: string[];
+}
+
 export interface WhatsAppLinkStatus {
   status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';
   pairingCode?: string | null;
@@ -104,6 +111,7 @@ export interface WhatsAppLinkStatus {
   accountName?: string | null;
   errorMessage?: string | null;
   menuCommands: Array<{ command: string; description: string; category: string }>;
+  statusPrivacy?: WhatsAppStatusPrivacy;
 }
 
 export interface PendingWhatsAppEvent {
@@ -139,6 +147,8 @@ export interface PostWhatsAppStatusPayload {
   mediaType?: 'image' | 'video';
   mimeType?: string;
   vaultMediaId?: string;
+  privacyMode?: StatusPrivacyMode;
+  privacyContacts?: string[];
 }
 
 export interface SendGroupReplyPayload {

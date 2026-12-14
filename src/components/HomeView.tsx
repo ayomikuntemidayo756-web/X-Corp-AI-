@@ -27,9 +27,11 @@ import type {
   PostWhatsAppStatusPayload,
   ReplyRule,
   SendGroupReplyPayload,
+  StatusPrivacyMode,
   TonePreset,
   WhatsAppGroupInfo,
   WhatsAppLinkStatus,
+  WhatsAppStatusPrivacy,
 } from '../types/bot';
 
 interface HomeViewProps {
@@ -42,6 +44,7 @@ interface HomeViewProps {
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onNavigate: (tab: 'vault' | 'rules' | 'connect') => void;
   onPostStatus: (payload: PostWhatsAppStatusPayload) => Promise<{ summary: string }>;
+  onSaveStatusPrivacy: (privacy: WhatsAppStatusPrivacy) => Promise<void>;
   onFetchGroups: () => Promise<WhatsAppGroupInfo[]>;
   onSendGroupReply: (payload: SendGroupReplyPayload) => Promise<{ summary: string }>;
 }
@@ -84,6 +87,7 @@ export default function HomeView({
   onUpdateConfig,
   onNavigate,
   onPostStatus,
+  onSaveStatusPrivacy,
   onFetchGroups,
   onSendGroupReply,
 }: HomeViewProps) {
@@ -106,11 +110,26 @@ export default function HomeView({
   const [statusCaption, setStatusCaption] = useState<string>('');
   const [statusText, setStatusText] = useState<string>('');
   const [statusColor, setStatusColor] = useState<string>('#0D9488');
+  const [privacyMode, setPrivacyMode] = useState<StatusPrivacyMode>(
+    waStatus.statusPrivacy?.mode ?? 'all_contacts'
+  );
+  const [privacyContactsInput, setPrivacyContactsInput] = useState<string>(
+    (waStatus.statusPrivacy?.contacts ?? []).join(', ')
+  );
+  const [privacyDirty, setPrivacyDirty] = useState(false);
+  const [privacySaving, setPrivacySaving] = useState(false);
   const [statusUploading, setStatusUploading] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
   const statusFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!privacyDirty && waStatus.statusPrivacy) {
+      setPrivacyMode(waStatus.statusPrivacy.mode);
+      setPrivacyContactsInput(waStatus.statusPrivacy.contacts.join(', '));
+    }
+  }, [waStatus.statusPrivacy, privacyDirty]);
 
   // Group reply state
   const [groups, setGroups] = useState<WhatsAppGroupInfo[]>([]);
@@ -202,11 +221,51 @@ export default function HomeView({
     }
   }
 
+  function parsePrivacyContacts(raw: string): string[] {
+    return raw
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function toggleQuickPrivacyContact(contactLabel: string) {
+    const list = parsePrivacyContacts(privacyContactsInput);
+    const exists = list.some((c) => c.toLowerCase() === contactLabel.toLowerCase());
+    const next = exists
+      ? list.filter((c) => c.toLowerCase() !== contactLabel.toLowerCase())
+      : [...list, contactLabel];
+    setPrivacyContactsInput(next.join(', '));
+    setPrivacyDirty(true);
+  }
+
+  async function handleSavePrivacyPreset() {
+    setPrivacySaving(true);
+    setStatusFeedback(null);
+    try {
+      const contactList = privacyMode === 'all_contacts' ? [] : parsePrivacyContacts(privacyContactsInput);
+      await onSaveStatusPrivacy({ mode: privacyMode, contacts: contactList });
+      setPrivacyDirty(false);
+      setStatusFeedback({
+        type: 'ok',
+        text: 'Default WhatsApp Status audience saved.',
+      });
+    } catch (err) {
+      setStatusFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save status audience.',
+      });
+    } finally {
+      setPrivacySaving(false);
+    }
+  }
+
   async function handleStatusSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!isLinked || statusUploading) return;
     setStatusFeedback(null);
     setStatusUploading(true);
+    const parsedPrivacyContacts =
+      privacyMode === 'all_contacts' ? undefined : parsePrivacyContacts(privacyContactsInput);
     try {
       if (statusMode === 'media') {
         if (!statusMediaPreview) {
@@ -217,6 +276,8 @@ export default function HomeView({
           mediaType: statusMediaType,
           mimeType: statusMimeType,
           caption: statusCaption.trim() || undefined,
+          privacyMode,
+          privacyContacts: parsedPrivacyContacts,
         });
         setStatusFeedback({ type: 'ok', text: res.summary });
         clearStatusMedia();
@@ -228,6 +289,8 @@ export default function HomeView({
         const res = await onPostStatus({
           text: statusText.trim(),
           backgroundColor: statusColor,
+          privacyMode,
+          privacyContacts: parsedPrivacyContacts,
         });
         setStatusFeedback({ type: 'ok', text: res.summary });
         setStatusText('');
@@ -761,6 +824,80 @@ export default function HomeView({
               </div>
             </div>
           )}
+
+          {/* Status Audience / Privacy Controls */}
+          <div className="rounded-xl bg-[#080D18] border border-slate-800 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="wa-status-privacy-mode" className="text-xs font-medium text-slate-300">
+                Who can see this status
+              </label>
+              <button
+                type="button"
+                disabled={privacySaving}
+                onClick={() => void handleSavePrivacyPreset()}
+                className="text-[11px] font-semibold text-[#6EF7D2] hover:underline disabled:opacity-50 cursor-pointer"
+              >
+                {privacySaving ? 'Saving...' : 'Save as Default'}
+              </button>
+            </div>
+            <select
+              id="wa-status-privacy-mode"
+              value={privacyMode}
+              onChange={(e) => {
+                setPrivacyMode(e.target.value as StatusPrivacyMode);
+                setPrivacyDirty(true);
+              }}
+              className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0E1626] border border-slate-800 text-xs text-white focus:outline-none focus:border-[#6EF7D2]/60"
+            >
+              <option value="all_contacts">All Contacts</option>
+              <option value="only_share_with">Only Share With...</option>
+              <option value="exclude_contacts">My Contacts Except...</option>
+            </select>
+
+            {privacyMode !== 'all_contacts' && (
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={privacyContactsInput}
+                  onChange={(e) => {
+                    setPrivacyContactsInput(e.target.value);
+                    setPrivacyDirty(true);
+                  }}
+                  placeholder={
+                    privacyMode === 'only_share_with'
+                      ? 'Names or phone numbers (e.g. John, 2348012345678)...'
+                      : 'Contacts to hide from (e.g. Boss, 2348012345678)...'
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0E1626] border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60"
+                />
+                {contacts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {contacts.slice(0, 8).map((c) => {
+                      const label = c.name || c.phone || '';
+                      const selected = parsePrivacyContacts(privacyContactsInput).some(
+                        (entry) => entry.toLowerCase() === label.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => toggleQuickPrivacyContact(label)}
+                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
+                            selected
+                              ? 'bg-[#6EF7D2]/15 border-[#6EF7D2]/50 text-[#6EF7D2]'
+                              : 'bg-[#0E1626] border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          {selected ? '✓ ' : '+ '}
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {statusFeedback && (
             <div
