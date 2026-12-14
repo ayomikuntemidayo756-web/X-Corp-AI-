@@ -2208,7 +2208,7 @@ async function startWhatsAppSocket(
     logger: baileyLogger,
     printQRInTerminal: false,
     browser: Browsers.ubuntu('Chrome'),
-    markOnlineOnConnect: false,
+    markOnlineOnConnect: true,
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => false,
     connectTimeoutMs: 60000,
