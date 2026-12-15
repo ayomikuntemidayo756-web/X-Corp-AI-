@@ -116,6 +116,180 @@ const ai = new GoogleGenAI({
 
 const baileyLogger = pino({ level: 'error' });
 
+const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const SECONDARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+const TERTIARY_GEMINI_MODEL = 'gemini-3.5-flash';
+
+function isTransientGeminiError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('fetch failed') ||
+    msg.includes('socket hang up') ||
+    msg.includes('network timeout') ||
+    msg.includes('AbortError') ||
+    msg.includes('aborted')
+  );
+}
+
+function formatReadableAiError(raw: unknown): string {
+  if (!raw) return 'Unknown error';
+  const rawStr = raw instanceof Error ? raw.message : String(raw);
+
+  let extracted = rawStr;
+  try {
+    const jsonMatch = rawStr.match(/\{[\s\S]*"message"\s*:\s*"([^"]+)"[\s\S]*\}/);
+    if (jsonMatch && jsonMatch[1]) {
+      extracted = jsonMatch[1];
+    } else {
+      const parsed = JSON.parse(rawStr);
+      if (parsed?.error?.message) extracted = parsed.error.message;
+    }
+  } catch {
+    // not JSON
+  }
+
+  if (rawStr.includes('503') || rawStr.includes('high demand') || rawStr.includes('UNAVAILABLE')) {
+    return 'Google AI servers experiencing high traffic; automatic failover engaged.';
+  }
+  if (rawStr.includes('429') || rawStr.includes('RESOURCE_EXHAUSTED')) {
+    return 'Google AI quota rate limit reached; retrying with backoff.';
+  }
+  if (
+    rawStr.includes('ECONNRESET') ||
+    rawStr.includes('ETIMEDOUT') ||
+    rawStr.includes('fetch failed') ||
+    rawStr.includes('network timeout') ||
+    rawStr.includes('aborted')
+  ) {
+    return 'Network timeout reaching Google AI servers; retried.';
+  }
+  return extracted.slice(0, 200);
+}
+
+interface GeminiResilientRequest {
+  primaryModel: string;
+  fallbackModels?: string[];
+  contents: any;
+  systemInstruction?: string;
+  tools?: any[];
+  temperature?: number;
+  thinkingLevel?: ThinkingLevel;
+  timeoutMs?: number;
+  maxRetriesPerModel?: number;
+  contextTag?: string;
+}
+
+interface GeminiResilientResult {
+  response: any;
+  text: string;
+  modelUsed: string;
+  retries: number;
+  switchedFallback: boolean;
+  latencyMs: number;
+  summary: string;
+}
+
+async function callGeminiWithResilience(
+  options: GeminiResilientRequest
+): Promise<GeminiResilientResult> {
+  const primary = options.primaryModel || PRIMARY_GEMINI_MODEL;
+  const fallbacks =
+    options.fallbackModels ??
+    (primary === 'gemini-4-hydrogen'
+      ? ['gemini-3.5-flash-lite', TERTIARY_GEMINI_MODEL]
+      : ['gemini-4-hydrogen', TERTIARY_GEMINI_MODEL]);
+  const modelChain = Array.from(new Set([primary, ...fallbacks]));
+  const maxRetries = options.maxRetriesPerModel ?? 2;
+  const timeoutMs = options.timeoutMs ?? 20000;
+  const startMs = Date.now();
+
+  let lastError: unknown = null;
+  let totalRetries = 0;
+
+  for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
+    const currentModel = modelChain[mIdx];
+    const isFallback = mIdx > 0;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        totalRetries++;
+        const backoffMs = Math.min(2500, 300 * Math.pow(2, attempt - 1) + Math.random() * 200);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      }
+
+      try {
+        const config: Record<string, unknown> = {
+          abortSignal: AbortSignal.timeout(timeoutMs),
+        };
+        if (options.systemInstruction) {
+          config.systemInstruction = options.systemInstruction;
+        }
+
+        if (currentModel === 'gemini-4-hydrogen') {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        } else {
+          config.thinkingConfig = {
+            thinkingLevel: options.thinkingLevel ?? ThinkingLevel.MINIMAL,
+          };
+        }
+
+        if (currentModel !== 'gemini-4-hydrogen' && typeof options.temperature === 'number') {
+          config.temperature = Math.max(0, Math.min(1, options.temperature));
+        }
+
+        if (options.tools && options.tools.length > 0) {
+          config.tools = options.tools;
+        }
+
+        const resp = await ai.models.generateContent({
+          model: currentModel,
+          contents: options.contents,
+          config,
+        });
+
+        const text = (resp.text ?? '').trim();
+        const latencyMs = Date.now() - startMs;
+        const summary = isFallback
+          ? `Fallback to ${currentModel} (retries: ${totalRetries}, latency: ${latencyMs}ms)`
+          : `Primary ${currentModel}${totalRetries > 0 ? ` (retries: ${totalRetries})` : ''} (${latencyMs}ms)`;
+
+        return {
+          response: resp,
+          text,
+          modelUsed: currentModel,
+          retries: totalRetries,
+          switchedFallback: isFallback,
+          latencyMs,
+          summary,
+        };
+      } catch (err) {
+        lastError = err;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[Gemini:${options.contextTag || 'ai'}] Model ${currentModel} attempt ${attempt} failed:`,
+          errMsg.slice(0, 140)
+        );
+
+        if (!isTransientGeminiError(err)) {
+          break;
+        }
+      }
+    }
+  }
+
+  throw lastError || new Error('All Gemini models and retries failed.');
+}
+
 const TONE_DESCRIPTIONS: Record<TonePreset, string> = {
   casual:
     'Warm, natural, friendly WhatsApp texting style. Use relaxed phrasing like a real person messaging a friend.',
@@ -557,11 +731,21 @@ function defaultAdvancedRuntimeConfig(): BotAdvancedConfig {
 }
 
 function recordRuntimeError(runtime: UserBotRuntime, source: string, message: string): void {
+  const cleanMsg = formatReadableAiError(message);
+  const now = Date.now();
+  const duplicate = runtime.recentErrors.some(
+    (e) =>
+      e.source === source &&
+      e.message === cleanMsg &&
+      now - new Date(e.timestamp).getTime() < 30000
+  );
+  if (duplicate) return;
+
   const item: ErrorNotificationItem = {
     id: makeId('err'),
     timestamp: new Date().toISOString(),
     source,
-    message: String(message || 'Unknown error').slice(0, 400),
+    message: cleanMsg.slice(0, 400),
   };
   runtime.recentErrors = [item, ...runtime.recentErrors].slice(0, 30);
   saveRuntimeCache(runtime);
@@ -2753,25 +2937,26 @@ async function inspectAndReadChatMediaAction(
       };
     }
 
-    const resp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const resp = await callGeminiWithResilience({
+      primaryModel: 'gemini-3.5-flash-lite',
+      fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
       contents: contentsPayload,
-      config: {
-        systemInstruction:
-          'You are inspecting WhatsApp media (sticker, photo, voice note, video, or document) for the account owner. Be accurate, thorough, and concise.',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+      systemInstruction:
+        'You are inspecting WhatsApp media (sticker, photo, voice note, video, or document) for the account owner. Be accurate, thorough, and concise.',
+      contextTag: 'media-inspect',
+      timeoutMs: 25000,
     });
-    const out = (resp.text ?? '').trim();
+    const out = resp.text.trim();
     if (!out) return { ok: false, summary: 'Could not extract readable content from that media.' };
     return {
       ok: true,
       summary: `${senderLabel ? `[From ${senderLabel}] ` : ''}${out}`,
     };
   } catch (err) {
+    const readable = formatReadableAiError(err);
     return {
       ok: false,
-      summary: `Could not read ${mediaType}: ${err instanceof Error ? err.message : 'Unsupported format'}`,
+      summary: `Could not read ${mediaType}: ${readable}`,
     };
   }
 }
@@ -2784,19 +2969,36 @@ async function runLiveWebSearchAction(queryOrUrl: string): Promise<{ ok: boolean
   if (!clean) return { ok: false, summary: 'Please provide a search query or URL.' };
 
   const hasUrl = /https?:\/\/\S+/i.test(clean);
+  const searchTools = hasUrl ? [{ urlContext: {} }] : [{ googleSearch: {} }];
+
   try {
-    const resp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: clean,
-      config: {
+    let resp: GeminiResilientResult;
+    try {
+      resp = await callGeminiWithResilience({
+        primaryModel: 'gemini-3.5-flash-lite',
+        fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+        contents: clean,
+        tools: searchTools,
         systemInstruction:
           'Provide accurate, up-to-date answers based on live Google Search or webpage context. Format cleanly for WhatsApp reading.',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        tools: hasUrl ? [{ urlContext: {} }] : [{ googleSearch: {} }],
-      },
-    });
-    const text = (resp.text ?? '').trim();
-    const chunks = resp.candidates?.[0]?.groundingMetadata?.groundingChunks as
+        contextTag: 'web-search',
+        timeoutMs: 22000,
+      });
+    } catch {
+      // If search grounding hits quota rate-limit or error, gracefully answer using core generative intelligence
+      resp = await callGeminiWithResilience({
+        primaryModel: 'gemini-3.5-flash-lite',
+        fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+        contents: clean,
+        systemInstruction:
+          'Provide accurate, up-to-date knowledge and helpful explanations. Format cleanly for WhatsApp reading.',
+        contextTag: 'web-search-knowledge',
+        timeoutMs: 20000,
+      });
+    }
+
+    const text = resp.text.trim();
+    const chunks = resp.response?.candidates?.[0]?.groundingMetadata?.groundingChunks as
       | Array<{ web?: { uri?: string; title?: string } }>
       | undefined;
     const links = (chunks ?? [])
@@ -2812,9 +3014,10 @@ async function runLiveWebSearchAction(queryOrUrl: string): Promise<{ ok: boolean
       summary: `${text || 'No results found.'}${sourcesBlock}`.trim(),
     };
   } catch (err) {
+    const readable = formatReadableAiError(err);
     return {
       ok: false,
-      summary: `Web search failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+      summary: `Web search failed: ${readable}`,
     };
   }
 }
@@ -3959,27 +4162,36 @@ async function runOwnerAssistantChat(
 
   let alreadySentMediaOrPoll = false;
   const actionsTaken: string[] = [];
+  let modelUsedOverall = 'gemini-3.5-flash-lite';
+  let totalAssistantRetries = 0;
 
   try {
     for (let step = 0; step < 6; step++) {
-      const resp = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+      const respResult = await callGeminiWithResilience({
+        primaryModel: 'gemini-3.5-flash-lite',
+        fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
         contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          tools: [{ functionDeclarations: OWNER_ASSISTANT_TOOLS }],
-        },
+        systemInstruction,
+        tools: [{ functionDeclarations: OWNER_ASSISTANT_TOOLS }],
+        contextTag: 'owner-assistant',
+        timeoutMs: 25000,
       });
 
+      modelUsedOverall = respResult.modelUsed;
+      totalAssistantRetries += respResult.retries;
+
+      const resp = respResult.response;
       const calls = resp.functionCalls;
       const modelContent = resp.candidates?.[0]?.content;
       if (!calls || calls.length === 0 || !modelContent) {
-        const textOut = (resp.text ?? '').trim();
+        const textOut = (respResult.text || resp.text || '').trim();
         return {
           reply: alreadySentMediaOrPoll ? '' : textOut || actionsTaken.join('\n') || 'Done!',
           alreadySentOnWhatsApp: alreadySentMediaOrPoll,
-          reason: actionsTaken.length > 0 ? `Owner Assistant (${actionsTaken.join(', ')})` : 'Owner Assistant Chat',
+          reason:
+            actionsTaken.length > 0
+              ? `Owner Assistant (${actionsTaken.join(', ')}) [${modelUsedOverall}]`
+              : `Owner Assistant Chat [${modelUsedOverall}${totalAssistantRetries > 0 ? `, ${totalAssistantRetries} retries` : ''}]`,
         };
       }
 
@@ -4463,15 +4675,18 @@ async function runOwnerAssistantChat(
     }
 
     return {
-      reply: alreadySentMediaOrPoll ? '' : actionsTaken.length > 0 ? `Done! (${actionsTaken.join(', ')})` : 'Completed.',
+      reply: alreadySentMediaOrPoll ? '' : actionsTaken.length > 0 ? `Done! (${actionsTaken.join(', ')}) [${modelUsedOverall}]` : 'Completed.',
       alreadySentOnWhatsApp: alreadySentMediaOrPoll,
-      reason: 'Owner Assistant',
+      reason: `Owner Assistant [${modelUsedOverall}]`,
     };
   } catch (err) {
+    const readable = formatReadableAiError(err);
+    recordRuntimeError(runtime, 'owner-assistant', readable);
     return {
-      reply: '',
-      reason: 'Owner Assistant error',
-      error: err instanceof Error ? err.message : String(err),
+      reply:
+        "⚠️ Google AI servers are experiencing temporary peak demand right now. I couldn't complete that action immediately. Please try again shortly, or use direct commands like !menu or !help.",
+      reason: `Owner Assistant error: ${readable}`,
+      error: readable,
     };
   }
 }
@@ -6476,24 +6691,29 @@ async function runMenuCommand(
 
     ctx?.onWillReply?.();
     try {
-      const resp = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+      const resp = await callGeminiWithResilience({
+        primaryModel: 'gemini-3.5-flash-lite',
+        fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
         contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        },
+        systemInstruction,
+        contextTag: `cmd:${cmd}`,
+        timeoutMs: 20000,
       });
-      const text = (resp.text ?? '').trim();
+      const text = resp.text.trim();
       if (!text) throw new Error('Empty AI response.');
       recordBotReply(runtime, `cmd:${cmd}`, text);
       if (ctx?.sock && ctx.remoteJid && FUN_GIF_COMMANDS.has(cmd)) {
         await sendGifOrTextOnWhatsApp(runtime, ctx, cmd, text);
-        return { matched: true, reply: text, alreadySentOnWhatsApp: true, reason: `Command: ${cmd}` };
+        return {
+          matched: true,
+          reply: text,
+          alreadySentOnWhatsApp: true,
+          reason: `Command: ${cmd} [${resp.modelUsed}]`,
+        };
       }
-      return { matched: true, reply: text, reason: `Command: ${cmd}` };
+      return { matched: true, reply: text, reason: `Command: ${cmd} [${resp.modelUsed}]` };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatReadableAiError(err);
       return { matched: true, error: msg };
     }
   }
@@ -6947,40 +7167,20 @@ async function generateAutoReplyForRuntime(
         ? `Recent chat with ${senderLabel}:\n${historyTurns.join('\n')}\n\nLatest from ${senderLabel}: ${cleanMsg}\n\nReply:`
         : `Incoming from ${senderLabel}: ${cleanMsg}\n\nReply:`;
 
-    const buildConfigForModel = (modelName: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen') => {
-      const cfg: Record<string, unknown> = {
-        systemInstruction: systemParts.join('\n\n'),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      };
-      // Strictly never pass temperature to gemini-4-hydrogen
-      if (modelName === 'gemini-3.5-flash-lite' && typeof runtime.config.aiTemperature === 'number') {
-        cfg.temperature = Math.max(0, Math.min(1, runtime.config.aiTemperature));
-      }
-      return cfg;
-    };
+    const fallbackModel =
+      selectedModel === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
 
-    let usedModel: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' = selectedModel;
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: usedModel,
-        contents: promptContent,
-        config: buildConfigForModel(usedModel),
-      });
-    } catch (modelErr) {
-      if (usedModel === 'gemini-4-hydrogen') {
-        usedModel = 'gemini-3.5-flash-lite';
-        response = await ai.models.generateContent({
-          model: usedModel,
-          contents: promptContent,
-          config: buildConfigForModel(usedModel),
-        });
-      } else {
-        throw modelErr;
-      }
-    }
+    const resp = await callGeminiWithResilience({
+      primaryModel: selectedModel,
+      fallbackModels: [fallbackModel, 'gemini-3.5-flash'],
+      contents: promptContent,
+      systemInstruction: systemParts.join('\n\n'),
+      temperature: runtime.config.aiTemperature,
+      contextTag: 'auto-reply',
+      timeoutMs: 25000,
+    });
 
-    const generated = (response.text ?? '').trim();
+    const generated = resp.text.trim();
     if (!generated) throw new Error('Model returned an empty reply.');
 
     recordBotReply(runtime, threadKey, generated);
@@ -6991,28 +7191,34 @@ async function generateAutoReplyForRuntime(
     if (groupConfig) groupConfig.replyCount = (groupConfig.replyCount || 0) + 1;
 
     const finalReply = formatFinalReply(generated, { ...runtime.config, maxWords: effectiveMaxWords });
+    const modelEngine: ActivityLogEntry['engine'] =
+      resp.modelUsed === 'gemini-4-hydrogen' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+
+    const reasonLabel = resp.switchedFallback
+      ? `Fallback to ${resp.modelUsed} (${effectivePersonality}, ${resp.retries} retries)`
+      : hintMatches.length > 0
+        ? `Matched hint: ${hintMatches.map((h) => h.name).join(', ')} [${resp.modelUsed}]`
+        : `Personality: ${effectivePersonality} [${resp.modelUsed}]`;
+
     return {
       reply: finalReply,
       skipped: false,
-      reason:
-        hintMatches.length > 0
-          ? `Matched hint: ${hintMatches.map((h) => h.name).join(', ')}`
-          : `Personality: ${effectivePersonality}`,
-      engine: usedModel,
+      reason: reasonLabel,
+      engine: modelEngine,
       status: 'replied',
-      latencyMs: Date.now() - startMs,
+      latencyMs: resp.latencyMs,
     };
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    recordRuntimeError(runtime, 'gemini-ai', errMsg);
+    const readable = formatReadableAiError(err);
+    recordRuntimeError(runtime, 'gemini-ai', readable);
     return {
       reply: null,
       skipped: false,
-      reason: errMsg,
+      reason: readable,
       engine: selectedModel,
       status: 'error',
       latencyMs: Date.now() - startMs,
-      error: errMsg,
+      error: readable,
     };
   }
 }
@@ -7947,7 +8153,9 @@ async function startWhatsAppSocket(
     const ownJid = getOwnWhatsAppJid(sock);
     const ownLid = (sock.user as { lid?: string } | undefined)?.lid
       ? jidNormalizedUser((sock.user as { lid?: string }).lid!)
-      : '';
+      : (sock.authState?.creds?.me as { lid?: string } | undefined)?.lid
+        ? jidNormalizedUser((sock.authState?.creds?.me as { lid?: string }).lid!)
+        : '';
 
     const isSelfChat = Boolean(
       (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid)) ||
@@ -7964,7 +8172,13 @@ async function startWhatsAppSocket(
     const contactName = isSelfChat
       ? 'My Notes (Self)'
       : msg.pushName?.trim() || (rawPhone ? `+${rawPhone}` : remoteJid);
-    const isOwnerSender = Boolean(msg.key.fromMe || isSelfChat);
+    const senderNorm = msg.key.participant ? jidNormalizedUser(msg.key.participant) : '';
+    const isOwnerSender = Boolean(
+      msg.key.fromMe ||
+        isSelfChat ||
+        (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid || senderNorm === ownJid)) ||
+        (ownLid && (normalizedRemote === ownLid || normalizedAlt === ownLid || senderNorm === ownLid))
+    );
 
     if (
       !isOwnerSender &&

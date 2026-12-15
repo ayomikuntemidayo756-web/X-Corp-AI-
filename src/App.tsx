@@ -188,12 +188,12 @@ export default function App() {
     };
   }, [user]);
 
-  const getAuthHeaders = useCallback(async () => {
+  const getAuthHeaders = useCallback(async (forceRefresh = false) => {
     const current = auth.currentUser;
     if (!current) {
       throw new Error('Please sign in first.');
     }
-    const token = await current.getIdToken();
+    const token = await current.getIdToken(forceRefresh);
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -236,11 +236,19 @@ export default function App() {
     const current = auth.currentUser;
     if (!current) return;
     try {
-      const headers = await getAuthHeaders();
-      const [statusRes, dashRes] = await Promise.all([
+      let headers = await getAuthHeaders();
+      let [statusRes, dashRes] = await Promise.all([
         fetch('/api/wa/status', { headers }),
         fetch('/api/bot/dashboard', { headers }).catch(() => null),
       ]);
+
+      if (statusRes.status === 401) {
+        headers = await getAuthHeaders(true);
+        [statusRes, dashRes] = await Promise.all([
+          fetch('/api/wa/status', { headers }),
+          fetch('/api/bot/dashboard', { headers }).catch(() => null),
+        ]);
+      }
 
       if (statusRes.ok) {
         const data = await readApiJson<
