@@ -208,9 +208,20 @@ async function callGeminiWithResilience(
     (primary === 'gemini-4-hydrogen'
       ? ['gemini-3.5-flash-lite', TERTIARY_GEMINI_MODEL]
       : ['gemini-4-hydrogen', TERTIARY_GEMINI_MODEL]);
-  const modelChain = Array.from(new Set([primary, ...fallbacks]));
+  let modelChain = Array.from(new Set([primary, ...fallbacks]));
+
+  const hasTools = Boolean(options.tools && options.tools.length > 0);
+  if (hasTools) {
+    // gemini-4-hydrogen does not support functionDeclarations tools and will throw 503; only use tool-capable models
+    const toolCapable = ['gemini-3.5-flash-lite', TERTIARY_GEMINI_MODEL];
+    modelChain = modelChain.filter((m) => toolCapable.includes(m));
+    if (modelChain.length === 0) {
+      modelChain = toolCapable;
+    }
+  }
+
   const maxRetries = options.maxRetriesPerModel ?? 2;
-  const timeoutMs = options.timeoutMs ?? 20000;
+  const timeoutMs = options.timeoutMs ?? 22000;
   const startMs = Date.now();
 
   let lastError: unknown = null;
@@ -247,7 +258,7 @@ async function callGeminiWithResilience(
           config.temperature = Math.max(0, Math.min(1, options.temperature));
         }
 
-        if (options.tools && options.tools.length > 0) {
+        if (hasTools) {
           config.tools = options.tools;
         }
 
@@ -283,6 +294,47 @@ async function callGeminiWithResilience(
         if (!isTransientGeminiError(err)) {
           break;
         }
+      }
+    }
+  }
+
+  // If tool-enabled calls failed due to high demand, attempt a conversational text-only pass
+  if (hasTools) {
+    console.warn(`[Gemini:${options.contextTag || 'ai'}] Tool calls unavailable under high demand; attempting text-only fallback.`);
+    const textModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+    for (const textModel of textModels) {
+      try {
+        const fallbackConfig: Record<string, unknown> = {
+          abortSignal: AbortSignal.timeout(15000),
+        };
+        if (options.systemInstruction) {
+          fallbackConfig.systemInstruction = options.systemInstruction;
+        }
+        if (textModel === 'gemini-4-hydrogen') {
+          fallbackConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        } else {
+          fallbackConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+        }
+        const resp = await ai.models.generateContent({
+          model: textModel,
+          contents: options.contents,
+          config: fallbackConfig,
+        });
+        const text = (resp.text ?? '').trim();
+        if (text) {
+          const latencyMs = Date.now() - startMs;
+          return {
+            response: resp,
+            text,
+            modelUsed: textModel,
+            retries: totalRetries,
+            switchedFallback: true,
+            latencyMs,
+            summary: `Text fallback via ${textModel} (tools temporarily unavailable under peak demand)`,
+          };
+        }
+      } catch {
+        // continue to next text model
       }
     }
   }
@@ -6805,12 +6857,13 @@ async function generateAutoReplyForRuntime(
     const latencyMs = Date.now() - startMs;
     if (menuRes.error) {
       recordRuntimeError(runtime, 'command', menuRes.error);
+      const friendlyError = `⚠️ ${menuRes.error}. Please try again shortly.`;
       return {
-        reply: null,
+        reply: friendlyError,
         skipped: false,
         reason: menuRes.error,
         engine: 'bot-menu',
-        status: 'error',
+        status: 'replied',
         latencyMs,
         error: menuRes.error,
       };
@@ -6865,26 +6918,20 @@ async function generateAutoReplyForRuntime(
   if (params.ctx?.isSelfChat) {
     const assistantRes = await runOwnerAssistantChat(runtime, cleanMsg, startMs, params.ctx);
     const latencyMs = Date.now() - startMs;
-    if (assistantRes.error) {
-      recordRuntimeError(runtime, 'owner-assistant', assistantRes.error);
-      return {
-        reply: null,
-        skipped: false,
-        reason: assistantRes.error,
-        engine: 'gemini-3.5-flash-lite',
-        status: 'error',
-        latencyMs,
-        error: assistantRes.error,
-      };
-    }
+    const finalReply =
+      assistantRes.reply ||
+      (assistantRes.error
+        ? `⚠️ Google AI servers are currently experiencing peak demand. Please try again in a moment, or type ${runtime.config.menuPrefix || '!'}menu for direct bot actions.`
+        : 'Completed.');
     return {
-      reply: assistantRes.reply,
+      reply: finalReply,
       alreadySentOnWhatsApp: assistantRes.alreadySentOnWhatsApp,
       skipped: false,
-      reason: assistantRes.reason,
+      reason: assistantRes.reason || assistantRes.error || 'Owner Assistant',
       engine: 'gemini-3.5-flash-lite',
       status: 'replied',
       latencyMs,
+      error: assistantRes.error,
     };
   }
 
@@ -7211,12 +7258,17 @@ async function generateAutoReplyForRuntime(
   } catch (err) {
     const readable = formatReadableAiError(err);
     recordRuntimeError(runtime, 'gemini-ai', readable);
+    // Graceful fallback auto-reply so the sender receives an answer rather than dead silence
+    const fallbackAway = formatFinalReply(
+      "Hello! I am currently away from my phone, but I've received your message and will reply as soon as possible.",
+      runtime.config
+    );
     return {
-      reply: null,
+      reply: fallbackAway,
       skipped: false,
-      reason: readable,
+      reason: `Failover auto-reply (${readable})`,
       engine: selectedModel,
-      status: 'error',
+      status: 'replied',
       latencyMs: Date.now() - startMs,
       error: readable,
     };
@@ -8440,7 +8492,11 @@ async function startWhatsAppSocket(
               sent = await sock.sendMessage(remoteJid, { text: result.reply });
             } catch (primaryErr) {
               if (pnJid && pnJid !== remoteJid) {
-                sent = await sock.sendMessage(pnJid, { text: result.reply });
+                try {
+                  sent = await sock.sendMessage(pnJid, { text: result.reply });
+                } catch {
+                  sent = await sock.sendMessage(pnJid, { text: result.reply }, { quoted: msg });
+                }
               } else {
                 throw primaryErr;
               }

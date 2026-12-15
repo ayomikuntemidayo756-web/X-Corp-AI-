@@ -490,7 +490,7 @@ export default function HomeView({
               </h2>
               <p className="text-sm text-slate-300 mt-1.5 max-w-lg leading-relaxed break-words">
                 {config.automationEnabled && !isTemporarilyPaused
-                  ? `Personality: ${currentPersonality.replace(/_/g, ' ')} · Model: ${config.aiModel || 'gemini-3.5-flash-lite'} · ${activeRules.length} keyword rules · Prefixes ${config.menuPrefix} & ${config.reactionPrefix || '.'}`
+                  ? `Personality: ${currentPersonality.replace(/_/g, ' ')} · Model: ${config.aiModel || 'gemini-3.5-flash-lite'} · ${botMode === 'private' ? '🔒 Private (Owner Only)' : '🌐 Public Mode'} · ${activeRules.length} keyword rules · Prefixes ${config.menuPrefix} & ${config.reactionPrefix || '.'}`
                   : 'Incoming WhatsApp messages are logged safely without sending automated replies until resumed.'}
               </p>
             </div>
@@ -782,6 +782,21 @@ export default function HomeView({
                 </button>
               </div>
             </div>
+
+            {botMode === 'private' && (
+              <div className="bg-amber-950/40 border border-amber-800/60 rounded-xl p-3 text-xs text-amber-200/90 flex items-start justify-between gap-3">
+                <span className="leading-relaxed">
+                  <strong className="text-amber-300">Private Mode Active:</strong> The bot is set to owner-only mode. Other contacts will not receive auto-replies. Switch to <strong className="text-[#6EF7D2]">Public</strong> if you want the bot to auto-reply to other people.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'public' })}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-[#6EF7D2] font-semibold border border-[#6EF7D2]/40 shrink-0 hover:bg-emerald-500/30 cursor-pointer text-[11px]"
+                >
+                  Switch to Public
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
               <button
