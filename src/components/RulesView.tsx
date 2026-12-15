@@ -15,10 +15,25 @@ import {
   X,
   Globe,
   Lock,
+  Ban,
+  RefreshCw,
+  MessageSquare,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { readApiJson } from '../lib/api';
-import type { ApprovedContact, BotConfig, ReplyRule, TonePreset } from '../types/bot';
+import type {
+  AiModelChoice,
+  ApprovedContact,
+  BotConfig,
+  EmojiLevel,
+  GroupConfig,
+  GroupReplyTrigger,
+  GroupRuleStatus,
+  PersonalityStyle,
+  ReplyRule,
+  ResponseLength,
+  WhatsAppGroupInfo,
+} from '../types/bot';
 
 interface ImportCandidate {
   key: string;
@@ -70,10 +85,43 @@ const STATUS_EMOJIS: Array<{ value: string; label: string }> = [
   { value: 'random', label: 'Random' },
 ];
 
+const PERSONALITY_OPTIONS: Array<{ value: PersonalityStyle; label: string; desc: string }> = [
+  { value: 'professional', label: 'Professional', desc: 'Polite, concise & business-ready' },
+  { value: 'friendly', label: 'Friendly', desc: 'Warm, approachable & helpful' },
+  { value: 'funny', label: 'Funny', desc: 'Playful wit & light banter' },
+  { value: 'sarcastic', label: 'Sarcastic', desc: 'Sharp dry humor (never hostile)' },
+  { value: 'intelligent', label: 'Intelligent', desc: 'Insightful & well-reasoned' },
+  { value: 'casual', label: 'Casual', desc: 'Relaxed everyday texting vibe' },
+  { value: 'nigerian_pidgin', label: 'Nigerian Pidgin', desc: 'Natural Pidgin conversation' },
+  { value: 'nigerian_english', label: 'Nigerian English', desc: 'Authentic Nigerian English' },
+  { value: 'standard_english', label: 'Standard English', desc: 'Clear international English' },
+  { value: 'custom', label: 'Custom Prompt', desc: 'Follows your custom instructions' },
+];
+
+const PROMPT_TEMPLATES: Array<{ label: string; prompt: string }> = [
+  {
+    label: 'Friendly Nigerian Guy',
+    prompt:
+      'Reply like a friendly Nigerian guy—warm, witty, natural, and respectful. Use light conversational flow, never sound robotic.',
+  },
+  {
+    label: 'Entertaining Pidgin',
+    prompt:
+      'Use Nigerian Pidgin and make conversations entertaining while still giving accurate answers when asked serious questions.',
+  },
+  {
+    label: 'Smart & Professional',
+    prompt:
+      'Be professional when responding to serious questions, warm for casual greetings, and never sound robotic or repetitive.',
+  },
+];
+
 interface RulesViewProps {
   config: BotConfig;
   rules: ReplyRule[];
   contacts: ApprovedContact[];
+  groupConfigs: GroupConfig[];
+  waConnected: boolean;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onCreateRule: (rule: Omit<ReplyRule, 'id'>) => Promise<void>;
   onToggleRule: (id: string, enabled: boolean) => Promise<void>;
@@ -83,25 +131,27 @@ interface RulesViewProps {
     phone?: string;
     relationship: string;
     customInstruction: string;
+    blocked?: boolean;
+    personality?: PersonalityStyle | '';
+    replyDelayMs?: number;
+    maxWords?: number;
   }) => Promise<void>;
   onUpdateContact: (id: string, patch: Partial<ApprovedContact>) => Promise<void>;
   onDeleteContact: (id: string) => Promise<void>;
+  onFetchGroups: () => Promise<WhatsAppGroupInfo[]>;
+  onUpsertGroupConfig: (group: Omit<GroupConfig, 'id'> & { id?: string }) => Promise<void>;
+  onUpdateGroupConfig: (id: string, patch: Partial<GroupConfig>) => Promise<void>;
+  onDeleteGroupConfig: (id: string) => Promise<void>;
 }
 
-type SubTab = 'rules' | 'contacts' | 'persona';
-
-const TONE_OPTIONS: Array<{ value: TonePreset; label: string }> = [
-  { value: 'casual', label: 'Personal' },
-  { value: 'professional', label: 'Work' },
-  { value: 'busy', label: 'Busy' },
-  { value: 'concise', label: 'Ultra-Short' },
-  { value: 'custom', label: 'Custom' },
-];
+type SubTab = 'contacts' | 'groups' | 'persona' | 'rules';
 
 export default function RulesView({
   config,
   rules,
   contacts,
+  groupConfigs,
+  waConnected,
   onUpdateConfig,
   onCreateRule,
   onToggleRule,
@@ -109,8 +159,12 @@ export default function RulesView({
   onAddContact,
   onUpdateContact,
   onDeleteContact,
+  onFetchGroups,
+  onUpsertGroupConfig,
+  onUpdateGroupConfig,
+  onDeleteGroupConfig,
 }: RulesViewProps) {
-  const [subTab, setSubTab] = useState<SubTab>('rules');
+  const [subTab, setSubTab] = useState<SubTab>('contacts');
 
   // Rule state
   const [ruleName, setRuleName] = useState('');
@@ -126,10 +180,20 @@ export default function RulesView({
   const [contactPhone, setContactPhone] = useState('');
   const [contactRel, setContactRel] = useState('');
   const [contactNote, setContactNote] = useState('');
+  const [contactBlocked, setContactBlocked] = useState(false);
+  const [contactPersonality, setContactPersonality] = useState<PersonalityStyle | ''>('');
   const [contactSearch, setContactSearch] = useState('');
+  const [contactFilterMode, setContactFilterMode] = useState<'all' | 'approved' | 'excluded'>('all');
   const [contactError, setContactError] = useState<string | null>(null);
   const [contactNotice, setContactNotice] = useState<string | null>(null);
   const [addingContact, setAddingContact] = useState(false);
+
+  // Groups state
+  const [discoveredGroups, setDiscoveredGroups] = useState<WhatsAppGroupInfo[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupSearch, setGroupSearch] = useState('');
+  const [groupNotice, setGroupNotice] = useState<string | null>(null);
+  const [groupError, setGroupError] = useState<string | null>(null);
 
   // Import modal state
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -145,6 +209,8 @@ export default function RulesView({
   const [systemPrompt, setSystemPrompt] = useState(config.systemPrompt);
   const [maxWords, setMaxWords] = useState(config.maxWords);
   const [autoTagText, setAutoTagText] = useState(config.autoTagText);
+  const [replyDelayMs, setReplyDelayMs] = useState(config.replyDelayMs ?? 600);
+  const [aiTemperature, setAiTemperature] = useState(config.aiTemperature ?? 0.7);
   const [savingPersona, setSavingPersona] = useState(false);
   const [personaSaved, setPersonaSaved] = useState(false);
   const [personaError, setPersonaError] = useState<string | null>(null);
@@ -154,7 +220,21 @@ export default function RulesView({
     setSystemPrompt(config.systemPrompt);
     setMaxWords(config.maxWords);
     setAutoTagText(config.autoTagText);
-  }, [config.botName, config.systemPrompt, config.maxWords, config.autoTagText]);
+    setReplyDelayMs(config.replyDelayMs ?? 600);
+    setAiTemperature(config.aiTemperature ?? 0.7);
+  }, [
+    config.botName,
+    config.systemPrompt,
+    config.maxWords,
+    config.autoTagText,
+    config.replyDelayMs,
+    config.aiTemperature,
+  ]);
+
+  const activePersonality: PersonalityStyle = config.personalityStyle ?? 'friendly';
+  const activeLength: ResponseLength = config.responseLength ?? 'balanced';
+  const activeEmoji: EmojiLevel = config.emojiLevel ?? 'balanced';
+  const activeModel: AiModelChoice = config.aiModel ?? 'gemini-3.5-flash-lite';
 
   async function handleAddRule(e: React.FormEvent) {
     e.preventDefault();
@@ -203,11 +283,15 @@ export default function RulesView({
         phone: contactPhone.trim() || undefined,
         relationship: contactRel.trim() || 'Contact',
         customInstruction: contactNote.trim(),
+        blocked: contactBlocked,
+        personality: contactPersonality || undefined,
       });
       setContactName('');
       setContactPhone('');
       setContactRel('');
       setContactNote('');
+      setContactBlocked(false);
+      setContactPersonality('');
     } catch (err) {
       setContactError(err instanceof Error ? err.message : 'Unable to add contact.');
     } finally {
@@ -222,10 +306,12 @@ export default function RulesView({
     setPersonaError(null);
     try {
       await onUpdateConfig({
-        botName: botName.trim() || 'X-Corp Bot',
+        botName: botName.trim() || 'X-Corp AI',
         systemPrompt: systemPrompt.trim(),
         maxWords: Number(maxWords) || 45,
         autoTagText: autoTagText.trim() || '[Auto-reply]',
+        replyDelayMs: Number(replyDelayMs) || 0,
+        aiTemperature: Number(aiTemperature),
       });
       setPersonaSaved(true);
       setTimeout(() => setPersonaSaved(false), 2000);
@@ -233,6 +319,62 @@ export default function RulesView({
       setPersonaError(err instanceof Error ? err.message : 'Unable to save changes.');
     } finally {
       setSavingPersona(false);
+    }
+  }
+
+  async function handleLoadWhatsAppGroups() {
+    setGroupError(null);
+    setGroupNotice(null);
+    setGroupsLoading(true);
+    try {
+      const list = await onFetchGroups();
+      setDiscoveredGroups(list);
+      if (list.length === 0) {
+        setGroupNotice('No joined WhatsApp groups found yet.');
+      } else {
+        setGroupNotice(`Loaded ${list.length} joined WhatsApp group(s).`);
+      }
+    } catch (err) {
+      setGroupError(err instanceof Error ? err.message : 'Unable to load WhatsApp groups.');
+    } finally {
+      setGroupsLoading(false);
+    }
+  }
+
+  async function handleAddOrUpdateDiscoveredGroup(
+    g: WhatsAppGroupInfo,
+    overrides?: Partial<GroupConfig>
+  ) {
+    setGroupError(null);
+    const existing = groupConfigs.find((item) => item.groupJid === g.id);
+    try {
+      await onUpsertGroupConfig({
+        id: existing?.id,
+        groupJid: g.id,
+        subject: g.subject,
+        status: overrides?.status ?? existing?.status ?? 'allowed',
+        enabled: overrides?.enabled ?? existing?.enabled ?? true,
+        replyTrigger: overrides?.replyTrigger ?? existing?.replyTrigger ?? 'mention',
+        personality: overrides?.personality ?? existing?.personality ?? '',
+        customInstruction: overrides?.customInstruction ?? existing?.customInstruction ?? '',
+        welcomeEnabled: overrides?.welcomeEnabled ?? existing?.welcomeEnabled ?? false,
+        welcomeMessage:
+          overrides?.welcomeMessage ??
+          existing?.welcomeMessage ??
+          'Welcome {{user}} to {{group}}!',
+        goodbyeEnabled: overrides?.goodbyeEnabled ?? existing?.goodbyeEnabled ?? false,
+        goodbyeMessage:
+          overrides?.goodbyeMessage ??
+          existing?.goodbyeMessage ??
+          'Goodbye {{user}}, we will miss you in {{group}}.',
+        antiSpamEnabled: overrides?.antiSpamEnabled ?? existing?.antiSpamEnabled ?? true,
+        antiLinkEnabled: overrides?.antiLinkEnabled ?? existing?.antiLinkEnabled ?? false,
+        messageCount: existing?.messageCount ?? 0,
+        replyCount: existing?.replyCount ?? 0,
+        lastActiveAt: existing?.lastActiveAt,
+      });
+    } catch (err) {
+      setGroupError(err instanceof Error ? err.message : 'Failed to save group rule.');
     }
   }
 
@@ -272,7 +414,9 @@ export default function RulesView({
       setImportSearch('');
       setImportModalOpen(true);
       if (list.length === 0) {
-        setContactNotice('No WhatsApp contacts synced yet. Link WhatsApp and receive/send messages or open a group chat, then try again.');
+        setContactNotice(
+          'No WhatsApp contacts synced yet. Link WhatsApp and receive/send messages or open a group chat, then try again.'
+        );
       }
     } catch (err) {
       setContactError(err instanceof Error ? err.message : 'Unable to fetch WhatsApp contacts.');
@@ -317,13 +461,15 @@ export default function RulesView({
         }
         if (list.length > 0) {
           setImportCandidates(list);
-          setSelectedImportKeys(new Set(list.filter((c) => !isAlreadyApproved(c)).map((c) => c.key)));
+          setSelectedImportKeys(
+            new Set(list.filter((c) => !isAlreadyApproved(c)).map((c) => c.key))
+          );
           setImportSearch('');
           setImportModalOpen(true);
           return;
         }
       } catch {
-        // User cancelled or browser blocked native picker; fall back to .vcf file input
+        // Fallback to .vcf
       }
     }
 
@@ -342,7 +488,9 @@ export default function RulesView({
         return;
       }
       setImportCandidates(parsed);
-      setSelectedImportKeys(new Set(parsed.filter((c) => !isAlreadyApproved(c)).map((c) => c.key)));
+      setSelectedImportKeys(
+        new Set(parsed.filter((c) => !isAlreadyApproved(c)).map((c) => c.key))
+      );
       setImportSearch('');
       setImportModalOpen(true);
     } catch {
@@ -371,7 +519,9 @@ export default function RulesView({
         addedCount += 1;
       }
       setImportModalOpen(false);
-      setContactNotice(`Imported ${addedCount} contact${addedCount === 1 ? '' : 's'} into your auto-reply list.`);
+      setContactNotice(
+        `Imported ${addedCount} contact${addedCount === 1 ? '' : 's'} into your auto-reply list.`
+      );
     } catch (err) {
       setContactError(err instanceof Error ? err.message : 'Failed to import selected contacts.');
     } finally {
@@ -380,6 +530,8 @@ export default function RulesView({
   }
 
   const filteredContacts = contacts.filter((c) => {
+    if (contactFilterMode === 'approved' && c.blocked) return false;
+    if (contactFilterMode === 'excluded' && !c.blocked) return false;
     const q = contactSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -389,14 +541,22 @@ export default function RulesView({
     );
   });
 
+  const filteredGroups = groupConfigs.filter((g) => {
+    const q = groupSearch.trim().toLowerCase();
+    if (!q) return true;
+    return g.subject.toLowerCase().includes(q) || g.groupJid.toLowerCase().includes(q);
+  });
+
   return (
     <div className="space-y-6 min-w-0">
-      <div className="grid grid-cols-3 sm:inline-grid sm:grid-cols-3 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
+      {/* Sub-navigation Tabs */}
+      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-4 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
         {(
           [
-            { id: 'rules', label: 'Rules' },
-            { id: 'contacts', label: 'Contacts' },
-            { id: 'persona', label: 'Bot & Status' },
+            { id: 'contacts', label: 'Contacts & DMs' },
+            { id: 'groups', label: 'WhatsApp Groups' },
+            { id: 'persona', label: 'AI Personality' },
+            { id: 'rules', label: 'Keyword Rules' },
           ] as Array<{ id: SubTab; label: string }>
         ).map((tab) => {
           const active = subTab === tab.id;
@@ -405,7 +565,7 @@ export default function RulesView({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`min-h-[40px] px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap truncate cursor-pointer ${
+              className={`min-h-[40px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap truncate cursor-pointer ${
                 active ? 'bg-[#6EF7D2] text-[#07131C]' : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -415,7 +575,1092 @@ export default function RulesView({
         })}
       </div>
 
-      {/* Sub-tab 1: Rules */}
+      {/* Sub-tab 1: Contacts & Direct Chat Auto-Reply Rules */}
+      {subTab === 'contacts' && (
+        <div className="space-y-6 min-w-0">
+          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-white">Direct Chat Auto-Reply Control</h2>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                  Decide whether the bot replies to all private chats or only approved contacts, and exclude specific people cleanly.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({ autoReplyPrivateChats: !config.autoReplyPrivateChats })
+                  }
+                  className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    config.autoReplyPrivateChats
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  Private Auto-Reply: {config.autoReplyPrivateChats ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({ enforceServerAllowlist: !config.enforceServerAllowlist })
+                  }
+                  className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    config.enforceServerAllowlist
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-200 border-slate-700'
+                  }`}
+                >
+                  {config.enforceServerAllowlist ? 'Approved Contacts Only' : 'Everyone (Except Excluded)'}
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleImportWhatsAppContacts}
+                disabled={importLoading}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] font-semibold text-xs inline-flex items-center gap-2 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Users className="w-4 h-4" />
+                {importLoading ? 'Loading Contacts...' : 'Import from WhatsApp'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleImportPhoneContacts}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Upload className="w-4 h-4 text-[#6EF7D2]" />
+                Import Phone Contacts (.vcf)
+              </button>
+
+              <input
+                ref={vcfInputRef}
+                type="file"
+                accept=".vcf,.vcard,text/vcard,text/x-vcard"
+                onChange={handleVcfFileSelected}
+                className="hidden"
+              />
+            </div>
+
+            {contactNotice && <p className="text-xs text-[#6EF7D2]">{contactNotice}</p>}
+          </div>
+
+          <form
+            onSubmit={handleAddContactSubmit}
+            className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
+          >
+            <h3 className="text-sm font-semibold text-white">Add Contact Rule</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Contact Name
+                </label>
+                <input
+                  type="text"
+                  value={contactName}
+                  onChange={(e) => setContactName(e.target.value)}
+                  placeholder="Exact WhatsApp name"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  value={contactPhone}
+                  onChange={(e) => setContactPhone(e.target.value)}
+                  placeholder="2348012345678"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Rule Type
+                </label>
+                <select
+                  value={contactBlocked ? 'excluded' : 'approved'}
+                  onChange={(e) => setContactBlocked(e.target.value === 'excluded')}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                >
+                  <option value="approved">Allow Auto-Reply</option>
+                  <option value="excluded">Exclude (Never Auto-Reply)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Personality Override
+                </label>
+                <select
+                  value={contactPersonality}
+                  onChange={(e) => setContactPersonality(e.target.value as PersonalityStyle | '')}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                >
+                  <option value="">Use Global Default</option>
+                  {PERSONALITY_OPTIONS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Relationship / Tag
+                </label>
+                <input
+                  type="text"
+                  value={contactRel}
+                  onChange={(e) => setContactRel(e.target.value)}
+                  placeholder="Client, Friend..."
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
+              <div className="flex-1">
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Custom Contact Instruction (optional)
+                </label>
+                <input
+                  type="text"
+                  value={contactNote}
+                  onChange={(e) => setContactNote(e.target.value)}
+                  placeholder="e.g. Reply warmly in Pidgin, or address formally..."
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={addingContact}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Add Contact Rule
+              </button>
+            </div>
+            {contactError && <p className="text-xs text-red-400">{contactError}</p>}
+          </form>
+
+          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-xl bg-[#080D18] border border-slate-800 p-1">
+                  {(
+                    [
+                      { id: 'all', label: `All (${contacts.length})` },
+                      {
+                        id: 'approved',
+                        label: `Allowed (${contacts.filter((c) => !c.blocked).length})`,
+                      },
+                      {
+                        id: 'excluded',
+                        label: `Excluded (${contacts.filter((c) => c.blocked).length})`,
+                      },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setContactFilterMode(f.id)}
+                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        contactFilterMode === f.id
+                          ? 'bg-[#6EF7D2] text-[#07131C]'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={contactSearch}
+                  onChange={(e) => setContactSearch(e.target.value)}
+                  placeholder="Search contacts..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-800/70">
+              {filteredContacts.length === 0 ? (
+                <div className="p-8 text-center">
+                  <p className="text-sm font-medium text-slate-300">No contacts matching filter</p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Add approved or excluded contacts above, or import them directly from WhatsApp.
+                  </p>
+                </div>
+              ) : (
+                filteredContacts.map((c) => (
+                  <div
+                    key={c.id}
+                    className="px-4 sm:px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-sm font-semibold text-white">{c.name}</span>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-slate-300">{c.relationship}</span>
+                        {c.phone && (
+                          <>
+                            <span className="text-slate-600">·</span>
+                            <span className="font-mono text-slate-400">+{c.phone}</span>
+                          </>
+                        )}
+                        <span className="text-slate-600">·</span>
+                        <span className="font-mono text-slate-400 tabular-nums">
+                          {c.messageCount || 0} msgs
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 truncate">
+                        {c.customInstruction || 'Uses global or selected per-contact personality'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <select
+                        aria-label={`Personality for ${c.name}`}
+                        value={c.personality ?? ''}
+                        onChange={(e) =>
+                          onUpdateContact(c.id, {
+                            personality: e.target.value as PersonalityStyle | '',
+                          })
+                        }
+                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#080D18] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                      >
+                        <option value="">Default Personality</option>
+                        {PERSONALITY_OPTIONS.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateContact(c.id, {
+                            blocked: !c.blocked,
+                            enabled: c.blocked ? true : false,
+                          })
+                        }
+                        className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
+                          c.blocked
+                            ? 'bg-red-950/60 text-red-200 border-red-800/70'
+                            : 'bg-[#080D18] text-slate-300 border-slate-700 hover:border-slate-600'
+                        }`}
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        {c.blocked ? 'Excluded' : 'Exclude'}
+                      </button>
+
+                      {!c.blocked && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateContact(c.id, { enabled: !c.enabled })}
+                          className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
+                            c.enabled
+                              ? 'bg-[#6EF7D2]/12 text-emerald-300 border-[#6EF7D2]/30'
+                              : 'bg-slate-800 text-slate-400 border-slate-700'
+                          }`}
+                        >
+                          {c.enabled ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                              Active
+                            </>
+                          ) : (
+                            <>
+                              <PauseCircle className="w-3.5 h-3.5 text-slate-500" />
+                              Paused
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onDeleteContact(c.id)}
+                        aria-label={`Delete ${c.name}`}
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-red-400 rounded-xl hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 2: WhatsApp Groups Automation */}
+      {subTab === 'groups' && (
+        <div className="space-y-6 min-w-0">
+          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-white">WhatsApp Group Automation</h2>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                  Approve or silence individual WhatsApp groups, require mentions or quote-replies, set group-specific personalities, and enable welcome/goodbye &amp; anti-link rules.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ autoReplyGroups: !config.autoReplyGroups })}
+                  className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    config.autoReplyGroups
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  Global Groups: {config.autoReplyGroups ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!waConnected || groupsLoading}
+                  onClick={() => void handleLoadWhatsAppGroups()}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${groupsLoading ? 'animate-spin' : ''}`} />
+                  {groupsLoading ? 'Scanning Groups...' : 'Load Joined Groups'}
+                </button>
+              </div>
+            </div>
+
+            {groupNotice && <p className="text-xs text-[#6EF7D2]">{groupNotice}</p>}
+            {groupError && <p className="text-xs text-red-400">{groupError}</p>}
+
+            {/* Discovered Groups Quick-Add Picker */}
+            {discoveredGroups.length > 0 && (
+              <div className="pt-3 border-t border-slate-800/80 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-200">
+                  Joined WhatsApp Groups ({discoveredGroups.length})
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                  {discoveredGroups.map((g) => {
+                    const existing = groupConfigs.find((cfg) => cfg.groupJid === g.id);
+                    return (
+                      <div
+                        key={g.id}
+                        className="p-3 rounded-xl bg-[#080D18] border border-slate-800 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">{g.subject}</p>
+                          <p className="text-[11px] text-slate-400 tabular-nums">
+                            {g.participantsCount} members ·{' '}
+                            <span className={g.isAdmin ? 'text-emerald-300' : 'text-slate-400'}>
+                              {g.isAdmin ? 'Bot is Admin' : 'Member'}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleAddOrUpdateDiscoveredGroup(g, {
+                                status: 'allowed',
+                                enabled: true,
+                              })
+                            }
+                            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                              existing?.status === 'allowed'
+                                ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
+                                : 'bg-[#0E1626] text-slate-200 border-slate-700 hover:border-[#6EF7D2]/50'
+                            }`}
+                          >
+                            Allow
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleAddOrUpdateDiscoveredGroup(g, {
+                                status: 'excluded',
+                                enabled: false,
+                                replyTrigger: 'ignore',
+                              })
+                            }
+                            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                              existing?.status === 'excluded'
+                                ? 'bg-red-900/70 text-red-100 border-red-700'
+                                : 'bg-[#0E1626] text-slate-400 border-slate-700 hover:border-red-700'
+                            }`}
+                          >
+                            Exclude
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Configured Groups List */}
+          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <span className="text-xs font-medium text-slate-300 tabular-nums">
+                Configured Group Rules ({filteredGroups.length})
+              </span>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={groupSearch}
+                  onChange={(e) => setGroupSearch(e.target.value)}
+                  placeholder="Filter configured groups..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+            </div>
+
+            {filteredGroups.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <MessageSquare className="w-7 h-7 text-slate-600 mx-auto" />
+                <p className="text-sm font-medium text-slate-200">No group rules configured yet</p>
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  Click &quot;Load Joined Groups&quot; above after linking WhatsApp to choose which groups allow auto-replies, mentions, welcome messages, or anti-link protection.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/80">
+                {filteredGroups.map((g) => (
+                  <div key={g.id} className="p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-sm font-semibold text-white truncate">
+                            {g.subject}
+                          </span>
+                          <span className="text-slate-600">·</span>
+                          <span className="font-mono text-slate-400 tabular-nums">
+                            {g.messageCount} msgs / {g.replyCount} replies
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                          {g.groupJid}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <select
+                          aria-label={`Status for ${g.subject}`}
+                          value={g.status}
+                          onChange={(e) =>
+                            onUpdateGroupConfig(g.id, {
+                              status: e.target.value as GroupRuleStatus,
+                              enabled: e.target.value !== 'excluded',
+                            })
+                          }
+                          className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#080D18] border border-slate-700 text-xs text-white"
+                        >
+                          <option value="allowed">Allowed</option>
+                          <option value="default">Default</option>
+                          <option value="excluded">Excluded (Silent)</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => onUpdateGroupConfig(g.id, { enabled: !g.enabled })}
+                          className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border cursor-pointer ${
+                            g.enabled
+                              ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                              : 'bg-slate-800 text-slate-400 border-slate-700'
+                          }`}
+                        >
+                          {g.enabled ? 'Active' : 'Paused'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onDeleteGroupConfig(g.id)}
+                          aria-label={`Remove ${g.subject}`}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          When Should Bot Reply?
+                        </label>
+                        <select
+                          value={g.replyTrigger}
+                          onChange={(e) =>
+                            onUpdateGroupConfig(g.id, {
+                              replyTrigger: e.target.value as GroupReplyTrigger,
+                            })
+                          }
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                        >
+                          <option value="mention">Only when mentioned (@bot)</option>
+                          <option value="quote">Only when quoted / replied to</option>
+                          <option value="all">All messages in this group</option>
+                          <option value="ignore">Ignore all group messages</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Group Personality
+                        </label>
+                        <select
+                          value={g.personality}
+                          onChange={(e) =>
+                            onUpdateGroupConfig(g.id, {
+                              personality: e.target.value as PersonalityStyle | '',
+                            })
+                          }
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                        >
+                          <option value="">Global Default</option>
+                          {PERSONALITY_OPTIONS.map((p) => (
+                            <option key={p.value} value={p.value}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Custom Group Instruction
+                        </label>
+                        <input
+                          type="text"
+                          defaultValue={g.customInstruction}
+                          onBlur={(e) => {
+                            if (e.target.value !== g.customInstruction) {
+                              void onUpdateGroupConfig(g.id, {
+                                customInstruction: e.target.value,
+                              });
+                            }
+                          }}
+                          placeholder="e.g. Keep group tone fun..."
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100 placeholder-slate-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateGroupConfig(g.id, { welcomeEnabled: !g.welcomeEnabled })
+                        }
+                        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                          g.welcomeEnabled
+                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                        }`}
+                      >
+                        Welcome: {g.welcomeEnabled ? 'On' : 'Off'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateGroupConfig(g.id, { goodbyeEnabled: !g.goodbyeEnabled })
+                        }
+                        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                          g.goodbyeEnabled
+                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                        }`}
+                      >
+                        Goodbye: {g.goodbyeEnabled ? 'On' : 'Off'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateGroupConfig(g.id, { antiLinkEnabled: !g.antiLinkEnabled })
+                        }
+                        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                          g.antiLinkEnabled
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                        }`}
+                      >
+                        Anti-Link: {g.antiLinkEnabled ? 'On' : 'Off'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateGroupConfig(g.id, { antiSpamEnabled: !g.antiSpamEnabled })
+                        }
+                        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                          g.antiSpamEnabled
+                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                        }`}
+                      >
+                        Anti-Spam: {g.antiSpamEnabled ? 'On' : 'Off'}
+                      </button>
+                    </div>
+
+                    {(g.welcomeEnabled || g.goodbyeEnabled) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        {g.welcomeEnabled && (
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">
+                              Welcome Template (supports {'{{user}}'} &amp; {'{{group}}'})
+                            </label>
+                            <input
+                              type="text"
+                              defaultValue={g.welcomeMessage}
+                              onBlur={(e) => {
+                                if (e.target.value !== g.welcomeMessage) {
+                                  void onUpdateGroupConfig(g.id, {
+                                    welcomeMessage: e.target.value,
+                                  });
+                                }
+                              }}
+                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                            />
+                          </div>
+                        )}
+                        {g.goodbyeEnabled && (
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">
+                              Goodbye Template (supports {'{{user}}'} &amp; {'{{group}}'})
+                            </label>
+                            <input
+                              type="text"
+                              defaultValue={g.goodbyeMessage}
+                              onBlur={(e) => {
+                                if (e.target.value !== g.goodbyeMessage) {
+                                  void onUpdateGroupConfig(g.id, {
+                                    goodbyeMessage: e.target.value,
+                                  });
+                                }
+                              }}
+                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 3: Full AI Personality Studio, Model, Delays & Recovery */}
+      {subTab === 'persona' && (
+        <form
+          onSubmit={handleSavePersona}
+          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-6 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-white">
+                AI Personality, Response Style &amp; Automation
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Choose from 10 personalities including Nigerian Pidgin &amp; Nigerian English, tune length &amp; reply speed, and configure Status/Recovery automation.
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={savingPersona}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {personaSaved ? <Check className="w-4 h-4" /> : null}
+              {savingPersona ? 'Saving...' : personaSaved ? 'Saved' : 'Save Changes'}
+            </button>
+          </div>
+          {personaError && <p className="text-xs text-red-400">{personaError}</p>}
+
+          <div className="space-y-5 min-w-0">
+            {/* Access Mode */}
+            <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-slate-100">Bot Access Mode</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {(config.botMode || 'public') === 'public'
+                    ? 'Public: Contacts and approved groups can use menu commands and trigger auto-replies.'
+                    : 'Private: Only you (the linked owner) can use commands; contacts receive no bot replies.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'public' })}
+                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
+                    (config.botMode || 'public') === 'public'
+                      ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
+                      : 'bg-slate-900 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  Public
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ botMode: 'private' })}
+                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
+                    config.botMode === 'private'
+                      ? 'bg-amber-400 text-[#07131C] border-amber-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Private
+                </button>
+              </div>
+            </div>
+
+            {/* 10 Personality Grid */}
+            <div className="space-y-2.5">
+              <label className="block text-xs font-medium text-slate-300">
+                Select Primary Bot Personality
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                {PERSONALITY_OPTIONS.map((opt) => {
+                  const active = activePersonality === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onUpdateConfig({ personalityStyle: opt.value })}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#6EF7D2]/15 border-[#6EF7D2] text-white'
+                          : 'bg-[#080D18] border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <p className={`text-xs font-semibold ${active ? 'text-[#6EF7D2]' : 'text-white'}`}>
+                        {opt.label}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Length, Emoji, Model & Temperature */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Response Length
+                </label>
+                <select
+                  value={activeLength}
+                  onChange={(e) =>
+                    onUpdateConfig({ responseLength: e.target.value as ResponseLength })
+                  }
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                >
+                  <option value="short">Short Replies</option>
+                  <option value="balanced">Balanced Replies</option>
+                  <option value="detailed">Detailed Replies</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Emoji Style
+                </label>
+                <select
+                  value={activeEmoji}
+                  onChange={(e) => onUpdateConfig({ emojiLevel: e.target.value as EmojiLevel })}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                >
+                  <option value="minimal">Minimal Emojis</option>
+                  <option value="balanced">Balanced Emojis</option>
+                  <option value="rich">Emoji-Rich Replies</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  AI Model Engine
+                </label>
+                <select
+                  value={activeModel}
+                  onChange={(e) => onUpdateConfig({ aiModel: e.target.value as AiModelChoice })}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                >
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Deep)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Max Words per Reply
+                </label>
+                <input
+                  type="number"
+                  min={8}
+                  max={300}
+                  value={maxWords}
+                  onChange={(e) => setMaxWords(Number(e.target.value))}
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              </div>
+            </div>
+
+            {/* Reply Delay & Temperature Slider */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-200">Natural Reply Delay</span>
+                  <span className="font-mono text-[#6EF7D2] tabular-nums">
+                    {(replyDelayMs / 1000).toFixed(2)}s ({replyDelayMs} ms)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={15000}
+                  step={250}
+                  value={replyDelayMs}
+                  onChange={(e) => setReplyDelayMs(Number(e.target.value))}
+                  className="w-full accent-[#6EF7D2]"
+                />
+                <p className="text-[11px] text-slate-400">
+                  Adds a human-like pause (with optional typing indicator) before sending AI replies.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-200">Creativity (Temperature)</span>
+                  <span className="font-mono text-[#6EF7D2] tabular-nums">
+                    {activeModel === 'gemini-4-hydrogen' ? 'Auto-Managed' : aiTemperature.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  disabled={activeModel === 'gemini-4-hydrogen'}
+                  value={aiTemperature}
+                  onChange={(e) => setAiTemperature(Number(e.target.value))}
+                  className="w-full accent-[#6EF7D2] disabled:opacity-40"
+                />
+                <p className="text-[11px] text-slate-400">
+                  {activeModel === 'gemini-4-hydrogen'
+                    ? 'Temperature & sampling parameters are locked on gemini-4-hydrogen for optimal model stability.'
+                    : 'Lower values stay strictly factual; higher values make casual banter more expressive.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Custom Personality Instructions + Prompt Chips */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-300">
+                  Custom Personality Instructions
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {PROMPT_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.label}
+                      type="button"
+                      onClick={() => setSystemPrompt(tpl.prompt)}
+                      className="px-2.5 py-1 rounded-lg bg-[#080D18] hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                    >
+                      + {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <textarea
+                rows={4}
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                placeholder='e.g. "Reply like a friendly Nigerian guy." or "Use Nigerian Pidgin and make conversations entertaining."'
+                className="w-full px-4 py-3 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2] leading-relaxed"
+              />
+            </div>
+
+            {/* Bot Display Name */}
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Bot Display Name
+              </label>
+              <input
+                type="text"
+                value={botName}
+                onChange={(e) => setBotName(e.target.value)}
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              />
+            </div>
+
+            {/* WhatsApp Status Auto-View & Auto-React */}
+            <div className="pt-4 border-t border-slate-800/80 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
+                <Eye className="w-4 h-4" />
+                <span>WhatsApp Status Automation</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-100">Auto-View Statuses</p>
+                  <p className="text-xs text-slate-400">
+                    Automatically open &amp; mark contacts&apos; new WhatsApp Status updates as viewed
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ autoViewStatus: !config.autoViewStatus })}
+                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
+                    config.autoViewStatus
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  {config.autoViewStatus ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-100">Auto-React to Statuses</p>
+                  <p className="text-xs text-slate-400">
+                    Send an emoji reaction right after viewing a contact&apos;s WhatsApp Status
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ autoReactStatus: !config.autoReactStatus })}
+                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
+                    config.autoReactStatus
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  {config.autoReactStatus ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              {config.autoReactStatus && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Status Reaction Emoji
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {STATUS_EMOJIS.map((emoji) => {
+                      const active = config.statusReactEmoji === emoji.value;
+                      return (
+                        <button
+                          key={emoji.value}
+                          type="button"
+                          onClick={() => onUpdateConfig({ statusReactEmoji: emoji.value })}
+                          className={`min-h-[40px] px-3.5 py-1.5 text-sm font-semibold rounded-xl border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
+                              : 'bg-[#080D18] text-slate-200 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          {emoji.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Recovery & Memory */}
+            <div className="pt-4 border-t border-slate-800/80 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
+                <ShieldCheck className="w-4 h-4" />
+                <span>Recovery Vault &amp; Conversation Continuity</span>
+              </div>
+
+              {[
+                {
+                  key: 'antiDeleteEnabled' as const,
+                  title: 'Anti-Delete Recovery',
+                  desc: 'Recover deleted texts and media into your Vault before they vanish',
+                  val: config.antiDeleteEnabled,
+                },
+                {
+                  key: 'antiViewOnceEnabled' as const,
+                  title: 'View-Once Capture',
+                  desc: 'Auto-save View-Once photos, videos, and voice notes to your Vault',
+                  val: config.antiViewOnceEnabled,
+                },
+                {
+                  key: 'forwardRecoveredToSelf' as const,
+                  title: 'Send Recovered Items to Me',
+                  desc: 'Forward recovered deleted & View-Once items straight to your own WhatsApp chat',
+                  val: config.forwardRecoveredToSelf,
+                },
+                {
+                  key: 'autoSaveMedia' as const,
+                  title: 'Auto-Save All Incoming Media',
+                  desc: 'Automatically save incoming photos, videos, and voice notes into Vault',
+                  val: config.autoSaveMedia,
+                },
+                {
+                  key: 'useConversationMemory' as const,
+                  title: 'Per-Chat Conversation Memory',
+                  desc: 'Remembers recent context per individual chat thread without leaking into other chats',
+                  val: config.useConversationMemory,
+                },
+                {
+                  key: 'appendAutoTag' as const,
+                  title: 'Append Auto-Reply Label',
+                  desc: 'Adds a short footer note so contacts know the reply was automated',
+                  val: config.appendAutoTag,
+                },
+              ].map((item) => (
+                <div key={item.key} className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-100">{item.title}</p>
+                    <p className="text-xs text-slate-400">{item.desc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({ [item.key]: !item.val })}
+                    className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
+                      item.val
+                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {item.val ? 'On' : 'Off'}
+                  </button>
+                </div>
+              ))}
+
+              {config.appendAutoTag && (
+                <input
+                  type="text"
+                  value={autoTagText}
+                  onChange={(e) => setAutoTagText(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                />
+              )}
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Sub-tab 4: Keyword Rules */}
       {subTab === 'rules' && (
         <div className="space-y-6 min-w-0">
           <form
@@ -425,7 +1670,7 @@ export default function RulesView({
             <div>
               <h2 className="text-base font-semibold text-white">Create Keyword Rule</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Instant rules reply immediately; AI Context Hints give Gemini verified facts when keywords appear.
+                Instant rules reply immediately; AI Knowledge Hints give Gemini verified facts when keywords appear.
               </p>
             </div>
 
@@ -504,7 +1749,7 @@ export default function RulesView({
           <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
             {rules.length === 0 ? (
               <div className="p-8 text-center">
-                <p className="text-sm font-medium text-slate-200">No custom rules yet</p>
+                <p className="text-sm font-medium text-slate-200">No custom keyword rules yet</p>
                 <p className="text-xs text-slate-400 mt-1">
                   Add your first keyword rule above for instant replies or verified facts.
                 </p>
@@ -517,7 +1762,9 @@ export default function RulesView({
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <span className="text-sm font-semibold text-white break-words">{rule.name}</span>
+                      <span className="text-sm font-semibold text-white break-words">
+                        {rule.name}
+                      </span>
                       <span className="text-slate-600">·</span>
                       <span className="inline-flex items-center gap-1 text-xs text-slate-300">
                         {rule.mode === 'instant' ? (
@@ -565,607 +1812,6 @@ export default function RulesView({
         </div>
       )}
 
-      {/* Sub-tab 2: Contacts */}
-      {subTab === 'contacts' && (
-        <div className="space-y-6 min-w-0">
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="min-w-0">
-                <h2 className="text-base font-semibold text-white">Who Receives Auto-Replies</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Choose whether the bot replies to everyone or only the contacts you select below.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ enforceServerAllowlist: !config.enforceServerAllowlist })
-                }
-                className={`min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  config.enforceServerAllowlist
-                    ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                    : 'bg-slate-800 text-slate-200 border-slate-700'
-                }`}
-              >
-                {config.enforceServerAllowlist ? 'Approved Contacts Only' : 'Reply to Everyone'}
-              </button>
-            </div>
-
-            <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleImportWhatsAppContacts}
-                disabled={importLoading}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] font-semibold text-xs inline-flex items-center gap-2 disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                <Users className="w-4 h-4" />
-                {importLoading ? 'Loading Contacts...' : 'Import from WhatsApp'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleImportPhoneContacts}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Upload className="w-4 h-4 text-[#6EF7D2]" />
-                Import Phone Contacts (.vcf)
-              </button>
-
-              <input
-                ref={vcfInputRef}
-                type="file"
-                accept=".vcf,.vcard,text/vcard,text/x-vcard"
-                onChange={handleVcfFileSelected}
-                className="hidden"
-              />
-            </div>
-
-            {contactNotice && (
-              <p className="text-xs text-[#6EF7D2]">{contactNotice}</p>
-            )}
-          </div>
-
-          <form
-            onSubmit={handleAddContactSubmit}
-            className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Contact Name
-                </label>
-                <input
-                  type="text"
-                  value={contactName}
-                  onChange={(e) => setContactName(e.target.value)}
-                  placeholder="Exact WhatsApp name"
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  WhatsApp Number (optional)
-                </label>
-                <input
-                  type="tel"
-                  value={contactPhone}
-                  onChange={(e) => setContactPhone(e.target.value)}
-                  placeholder="2348012345678"
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Relationship
-                </label>
-                <input
-                  type="text"
-                  value={contactRel}
-                  onChange={(e) => setContactRel(e.target.value)}
-                  placeholder="Client, Friend, Family"
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Tone Guidance (optional)
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={contactNote}
-                    onChange={(e) => setContactNote(e.target.value)}
-                    placeholder="Keep casual..."
-                    className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={addingContact}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center gap-1.5 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Add
-                  </button>
-                </div>
-              </div>
-            </div>
-            {contactError && <p className="text-xs text-red-400">{contactError}</p>}
-          </form>
-
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <span className="text-xs text-slate-400 tabular-nums">
-                {filteredContacts.length} contacts
-              </span>
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={contactSearch}
-                  onChange={(e) => setContactSearch(e.target.value)}
-                  placeholder="Search contacts..."
-                  className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              </div>
-            </div>
-
-            <div className="divide-y divide-slate-800/70">
-              {filteredContacts.length === 0 ? (
-                <div className="p-8 text-center">
-                  <p className="text-sm font-medium text-slate-300">No contacts saved yet</p>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Add contacts above if you want per-contact tone instructions or an allowlist.
-                  </p>
-                </div>
-              ) : (
-                filteredContacts.map((c) => (
-                  <div
-                    key={c.id}
-                    className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">{c.name}</span>
-                        <span className="text-slate-600">·</span>
-                        <span className="text-xs text-slate-300">{c.relationship}</span>
-                        {c.phone && (
-                          <>
-                            <span className="text-slate-600">·</span>
-                            <span className="text-xs font-mono text-slate-400">+{c.phone}</span>
-                          </>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-400 truncate">
-                        {c.customInstruction || 'Uses your default bot persona'}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateContact(c.id, { enabled: !c.enabled })}
-                        className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
-                          c.enabled
-                            ? 'bg-[#6EF7D2]/12 text-emerald-300 border-[#6EF7D2]/30'
-                            : 'bg-slate-800 text-slate-400 border-slate-700'
-                        }`}
-                      >
-                        {c.enabled ? (
-                          <>
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                            Enabled
-                          </>
-                        ) : (
-                          <>
-                            <PauseCircle className="w-3.5 h-3.5 text-slate-500" />
-                            Paused
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteContact(c.id)}
-                        aria-label={`Delete ${c.name}`}
-                        className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-red-400 rounded-xl hover:bg-slate-800 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Sub-tab 3: Bot Persona, Recovery & Status Controls */}
-      {subTab === 'persona' && (
-        <form
-          onSubmit={handleSavePersona}
-          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-6 min-w-0"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white">Assistant Identity, Recovery & Status</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Customize how your bot replies, recovers deleted/View-Once items, and reacts to WhatsApp statuses.
-              </p>
-            </div>
-            <button
-              type="submit"
-              disabled={savingPersona}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {personaSaved ? <Check className="w-4 h-4" /> : null}
-              {savingPersona ? 'Saving...' : personaSaved ? 'Saved' : 'Save Changes'}
-            </button>
-          </div>
-          {personaError && <p className="text-xs text-red-400">{personaError}</p>}
-
-          <div className="space-y-4 min-w-0">
-            <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-100">Bot Access Mode</p>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {(config.botMode || 'public') === 'public'
-                    ? 'Public: Contacts and groups can use menu commands and trigger auto-replies.'
-                    : 'Private: Only you (the linked owner) can use commands; contacts receive no bot replies.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ botMode: 'public' })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
-                    (config.botMode || 'public') === 'public'
-                      ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                      : 'bg-slate-900 text-slate-300 border-slate-700'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  Public
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ botMode: 'private' })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
-                    config.botMode === 'private'
-                      ? 'bg-amber-400 text-[#07131C] border-amber-400'
-                      : 'bg-slate-900 text-slate-300 border-slate-700'
-                  }`}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Private
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-2">Reply Tone</label>
-              <div className="flex flex-wrap gap-2">
-                {TONE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => onUpdateConfig({ tone: opt.value })}
-                    className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
-                      config.tone === opt.value
-                        ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                        : 'bg-[#080D18] text-slate-300 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Instructions for AI Replies
-              </label>
-              <textarea
-                rows={4}
-                value={systemPrompt}
-                onChange={(e) => setSystemPrompt(e.target.value)}
-                className="w-full px-4 py-3 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2] leading-relaxed"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Bot Display Name
-                </label>
-                <input
-                  type="text"
-                  value={botName}
-                  onChange={(e) => setBotName(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Max Words per Reply
-                </label>
-                <input
-                  type="number"
-                  min={8}
-                  max={200}
-                  value={maxWords}
-                  onChange={(e) => setMaxWords(Number(e.target.value))}
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              </div>
-            </div>
-
-            {/* WhatsApp Status Auto-View & Auto-React */}
-            <div className="pt-4 border-t border-slate-800/80 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
-                <Eye className="w-4 h-4" />
-                <span>WhatsApp Status Automation</span>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Auto-View Statuses</p>
-                  <p className="text-xs text-slate-400">
-                    Automatically open & mark contacts&apos; new WhatsApp Status updates as viewed
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ autoViewStatus: !config.autoViewStatus })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.autoViewStatus
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.autoViewStatus ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Auto-React to Statuses</p>
-                  <p className="text-xs text-slate-400">
-                    Send an emoji reaction right after viewing a contact&apos;s WhatsApp Status
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ autoReactStatus: !config.autoReactStatus })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.autoReactStatus
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.autoReactStatus ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              {config.autoReactStatus && (
-                <div className="space-y-2">
-                  <label className="block text-xs font-medium text-slate-300">
-                    Status Reaction Emoji
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    {STATUS_EMOJIS.map((emoji) => {
-                      const active = config.statusReactEmoji === emoji.value;
-                      return (
-                        <button
-                          key={emoji.value}
-                          type="button"
-                          onClick={() => onUpdateConfig({ statusReactEmoji: emoji.value })}
-                          className={`min-h-[40px] px-3.5 py-1.5 text-sm font-semibold rounded-xl border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                              : 'bg-[#080D18] text-slate-200 border-slate-800 hover:border-slate-700'
-                          }`}
-                        >
-                          {emoji.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Anti-Delete & Media Protection */}
-            <div className="pt-4 border-t border-slate-800/80 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Message Recovery & Media Protection</span>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Anti-Delete Recovery</p>
-                  <p className="text-xs text-slate-400">
-                    Recover deleted texts and media into your Vault before they vanish
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ antiDeleteEnabled: !config.antiDeleteEnabled })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.antiDeleteEnabled
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.antiDeleteEnabled ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">View-Once Capture</p>
-                  <p className="text-xs text-slate-400">
-                    Auto-save View-Once photos, videos, and voice notes to your Vault
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig({ antiViewOnceEnabled: !config.antiViewOnceEnabled })
-                  }
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.antiViewOnceEnabled
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.antiViewOnceEnabled ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Send Recovered Items to Me</p>
-                  <p className="text-xs text-slate-400">
-                    Forward recovered deleted &amp; View-Once items straight to your own WhatsApp chat
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig({ forwardRecoveredToSelf: !config.forwardRecoveredToSelf })
-                  }
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.forwardRecoveredToSelf
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.forwardRecoveredToSelf ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Auto-Save All Incoming Media</p>
-                  <p className="text-xs text-slate-400">
-                    Automatically save every incoming photo, video, and voice note into Vault
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ autoSaveMedia: !config.autoSaveMedia })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.autoSaveMedia
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.autoSaveMedia ? 'On' : 'Off'}
-                </button>
-              </div>
-            </div>
-
-            {/* Chat Scopes & Memory */}
-            <div className="pt-4 border-t border-slate-800/80 space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Private Chat Auto-Replies</p>
-                  <p className="text-xs text-slate-400">
-                    Automatically read and reply to direct 1-on-1 WhatsApp chats
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig({ autoReplyPrivateChats: !config.autoReplyPrivateChats })
-                  }
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.autoReplyPrivateChats
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.autoReplyPrivateChats ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Group Chat Auto-Replies</p>
-                  <p className="text-xs text-slate-400">
-                    Allow AI auto-replies inside WhatsApp groups (bot menu commands still work when enabled)
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ autoReplyGroups: !config.autoReplyGroups })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.autoReplyGroups
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.autoReplyGroups ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Conversation Memory</p>
-                  <p className="text-xs text-slate-400">
-                    Uses recent turns with each contact so replies stay in context and never repeat
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig({ useConversationMemory: !config.useConversationMemory })
-                  }
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.useConversationMemory
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.useConversationMemory ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100">Append Auto-Reply Label</p>
-                  <p className="text-xs text-slate-400">
-                    Adds a short footer note so contacts know the reply was automated
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateConfig({ appendAutoTag: !config.appendAutoTag })}
-                  className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
-                    config.appendAutoTag
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {config.appendAutoTag ? 'On' : 'Off'}
-                </button>
-              </div>
-
-              {config.appendAutoTag && (
-                <input
-                  type="text"
-                  value={autoTagText}
-                  onChange={(e) => setAutoTagText(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
-                />
-              )}
-            </div>
-          </div>
-        </form>
-      )}
-
       {/* Contact Selection / Import Modal */}
       {importModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4">
@@ -1174,7 +1820,7 @@ export default function RulesView({
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-white">Choose Contacts to Auto-Reply</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Select which contacts should be added to your Approved Contacts list.
+                  Select which contacts should be added to your Contacts list.
                 </p>
               </div>
               <button
@@ -1224,7 +1870,8 @@ export default function RulesView({
             <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
               {importCandidates.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-400">
-                  No contacts found yet. You can also export a <span className="font-mono text-slate-200">.vcf</span> file from your phone Contacts app and import it.
+                  No contacts found yet. You can also export a{' '}
+                  <span className="font-mono text-slate-200">.vcf</span> file from your phone Contacts app and import it.
                 </div>
               ) : (
                 importCandidates

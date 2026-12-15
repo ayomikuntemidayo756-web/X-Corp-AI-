@@ -1,5 +1,25 @@
 export type TonePreset = 'casual' | 'professional' | 'busy' | 'concise' | 'custom';
 
+export type PersonalityStyle =
+  | 'professional'
+  | 'friendly'
+  | 'funny'
+  | 'sarcastic'
+  | 'intelligent'
+  | 'casual'
+  | 'nigerian_pidgin'
+  | 'nigerian_english'
+  | 'standard_english'
+  | 'custom';
+
+export type ResponseLength = 'short' | 'balanced' | 'detailed';
+export type EmojiLevel = 'minimal' | 'balanced' | 'rich';
+export type GifProvider = 'auto' | 'otakugifs' | 'waifu' | 'tenor' | 'giphy';
+export type AiModelChoice = 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
+export type CommandPermission = 'everyone' | 'admin' | 'owner';
+export type GroupReplyTrigger = 'all' | 'mention' | 'quote' | 'ignore';
+export type GroupRuleStatus = 'allowed' | 'excluded' | 'default';
+
 export interface ReplyRule {
   id: string;
   name: string;
@@ -17,7 +37,31 @@ export interface ApprovedContact {
   relationship: string;
   customInstruction: string;
   enabled: boolean;
+  blocked?: boolean;
+  personality?: PersonalityStyle | '';
+  replyDelayMs?: number;
+  maxWords?: number;
   messageCount: number;
+  lastActiveAt?: string;
+}
+
+export interface GroupConfig {
+  id: string;
+  groupJid: string;
+  subject: string;
+  status: GroupRuleStatus;
+  enabled: boolean;
+  replyTrigger: GroupReplyTrigger;
+  personality: PersonalityStyle | '';
+  customInstruction: string;
+  welcomeEnabled: boolean;
+  welcomeMessage: string;
+  goodbyeEnabled: boolean;
+  goodbyeMessage: string;
+  antiSpamEnabled: boolean;
+  antiLinkEnabled: boolean;
+  messageCount: number;
+  replyCount: number;
   lastActiveAt?: string;
 }
 
@@ -44,6 +88,35 @@ export interface BotConfig {
   autoViewStatus: boolean;
   autoReactStatus: boolean;
   statusReactEmoji: string;
+  pauseUntil?: string | null;
+  personalityStyle?: PersonalityStyle;
+  responseLength?: ResponseLength;
+  emojiLevel?: EmojiLevel;
+  replyDelayMs?: number;
+  aiModel?: AiModelChoice;
+  aiTemperature?: number;
+  reactionsEnabled?: boolean;
+  reactionPrefix?: string;
+  gifProvider?: GifProvider;
+}
+
+export interface BotAdvancedConfig {
+  disabledCommands: string[];
+  disabledReactions: string[];
+  commandPermissions: Record<string, CommandPermission>;
+  capabilityToggles: Record<string, boolean>;
+  loggingSettings: {
+    saveIncomingLogs: boolean;
+    saveSkippedLogs: boolean;
+    saveMediaPreviews: boolean;
+    maskSensitivePhones: boolean;
+  };
+  privacySettings: {
+    ignoreUnknownContacts: boolean;
+    neverReplyToBots: boolean;
+    stealthTyping: boolean;
+    autoReadMessages: boolean;
+  };
 }
 
 export interface ActivityLogEntry {
@@ -56,7 +129,7 @@ export interface ActivityLogEntry {
   reply: string | null;
   status: 'replied' | 'skipped' | 'blocked' | 'error';
   reason: string;
-  engine: 'gemini-4-hydrogen' | 'instant-rule' | 'bot-menu' | 'policy' | 'manual';
+  engine: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'instant-rule' | 'bot-menu' | 'policy' | 'manual';
   latencyMs: number;
 }
 
@@ -104,14 +177,68 @@ export interface WhatsAppStatusPrivacy {
   contacts: string[];
 }
 
+export interface MenuCommandMeta {
+  command: string;
+  description: string;
+  category: string;
+  usage?: string;
+  example?: string;
+  defaultPermission?: CommandPermission;
+  isReaction?: boolean;
+}
+
+export interface ErrorNotificationItem {
+  id: string;
+  timestamp: string;
+  source: string;
+  message: string;
+}
+
+export interface BotTelemetryStats {
+  totalMessagesReceived: number;
+  totalMessagesAnswered: number;
+  totalReactionGifsSent: number;
+  totalGamesPlayed: number;
+  activeGroupsCount: number;
+  approvedContactsCount: number;
+  uptimeSeconds: number;
+  recentErrors: ErrorNotificationItem[];
+  providerKeys?: {
+    gemini: boolean;
+    tenor: boolean;
+    giphy: boolean;
+  };
+}
+
+export type CapabilityClassification =
+  | 'available'
+  | 'enabled'
+  | 'disabled'
+  | 'unsupported'
+  | 'requires_permissions'
+  | 'requires_external_api';
+
+export interface CapabilityAuditItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  classification: CapabilityClassification;
+  controllable: boolean;
+  toggleKey?: string;
+  enabled?: boolean;
+  note?: string;
+}
+
 export interface WhatsAppLinkStatus {
   status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';
   pairingCode?: string | null;
   phoneNumber?: string | null;
   accountName?: string | null;
   errorMessage?: string | null;
-  menuCommands: Array<{ command: string; description: string; category: string }>;
+  menuCommands: MenuCommandMeta[];
   statusPrivacy?: WhatsAppStatusPrivacy;
+  telemetry?: BotTelemetryStats;
 }
 
 export interface PendingWhatsAppEvent {
@@ -136,6 +263,7 @@ export interface WhatsAppGroupInfo {
   id: string;
   subject: string;
   participantsCount: number;
+  isAdmin?: boolean;
   recentMessages: WhatsAppGroupMessagePreview[];
 }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Power,
   ChevronRight,
@@ -19,16 +19,22 @@ import {
   Send,
   RefreshCw,
   X,
+  AlertTriangle,
+  Clock,
+  Film,
+  Trash2,
 } from 'lucide-react';
 import type {
   ActivityLogEntry,
   ApprovedContact,
   BotConfig,
+  BotTelemetryStats,
+  GroupConfig,
+  PersonalityStyle,
   PostWhatsAppStatusPayload,
   ReplyRule,
   SendGroupReplyPayload,
   StatusPrivacyMode,
-  TonePreset,
   WhatsAppGroupInfo,
   WhatsAppLinkStatus,
   WhatsAppStatusPrivacy,
@@ -37,24 +43,30 @@ import type {
 interface HomeViewProps {
   config: BotConfig;
   contacts: ApprovedContact[];
+  groupConfigs: GroupConfig[];
   rules: ReplyRule[];
   logs: ActivityLogEntry[];
   vaultCount?: number;
   waStatus: WhatsAppLinkStatus;
+  telemetry?: BotTelemetryStats;
+  uptimeFormatted?: string;
+  activeGamesCount?: number;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
-  onNavigate: (tab: 'vault' | 'rules' | 'connect') => void;
+  onNavigate: (tab: 'vault' | 'rules' | 'commands' | 'capabilities' | 'connect') => void;
+  onClearErrors: () => Promise<void>;
+  onClearLogs: () => Promise<void>;
   onPostStatus: (payload: PostWhatsAppStatusPayload) => Promise<{ summary: string }>;
   onSaveStatusPrivacy: (privacy: WhatsAppStatusPrivacy) => Promise<void>;
   onFetchGroups: () => Promise<WhatsAppGroupInfo[]>;
   onSendGroupReply: (payload: SendGroupReplyPayload) => Promise<{ summary: string }>;
 }
 
-const QUICK_MODES: Array<{ value: TonePreset; label: string; desc: string }> = [
-  { value: 'casual', label: 'Personal', desc: 'Warm, natural replies' },
-  { value: 'professional', label: 'Work', desc: 'Polite & structured' },
-  { value: 'busy', label: 'Driving / Busy', desc: 'Quick heads-up' },
-  { value: 'concise', label: 'Ultra-Short', desc: 'Brief direct answers' },
-  { value: 'custom', label: 'Custom', desc: 'Your system prompt' },
+const QUICK_PERSONALITIES: Array<{ value: PersonalityStyle; label: string; desc: string }> = [
+  { value: 'friendly', label: 'Friendly', desc: 'Warm, approachable tone' },
+  { value: 'professional', label: 'Professional', desc: 'Clear, structured replies' },
+  { value: 'nigerian_pidgin', label: 'Nigerian Pidgin', desc: 'Authentic Naija vibe' },
+  { value: 'funny', label: 'Funny', desc: 'Witty & entertaining' },
+  { value: 'custom', label: 'Custom', desc: 'Your system instructions' },
 ];
 
 const STATUS_BG_COLORS: Array<{ value: string; label: string }> = [
@@ -72,27 +84,44 @@ const GROUP_GIF_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'clap', label: 'Attach Clap GIF' },
   { value: 'hug', label: 'Attach Hug GIF' },
   { value: 'dance', label: 'Attach Dance GIF' },
-  { value: 'thumbsup', label: 'Attach Thumbs Up GIF' },
+  { value: 'highfive', label: 'Attach High-Five GIF' },
   { value: 'smile', label: 'Attach Smile GIF' },
-  { value: 'cheers', label: 'Attach Cheers GIF' },
+  { value: 'cheer', label: 'Attach Cheer GIF' },
 ];
+
+function formatTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return iso;
+  }
+}
 
 export default function HomeView({
   config,
   contacts,
+  groupConfigs,
   rules,
   logs,
   vaultCount = 0,
   waStatus,
+  telemetry,
+  uptimeFormatted = '0m',
+  activeGamesCount = 0,
   onUpdateConfig,
   onNavigate,
+  onClearErrors,
+  onClearLogs,
   onPostStatus,
   onSaveStatusPrivacy,
   onFetchGroups,
   onSendGroupReply,
 }: HomeViewProps) {
   const repliedLogs = logs.filter((l) => l.status === 'replied');
-  const activeContacts = contacts.filter((c) => c.enabled);
+  const activeContacts = contacts.filter((c) => c.enabled && !c.blocked);
+  const activeGroupsCount =
+    telemetry?.activeGroupsCount ??
+    groupConfigs.filter((g) => g.status !== 'excluded' && g.enabled).length;
   const activeRules = rules.filter((r) => r.enabled);
   const avgLatency =
     repliedLogs.length > 0
@@ -100,6 +129,17 @@ export default function HomeView({
       : 0;
   const isLinked = waStatus.status === 'connected';
   const botMode = config.botMode || 'public';
+  const currentPersonality: PersonalityStyle = config.personalityStyle ?? 'friendly';
+
+  const pauseUntilDate = config.pauseUntil ? new Date(config.pauseUntil) : null;
+  const isTemporarilyPaused = Boolean(
+    pauseUntilDate && !Number.isNaN(pauseUntilDate.getTime()) && pauseUntilDate.getTime() > Date.now()
+  );
+
+  // Logs filter state
+  const [logFilter, setLogFilter] = useState<'all' | 'replied' | 'skipped' | 'blocked' | 'error'>('all');
+  const [clearingErrors, setClearingErrors] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
 
   // Status uploader state
   const [statusMode, setStatusMode] = useState<'media' | 'text'>('media');
@@ -242,7 +282,8 @@ export default function HomeView({
     setPrivacySaving(true);
     setStatusFeedback(null);
     try {
-      const contactList = privacyMode === 'all_contacts' ? [] : parsePrivacyContacts(privacyContactsInput);
+      const contactList =
+        privacyMode === 'all_contacts' ? [] : parsePrivacyContacts(privacyContactsInput);
       await onSaveStatusPrivacy({ mode: privacyMode, contacts: contactList });
       setPrivacyDirty(false);
       setStatusFeedback({
@@ -339,6 +380,18 @@ export default function HomeView({
     }
   }
 
+  async function handlePauseDuration(minutes: number) {
+    const targetIso = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+    await onUpdateConfig({ pauseUntil: targetIso });
+  }
+
+  const filteredLogs = useMemo(() => {
+    const base =
+      logFilter === 'all' ? logs : logs.filter((entry) => entry.status === logFilter);
+    return base.slice(0, 25);
+  }, [logs, logFilter]);
+
+  const recentErrors = telemetry?.recentErrors ?? [];
   const selectedGroup = groups.find((g) => g.id === selectedGroupId);
 
   return (
@@ -356,7 +409,7 @@ export default function HomeView({
                   : 'Link your WhatsApp number to start auto-replying'}
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed max-w-xl">
-              Works for any WhatsApp account—just enter your phone number to generate an 8-character code and enter it in WhatsApp Linked Devices.
+              Enter your WhatsApp phone number to generate an 8-character Linked Device code and activate automation, GIF reactions, and games.
             </p>
           </div>
 
@@ -371,68 +424,178 @@ export default function HomeView({
         </div>
       )}
 
-      {/* Top Row: Master Control + Linked WhatsApp Quick Controls */}
+      {/* Error Notifications Banner (Real Server Errors Only) */}
+      {(recentErrors.length > 0 || waStatus.errorMessage) && (
+        <div className="bg-red-950/35 border border-red-800/70 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-red-200">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>
+                Error Notifications ({recentErrors.length + (waStatus.errorMessage ? 1 : 0)})
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={clearingErrors}
+              onClick={async () => {
+                setClearingErrors(true);
+                try {
+                  await onClearErrors();
+                } finally {
+                  setClearingErrors(false);
+                }
+              }}
+              className="min-h-[34px] px-3 py-1 rounded-xl bg-red-900/60 hover:bg-red-900 text-xs font-semibold text-red-100 whitespace-nowrap cursor-pointer"
+            >
+              {clearingErrors ? 'Clearing...' : 'Clear Errors'}
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-40 overflow-y-auto">
+            {waStatus.errorMessage && (
+              <div className="text-xs text-red-200 flex items-start justify-between gap-3 bg-red-950/50 rounded-xl px-3 py-2">
+                <span>Connection: {waStatus.errorMessage}</span>
+              </div>
+            )}
+            {recentErrors.slice(0, 6).map((err) => (
+              <div
+                key={err.id}
+                className="text-xs text-red-200 flex items-start justify-between gap-3 bg-red-950/50 rounded-xl px-3 py-2"
+              >
+                <span className="break-words [overflow-wrap:anywhere]">
+                  <span className="font-mono text-red-300">{err.source}</span> · {err.message}
+                </span>
+                <span className="font-mono text-[11px] text-red-400 shrink-0 tabular-nums">
+                  {formatTime(err.timestamp)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Top Row: Master Command Deck + Linked Device Quick Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-w-0">
-        <div className="lg:col-span-7 bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-6 min-w-0 overflow-hidden">
+        <div className="lg:col-span-7 bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-5 min-w-0 overflow-hidden">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-w-0">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-[#6EF7D2]">WhatsApp Auto-Responder</p>
+              <p className="text-xs font-medium text-[#6EF7D2]">
+                {config.botName || 'X-Corp AI'} · Uptime {uptimeFormatted} · {activeGamesCount} Active Chat Games
+              </p>
               <h2 className="font-display text-xl sm:text-[26px] font-bold text-white mt-1 leading-tight">
-                {config.automationEnabled
-                  ? 'Bot is reading & replying'
-                  : 'Auto-reply is paused'}
+                {!config.automationEnabled
+                  ? 'Bot auto-reply is OFF'
+                  : isTemporarilyPaused
+                    ? `Paused until ${pauseUntilDate?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    : 'Bot is reading & replying'}
               </h2>
-              <p className="text-sm text-slate-300 mt-1.5 max-w-md leading-relaxed break-words">
-                {config.automationEnabled
-                  ? `Replying in ${config.tone} mode under ${config.maxWords} words with ${activeRules.length} custom rules.`
-                  : 'Incoming messages will be logged without sending an automatic reply.'}
+              <p className="text-sm text-slate-300 mt-1.5 max-w-lg leading-relaxed break-words">
+                {config.automationEnabled && !isTemporarilyPaused
+                  ? `Personality: ${currentPersonality.replace(/_/g, ' ')} · Model: ${config.aiModel || 'gemini-3.5-flash-lite'} · ${activeRules.length} keyword rules · Prefixes ${config.menuPrefix} & ${config.reactionPrefix || '.'}`
+                  : 'Incoming WhatsApp messages are logged safely without sending automated replies until resumed.'}
               </p>
             </div>
 
             <button
               type="button"
-              onClick={() => onUpdateConfig({ automationEnabled: !config.automationEnabled })}
+              onClick={() =>
+                onUpdateConfig({
+                  automationEnabled: !config.automationEnabled,
+                  pauseUntil: null,
+                })
+              }
               className={`min-h-[46px] px-4 py-2.5 rounded-2xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] shrink-0 cursor-pointer ${
-                config.automationEnabled
+                config.automationEnabled && !isTemporarilyPaused
                   ? 'bg-[#6EF7D2] text-[#07131C] hover:bg-[#57e5bf]'
                   : 'bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700'
               }`}
             >
               <Power className="w-4 h-4" />
-              <span>{config.automationEnabled ? 'Active' : 'Paused'}</span>
+              <span>{config.automationEnabled ? 'Bot ON' : 'Bot OFF'}</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-3 pt-4 border-t border-slate-800/80 gap-3 sm:gap-4 min-w-0">
+          {/* Temporary Pause Controls */}
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800/80">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 mr-1">
+              <Clock className="w-3.5 h-3.5 text-[#6EF7D2]" />
+              Temporary Pause:
+            </span>
+            {isTemporarilyPaused ? (
+              <button
+                type="button"
+                onClick={() => onUpdateConfig({ pauseUntil: null, automationEnabled: true })}
+                className="min-h-[32px] px-3 py-1 rounded-lg bg-[#6EF7D2]/20 border border-[#6EF7D2]/50 text-[#6EF7D2] text-xs font-semibold cursor-pointer"
+              >
+                Resume Now
+              </button>
+            ) : (
+              [
+                { label: '15m', mins: 15 },
+                { label: '1h', mins: 60 },
+                { label: '4h', mins: 240 },
+                { label: '24h', mins: 1440 },
+              ].map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => void handlePauseDuration(opt.mins)}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#080D18] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-300 cursor-pointer"
+                >
+                  {opt.label}
+                </button>
+              ))
+            )}
+          </div>
+
+          {/* 6 Real Telemetry Counters */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 pt-4 border-t border-slate-800/80 gap-4 min-w-0">
             <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Replies Sent</p>
-              <p className="text-base sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {repliedLogs.length}
+              <p className="text-xs text-slate-400 truncate">Messages Received</p>
+              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
+                {telemetry?.totalMessagesReceived ?? logs.length}
               </p>
             </div>
             <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Audience</p>
-              <p className="text-base sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {config.enforceServerAllowlist ? `${activeContacts.length} VIP` : 'Everyone'}
+              <p className="text-xs text-slate-400 truncate">Messages Answered</p>
+              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
+                {telemetry?.totalMessagesAnswered ?? repliedLogs.length}
               </p>
             </div>
             <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Avg Speed</p>
-              <p className="text-base sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
+              <p className="text-xs text-slate-400 truncate">Reaction GIFs Sent</p>
+              <p className="text-lg sm:text-xl font-bold text-[#6EF7D2] font-mono tabular-nums mt-0.5 truncate">
+                {telemetry?.totalReactionGifsSent ?? 0}
+              </p>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs text-slate-400 truncate">Active Groups</p>
+              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
+                {activeGroupsCount}
+              </p>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs text-slate-400 truncate">Approved Contacts</p>
+              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
+                {config.enforceServerAllowlist ? `${activeContacts.length} VIP` : activeContacts.length}
+              </p>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs text-slate-400 truncate">Avg Reply Speed</p>
+              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
                 {avgLatency > 0 ? `${avgLatency} ms` : '—'}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Linked Device, Status & Recovery Toggles */}
+        {/* Linked Device, Status & Feature Quick Toggles */}
         <div className="lg:col-span-5 bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-4 min-w-0 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-100">WhatsApp Linked Device</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 {isLinked
-                  ? 'Connected & listening for chats + statuses'
+                  ? 'Connected & listening for chats, GIFs, games & statuses'
                   : 'Link once to auto-read, reply, & recover'}
               </p>
             </div>
@@ -565,6 +728,28 @@ export default function HomeView({
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
+                <Film className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                <span className="truncate">
+                  Reaction GIFs ({config.reactionPrefix || '.'}hug)
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig({ reactionsEnabled: !(config.reactionsEnabled ?? true) })
+                }
+                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
+                  config.reactionsEnabled ?? true
+                    ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {config.reactionsEnabled ?? true ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
                 {botMode === 'public' ? (
                   <Globe className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
                 ) : (
@@ -598,74 +783,68 @@ export default function HomeView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
-                <Terminal className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
-                <span className="truncate">Bot Menu ({config.menuPrefix}menu)</span>
-              </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => onUpdateConfig({ menuEnabled: !config.menuEnabled })}
-                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
-                  config.menuEnabled
-                    ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                    : 'bg-slate-800 text-slate-400 border-slate-700'
-                }`}
+                onClick={() => onNavigate('commands')}
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
               >
-                {config.menuEnabled ? 'On' : 'Off'}
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Terminal className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                  <span className="truncate">Commands</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </button>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => onNavigate('vault')}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#080D18] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5 truncate">
                   <Archive className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
                   <span className="truncate">Vault ({vaultCount})</span>
                 </span>
-                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </button>
 
               <button
                 type="button"
-                onClick={() => onNavigate('connect')}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-white flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                onClick={() => onNavigate('capabilities')}
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
               >
-                <span className="truncate">{isLinked ? 'Manage Link' : 'Pair Device'}</span>
-                <ChevronRight className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+                <span className="truncate">Audit</span>
+                <ChevronRight className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Quick Reply Mode Selector */}
+      {/* Quick Personality Mode Selector */}
       <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[#6EF7D2] shrink-0" />
-            <h3 className="text-sm font-semibold text-slate-100">Quick Reply Mode</h3>
+            <h3 className="text-sm font-semibold text-slate-100">Quick AI Personality Mode</h3>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('rules')}
             className="text-xs font-medium text-[#6EF7D2] hover:underline whitespace-nowrap cursor-pointer"
           >
-            Edit Rules &amp; Status
+            Open Full Automation &amp; Personality Studio
           </button>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
-          {QUICK_MODES.map((mode) => {
-            const active = config.tone === mode.value;
+          {QUICK_PERSONALITIES.map((mode) => {
+            const active = currentPersonality === mode.value;
             return (
               <button
                 key={mode.value}
                 type="button"
-                onClick={() => onUpdateConfig({ tone: mode.value })}
+                onClick={() => onUpdateConfig({ personalityStyle: mode.value })}
                 className={`min-h-[62px] p-3.5 rounded-xl border text-left transition-all active:scale-[0.98] min-w-0 cursor-pointer ${
                   active
                     ? 'bg-[#6EF7D2]/14 border-[#6EF7D2]/50 text-white'
@@ -1061,6 +1240,108 @@ export default function HomeView({
             </span>
           </button>
         </form>
+      </div>
+
+      {/* Live Automation & Message Logs */}
+      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden min-w-0">
+        <div className="p-4 sm:p-5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Message &amp; Automation Logs</h3>
+            <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+              Showing {filteredLogs.length} of {logs.length} recent WhatsApp &amp; command events
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-[#080D18] border border-slate-800 p-1">
+              {(['all', 'replied', 'skipped', 'blocked', 'error'] as const).map((statusKey) => (
+                <button
+                  key={statusKey}
+                  type="button"
+                  onClick={() => setLogFilter(statusKey)}
+                  className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer ${
+                    logFilter === statusKey
+                      ? 'bg-[#6EF7D2] text-[#07131C]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {statusKey}
+                </button>
+              ))}
+            </div>
+
+            {logs.length > 0 && (
+              <button
+                type="button"
+                disabled={clearingLogs}
+                onClick={async () => {
+                  setClearingLogs(true);
+                  try {
+                    await onClearLogs();
+                  } finally {
+                    setClearingLogs(false);
+                  }
+                }}
+                className="min-h-[34px] px-3 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-slate-400" />
+                {clearingLogs ? 'Clearing...' : 'Clear Logs'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-800/70 max-h-[420px] overflow-y-auto">
+          {filteredLogs.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No automation logs recorded yet for this filter.
+            </div>
+          ) : (
+            filteredLogs.map((entry) => (
+              <div key={entry.id} className="p-3.5 sm:px-5 sm:py-3.5 space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-semibold text-white truncate max-w-[200px]">
+                      {entry.contact}
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span
+                      className={`font-medium capitalize ${
+                        entry.status === 'replied'
+                          ? 'text-emerald-300'
+                          : entry.status === 'error'
+                            ? 'text-red-300'
+                            : entry.status === 'blocked'
+                              ? 'text-amber-300'
+                              : 'text-slate-400'
+                      }`}
+                    >
+                      {entry.status}
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="font-mono text-[11px] text-slate-400">{entry.engine}</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                    {entry.latencyMs > 0 && <span>{entry.latencyMs} ms</span>}
+                    <span>{formatTime(entry.timestamp)}</span>
+                  </div>
+                </div>
+
+                <p className="text-xs text-slate-300 break-words [overflow-wrap:anywhere]">
+                  <span className="text-slate-500">In:</span> {entry.incomingMessage}
+                </p>
+                {entry.reply && (
+                  <p className="text-xs text-[#6EF7D2]/90 break-words [overflow-wrap:anywhere]">
+                    <span className="text-slate-500">Out:</span> {entry.reply}
+                  </p>
+                )}
+                {entry.reason && (
+                  <p className="text-[11px] text-slate-500">{entry.reason}</p>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );

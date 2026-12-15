@@ -34,20 +34,13 @@
     },
     "BotSettings": {
       "title": "BotSettings",
-      "description": "User-owned WhatsApp bot configuration, persona, recovery, and menu preferences.",
+      "description": "User-owned WhatsApp bot configuration, AI personality, delays, reaction GIF settings, recovery, and menu preferences.",
       "type": "object",
       "properties": {
-        "ownerUid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "automationEnabled": { "type": "boolean" },
         "enforceServerAllowlist": { "type": "boolean" },
-        "tone": {
-          "type": "string",
-          "enum": ["casual", "professional", "busy", "concise", "custom"]
-        },
+        "tone": { "type": "string", "enum": ["casual", "professional", "busy", "concise", "custom"] },
         "botName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "systemPrompt": { "type": "string", "maxLength": 2000 },
         "maxWords": { "type": "number" },
@@ -59,10 +52,7 @@
         "menuPrefix": { "type": "string", "minLength": 1, "maxLength": 4 },
         "autoReplyPrivateChats": { "type": "boolean" },
         "autoReplyGroups": { "type": "boolean" },
-        "botMode": {
-          "type": "string",
-          "enum": ["public", "private"]
-        },
+        "botMode": { "type": "string", "enum": ["public", "private"] },
         "antiDeleteEnabled": { "type": "boolean" },
         "antiViewOnceEnabled": { "type": "boolean" },
         "forwardRecoveredToSelf": { "type": "boolean" },
@@ -70,6 +60,30 @@
         "autoViewStatus": { "type": "boolean" },
         "autoReactStatus": { "type": "boolean" },
         "statusReactEmoji": { "type": "string", "maxLength": 16 },
+        "pauseUntil": { "type": "string", "maxLength": 64 },
+        "personalityStyle": {
+          "type": "string",
+          "enum": [
+            "professional",
+            "friendly",
+            "funny",
+            "sarcastic",
+            "intelligent",
+            "casual",
+            "nigerian_pidgin",
+            "nigerian_english",
+            "standard_english",
+            "custom"
+          ]
+        },
+        "responseLength": { "type": "string", "enum": ["short", "balanced", "detailed"] },
+        "emojiLevel": { "type": "string", "enum": ["minimal", "balanced", "rich"] },
+        "replyDelayMs": { "type": "number" },
+        "aiModel": { "type": "string", "enum": ["gemini-3.5-flash-lite", "gemini-4-hydrogen"] },
+        "aiTemperature": { "type": "number" },
+        "reactionsEnabled": { "type": "boolean" },
+        "reactionPrefix": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "gifProvider": { "type": "string", "enum": ["auto", "otakugifs", "waifu", "tenor", "giphy"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -91,9 +105,34 @@
         "updatedAt"
       ]
     },
+    "BotAdvancedSettings": {
+      "title": "BotAdvancedSettings",
+      "description": "Command toggles, permissions, capability overrides, logging, and privacy settings.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "disabledCommands": { "type": "array" },
+        "disabledReactions": { "type": "array" },
+        "commandPermissions": { "type": "object" },
+        "capabilityToggles": { "type": "object" },
+        "loggingSettings": { "type": "object" },
+        "privacySettings": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "disabledCommands",
+        "disabledReactions",
+        "commandPermissions",
+        "capabilityToggles",
+        "loggingSettings",
+        "privacySettings",
+        "updatedAt"
+      ]
+    },
     "ApprovedContact": {
       "title": "ApprovedContact",
-      "description": "Approved WhatsApp contact with per-contact tone instructions.",
+      "description": "WhatsApp contact entry supporting allowlist/blocklist and per-contact AI personality.",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -102,6 +141,10 @@
         "relationship": { "type": "string", "minLength": 1, "maxLength": 60 },
         "customInstruction": { "type": "string", "maxLength": 500 },
         "enabled": { "type": "boolean" },
+        "blocked": { "type": "boolean" },
+        "personality": { "type": "string", "maxLength": 32 },
+        "replyDelayMs": { "type": "number" },
+        "maxWords": { "type": "number" },
         "messageCount": { "type": "number" },
         "lastActiveAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -114,6 +157,51 @@
         "customInstruction",
         "enabled",
         "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupConfig": {
+      "title": "GroupConfig",
+      "description": "Per-group WhatsApp automation rules, trigger mode, welcome/goodbye, and moderation settings.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupJid": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["allowed", "excluded", "default"] },
+        "enabled": { "type": "boolean" },
+        "replyTrigger": { "type": "string", "enum": ["all", "mention", "quote", "ignore"] },
+        "personality": { "type": "string", "maxLength": 32 },
+        "customInstruction": { "type": "string", "maxLength": 500 },
+        "welcomeEnabled": { "type": "boolean" },
+        "welcomeMessage": { "type": "string", "maxLength": 500 },
+        "goodbyeEnabled": { "type": "boolean" },
+        "goodbyeMessage": { "type": "string", "maxLength": 500 },
+        "antiSpamEnabled": { "type": "boolean" },
+        "antiLinkEnabled": { "type": "boolean" },
+        "messageCount": { "type": "number" },
+        "replyCount": { "type": "number" },
+        "lastActiveAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "groupJid",
+        "subject",
+        "status",
+        "enabled",
+        "replyTrigger",
+        "customInstruction",
+        "welcomeEnabled",
+        "welcomeMessage",
+        "goodbyeEnabled",
+        "goodbyeMessage",
+        "antiSpamEnabled",
+        "antiLinkEnabled",
+        "messageCount",
+        "replyCount",
         "createdAt",
         "updatedAt"
       ]
@@ -176,7 +264,7 @@
         "reason": { "type": "string", "maxLength": 500 },
         "engine": {
           "type": "string",
-          "enum": ["gemini-4-hydrogen", "instant-rule", "bot-menu", "policy", "manual"]
+          "enum": ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "instant-rule", "bot-menu", "policy", "manual"]
         },
         "latencyMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -236,11 +324,15 @@
     },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/BotSettings" },
-      "description": "User bot configuration document (`bot`)."
+      "description": "User bot configuration documents (`bot`, `advanced`)."
     },
     "/users/{userId}/contacts/{contactId}": {
       "schema": { "$ref": "#/entities/ApprovedContact" },
-      "description": "User's approved WhatsApp contacts allowlist."
+      "description": "User's approved/blocked WhatsApp contacts and per-contact personalities."
+    },
+    "/users/{userId}/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupConfig" },
+      "description": "User's WhatsApp group automation rules, trigger modes, and moderation config."
     },
     "/users/{userId}/rules/{ruleId}": {
       "schema": { "$ref": "#/entities/ReplyRule" },

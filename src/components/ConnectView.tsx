@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
@@ -8,27 +8,36 @@ import {
   Unlink,
   RefreshCw,
   Terminal,
+  Shield,
+  FileText,
+  UserCheck,
 } from 'lucide-react';
-import type { BotConfig, WhatsAppLinkStatus } from '../types/bot';
+import type { BotAdvancedConfig, BotConfig, WhatsAppLinkStatus } from '../types/bot';
 
 interface ConnectViewProps {
   config: BotConfig;
+  advancedConfig: BotAdvancedConfig;
   waStatus: WhatsAppLinkStatus;
   onRequestPairingCode: (phone: string) => Promise<void>;
   onDisconnectWhatsApp: () => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
+  onUpdateAdvancedConfig: (patch: Partial<BotAdvancedConfig>) => Promise<void>;
+  onUpdateWaProfile: (payload: { name?: string; bio?: string }) => Promise<{ summary: string }>;
 }
 
 const PENDING_WA_PHONE_KEY = 'xcorp_pending_wa_phone';
 
 export default function ConnectView({
   config,
+  advancedConfig,
   waStatus,
   onRequestPairingCode,
   onDisconnectWhatsApp,
   onRefreshStatus,
   onUpdateConfig,
+  onUpdateAdvancedConfig,
+  onUpdateWaProfile,
 }: ConnectViewProps) {
   const [phoneInput, setPhoneInput] = useState(() => {
     try {
@@ -37,12 +46,23 @@ export default function ConnectView({
       return '';
     }
   });
-  const [menuCategory, setMenuCategory] = useState<string>('All');
   const [submitting, setSubmitting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  // WhatsApp Profile & Bot Settings
+  const [botDisplayName, setBotDisplayName] = useState(config.botName);
+  const [waBio, setWaBio] = useState('Powered by X-Corp AI Assistant');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    setBotDisplayName(config.botName);
+  }, [config.botName]);
 
   const normalizedPreview = phoneInput.replace(/[^\d]/g, '');
 
@@ -99,17 +119,37 @@ export default function ConnectView({
     }
   }
 
+  async function handleSaveBotAndWhatsAppProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingProfile(true);
+    setProfileNotice(null);
+    try {
+      const cleanName = botDisplayName.trim() || 'X-Corp AI';
+      await onUpdateConfig({ botName: cleanName });
+      if (waStatus.status === 'connected') {
+        const res = await onUpdateWaProfile({ name: cleanName, bio: waBio.trim() || undefined });
+        setProfileNotice({ type: 'ok', text: `Saved dashboard name & ${res.summary}` });
+      } else {
+        setProfileNotice({
+          type: 'ok',
+          text: 'Saved bot display name. Link WhatsApp to push display name & About bio to WhatsApp.',
+        });
+      }
+    } catch (err) {
+      setProfileNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save profile settings.',
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
   const rawCode = waStatus.pairingCode?.replace(/[^A-Za-z0-9]/g, '') ?? '';
   const firstHalf = rawCode.slice(0, 4).split('');
   const secondHalf = rawCode.slice(4, 8).split('');
-  const categories = [
-    'All',
-    ...Array.from(new Set(waStatus.menuCommands.map((cmd) => cmd.category))).filter(Boolean),
-  ];
-  const filteredCommands =
-    menuCategory === 'All'
-      ? waStatus.menuCommands
-      : waStatus.menuCommands.filter((cmd) => cmd.category === menuCategory);
+  const privacy = advancedConfig.privacySettings;
+  const logging = advancedConfig.loggingSettings;
 
   return (
     <div className="space-y-6 min-w-0">
@@ -122,10 +162,10 @@ export default function ConnectView({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">
-                Link Any WhatsApp Account (Pairing Code)
+                Link WhatsApp Account (Pairing Code)
               </h2>
               <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                No environment variables or API tokens needed. Enter your WhatsApp phone number below to get an 8-character Linked Device code.
+                Enter your WhatsApp phone number below to get an 8-character Linked Device pairing code. Existing Railway sessions resume automatically.
               </p>
             </div>
           </div>
@@ -179,7 +219,7 @@ export default function ConnectView({
                 WhatsApp Linked{waStatus.accountName ? ` — ${waStatus.accountName}` : ''}
               </p>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Your bot is actively reading incoming messages, running {config.menuPrefix}menu commands, and replying automatically.
+                Active on {config.menuPrefix}menu &amp; {config.reactionPrefix || '.'}hug commands, auto-replies, games, and Recovery Vault.
               </p>
             </div>
             <button
@@ -320,88 +360,243 @@ export default function ConnectView({
         )}
       </div>
 
-      {/* Interactive WhatsApp Bot Menu */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0 overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-slate-800 border border-slate-700/80 flex items-center justify-center shrink-0">
-              <Terminal className="w-5 h-5 text-[#6EF7D2]" />
+      {/* Bot Profile & Command Prefixes */}
+      <form
+        onSubmit={handleSaveBotAndWhatsAppProfile}
+        className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+              <UserCheck className="w-5 h-5 text-[#6EF7D2]" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white">
-                Interactive WhatsApp Bot Menu
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                Anyone (or you in &quot;Message Yourself&quot;) can type{' '}
-                <span className="font-mono text-[#6EF7D2]">{config.menuPrefix}menu</span> on
-                WhatsApp for recovery tools, AI utilities, polls, games, jokes, and more.
+              <h2 className="text-base font-semibold text-white">Bot Profile &amp; Prefixes</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Sync your WhatsApp profile display name &amp; About bio, and configure general &amp; reaction command prefixes.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <select
-              value={config.menuPrefix}
-              onChange={(e) => onUpdateConfig({ menuPrefix: e.target.value })}
-              aria-label="Command prefix"
-              className="min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#080D18] border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
-            >
-              <option value="!">Prefix: !</option>
-              <option value=".">Prefix: .</option>
-              <option value="/">Prefix: /</option>
-              <option value="#">Prefix: #</option>
-            </select>
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {savingProfile ? 'Saving Profile...' : 'Save & Sync Profile'}
+          </button>
+        </div>
 
-            <button
-              type="button"
-              onClick={() => onUpdateConfig({ menuEnabled: !config.menuEnabled })}
-              className={`min-h-[40px] px-4 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
-                config.menuEnabled
-                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                  : 'bg-slate-800 text-slate-400 border-slate-700'
-              }`}
-            >
-              {config.menuEnabled ? 'Menu Active' : 'Menu Off'}
-            </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Bot &amp; WhatsApp Display Name
+            </label>
+            <input
+              type="text"
+              value={botDisplayName}
+              onChange={(e) => setBotDisplayName(e.target.value)}
+              placeholder="X-Corp AI"
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              WhatsApp About / Bio Text
+            </label>
+            <input
+              type="text"
+              value={waBio}
+              onChange={(e) => setWaBio(e.target.value)}
+              placeholder="Powered by X-Corp AI Assistant"
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+            />
           </div>
         </div>
 
-        {categories.length > 1 && (
-          <div className="flex flex-wrap gap-1.5">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setMenuCategory(cat)}
-                className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                  menuCategory === cat
-                    ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                    : 'bg-[#080D18] text-slate-300 border-slate-800 hover:border-slate-700'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+        {profileNotice && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+              profileNotice.type === 'ok'
+                ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                : 'bg-red-950/50 border-red-800/60 text-red-200'
+            }`}
+          >
+            {profileNotice.text}
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 min-w-0">
-          {filteredCommands.map((item) => (
-            <div
-              key={item.command}
-              className="px-3.5 py-2.5 rounded-xl bg-[#080D18] border border-slate-800/80 flex items-center justify-between gap-3 min-w-0"
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800/80">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              General Menu Prefix (e.g. {config.menuPrefix}menu)
+            </label>
+            <select
+              value={config.menuPrefix}
+              onChange={(e) => onUpdateConfig({ menuPrefix: e.target.value })}
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
             >
-              <div className="min-w-0">
-                <p className="text-xs font-mono font-semibold text-[#6EF7D2] truncate">
-                  {config.menuPrefix}
-                  {item.command}
-                </p>
-                <p className="text-xs text-slate-400 truncate mt-0.5">{item.description}</p>
-              </div>
-              <span className="text-[11px] text-slate-500 shrink-0">{item.category}</span>
-            </div>
-          ))}
+              <option value="!">Bang (!)</option>
+              <option value=".">Dot (.)</option>
+              <option value="/">Slash (/)</option>
+              <option value="#">Hash (#)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Reaction GIF Prefix (e.g. {config.reactionPrefix || '.'}hug)
+            </label>
+            <select
+              value={config.reactionPrefix || '.'}
+              onChange={(e) => onUpdateConfig({ reactionPrefix: e.target.value })}
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+            >
+              <option value=".">Dot (.)</option>
+              <option value="!">Bang (!)</option>
+              <option value="/">Slash (/)</option>
+              <option value="#">Hash (#)</option>
+            </select>
+          </div>
         </div>
+      </form>
+
+      {/* Privacy & Logging Preferences */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2.5">
+            <Shield className="w-4 h-4 text-[#6EF7D2]" />
+            <h3 className="text-sm font-semibold text-white">Privacy &amp; Loop Protection</h3>
+          </div>
+
+          <div className="space-y-3">
+            {[
+              {
+                key: 'neverReplyToBots' as const,
+                title: 'Never Reply to Self / Other Bots',
+                desc: 'Strictly prevents endless auto-reply loops between bots or your own messages.',
+                val: privacy.neverReplyToBots,
+              },
+              {
+                key: 'ignoreUnknownContacts' as const,
+                title: 'Ignore Unsaved / Unknown Numbers',
+                desc: 'Only auto-reply to known WhatsApp contacts or users in your contacts list.',
+                val: privacy.ignoreUnknownContacts,
+              },
+              {
+                key: 'stealthTyping' as const,
+                title: 'Natural Typing Indicator',
+                desc: 'Shows brief composing presence before delivering delayed AI responses.',
+                val: privacy.stealthTyping,
+              },
+              {
+                key: 'autoReadMessages' as const,
+                title: 'Auto-Mark Incoming Chats Read',
+                desc: 'Sends blue-tick read receipts when the bot answers incoming messages.',
+                val: privacy.autoReadMessages,
+              },
+            ].map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#080D18] border border-slate-800"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-100">{item.title}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAdvancedConfig({
+                      privacySettings: {
+                        ...privacy,
+                        [item.key]: !item.val,
+                      },
+                    })
+                  }
+                  className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
+                    item.val
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  {item.val ? 'On' : 'Off'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2.5">
+            <FileText className="w-4 h-4 text-[#6EF7D2]" />
+            <h3 className="text-sm font-semibold text-white">Logging &amp; Storage Preferences</h3>
+          </div>
+
+          <div className="space-y-3">
+            {[
+              {
+                key: 'saveIncomingLogs' as const,
+                title: 'Record Incoming Chat Activity',
+                desc: 'Logs answered messages and latency metrics to your Firestore dashboard.',
+                val: logging.saveIncomingLogs,
+              },
+              {
+                key: 'saveSkippedLogs' as const,
+                title: 'Record Skipped / Excluded Events',
+                desc: 'Keep audit entries when rules, paused groups, or blocklists ignore a message.',
+                val: logging.saveSkippedLogs,
+              },
+              {
+                key: 'saveMediaPreviews' as const,
+                title: 'Persist Vault Media Files',
+                desc: 'Store deleted and View-Once photos/videos on server disk for Vault playback.',
+                val: logging.saveMediaPreviews,
+              },
+              {
+                key: 'maskSensitivePhones' as const,
+                title: 'Mask Phone Numbers in Dashboard Logs',
+                desc: 'Redacts full phone numbers inside saved activity log summaries.',
+                val: logging.maskSensitivePhones,
+              },
+            ].map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#080D18] border border-slate-800"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-100">{item.title}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAdvancedConfig({
+                      loggingSettings: {
+                        ...logging,
+                        [item.key]: !item.val,
+                      },
+                    })
+                  }
+                  className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
+                    item.val
+                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  {item.val ? 'On' : 'Off'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Footer Note */}
+      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 flex items-center gap-3">
+        <Terminal className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+        <p className="text-xs text-slate-400">
+          All settings are persisted to Firebase Firestore and synchronized into your server cache so they survive Railway restarts and deployments.
+        </p>
       </div>
     </div>
   );

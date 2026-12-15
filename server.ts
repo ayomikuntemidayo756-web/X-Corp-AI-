@@ -35,14 +35,38 @@ import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/g
 import type {
   ActivityLogEntry,
   ApprovedContact,
+  BotAdvancedConfig,
   BotConfig,
   ChatMessage,
+  CommandPermission,
+  ErrorNotificationItem,
+  GroupConfig,
+  MenuCommandMeta,
   PendingWhatsAppEvent,
+  PersonalityStyle,
   ReplyRule,
   TonePreset,
   VaultItem,
   VaultMediaType,
 } from './src/types/bot.ts';
+import {
+  configureGifEngine,
+  fetchReactionGifAsMp4,
+  prewarmReactionGifs,
+  testGifDelivery,
+  VALID_GIF_REACTIONS,
+} from './server/gifEngine.ts';
+import {
+  clearChatGameSession,
+  getActiveGameCount,
+  runFunOrGameCommand,
+  tryHandleActiveChatGameInput,
+} from './server/funGames.ts';
+import {
+  buildCapabilityAudit,
+  handleWhatsAppCallCommand,
+  tryHandlePendingCallConfirmation,
+} from './server/callsAndCapabilities.ts';
 
 const SERVER_STARTED_AT = Date.now();
 
@@ -70,6 +94,7 @@ if (!fs.existsSync(WA_SESSIONS_DIR)) {
 if (!fs.existsSync(WA_MEDIA_DIR)) {
   fs.mkdirSync(WA_MEDIA_DIR, { recursive: true });
 }
+configureGifEngine(DATA_DIR);
 
 const firebaseConfigRaw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf-8')) as {
   projectId: string;
@@ -103,147 +128,170 @@ const TONE_DESCRIPTIONS: Record<TonePreset, string> = {
   custom: 'Follow the user-defined persona instructions strictly.',
 };
 
-const MENU_COMMANDS = [
-  // Core System
-  { command: 'menu', description: 'Show full command menu, mode & status', category: 'Core' },
-  { command: 'ping', description: 'Check bot response speed', category: 'Core' },
-  { command: 'alive', description: 'Check bot uptime, mode & protection status', category: 'Core' },
-  { command: 'runtime', description: 'Show exact server & bot uptime', category: 'Core' },
-  { command: 'owner', description: 'Show bot owner & linked number', category: 'Core' },
-  { command: 'mode', description: 'Switch PUBLIC or PRIVATE mode (owner)', category: 'Core' },
-  { command: 'setprefix', description: 'Change command prefix symbol (owner)', category: 'Core' },
-  { command: 'antidelete', description: 'Toggle Anti-Delete on/off (owner)', category: 'Core' },
-  { command: 'antiviewonce', description: 'Toggle View-Once capture on/off (owner)', category: 'Core' },
-  { command: 'autostatusview', description: 'Toggle auto status view on/off (owner)', category: 'Core' },
-  { command: 'autostatusreact', description: 'Toggle auto status react on/off (owner)', category: 'Core' },
-  { command: 'jid', description: 'Get JID of current chat or quoted user', category: 'Core' },
-  { command: 'checkwa', description: 'Verify if a phone number is on WhatsApp', category: 'Core' },
-  { command: 'afk', description: 'Set Away/AFK auto-notice message (owner)', category: 'Core' },
-  { command: 'status', description: 'Check bot mode & recovery protections', category: 'Core' },
+const MENU_COMMANDS: MenuCommandMeta[] = [
+  // 1. AI COMMANDS
+  { command: 'bot', description: 'Direct AI owner assistant to send messages or run actions', category: 'AI COMMANDS', usage: 'bot <instruction>', example: 'bot send John Hello on my way', defaultPermission: 'owner' },
+  { command: 'ai', description: 'Ask Gemini AI anything', category: 'AI COMMANDS', usage: 'ai <question>', example: 'ai explain quantum physics', defaultPermission: 'everyone' },
+  { command: 'gemini', description: 'Direct Gemini AI assistant prompt', category: 'AI COMMANDS', usage: 'gemini <prompt>', example: 'gemini draft a polite email', defaultPermission: 'everyone' },
+  { command: 'search', description: 'Live web search & URL reader', category: 'AI COMMANDS', usage: 'search <query>', example: 'search latest football scores', defaultPermission: 'everyone' },
+  { command: 'summarize', description: 'Summarize quoted text or recent chat', category: 'AI COMMANDS', usage: 'summarize [text]', example: 'summarize', defaultPermission: 'everyone' },
+  { command: 'translate', description: 'Translate text or quoted chat to any language', category: 'AI COMMANDS', usage: 'translate <lang> <text>', example: 'translate Spanish Good morning', defaultPermission: 'everyone' },
+  { command: 'define', description: 'Dictionary definition & usage example', category: 'AI COMMANDS', usage: 'define <word>', example: 'define serendipity', defaultPermission: 'everyone' },
+  { command: 'analyze', description: 'Inspect quoted image, sticker, voice note, video or PDF', category: 'AI COMMANDS', usage: 'analyze [question]', example: 'analyze', defaultPermission: 'everyone' },
+  { command: 'read', description: 'Extract text from document, sticker or audio', category: 'AI COMMANDS', usage: 'read', example: 'read', defaultPermission: 'everyone' },
 
-  // AI Realm & Direct Assistant
-  { command: 'bot', description: 'Tell the bot to do anything (!bot text John hi)', category: 'AI Realm' },
-  { command: 'send', description: 'Send a WhatsApp message (!send Name | message)', category: 'Core' },
-  { command: 'sendgroup', description: 'Send exact message to a group (!sendgroup Group | msg)', category: 'Core' },
-  { command: 'replygroup', description: 'Quote-reply a group member (!replygroup Group | who | msg)', category: 'Core' },
-  { command: 'say', description: 'Make the bot repeat your exact message here', category: 'Core' },
-  { command: 'poststatus', description: 'Post a WhatsApp Status (text or photo/video)', category: 'Core' },
-  { command: 'statusprivacy', description: 'Set Status privacy (all / only / except)', category: 'Core' },
-  { command: 'edit', description: 'Edit a quoted message you sent (!edit new text)', category: 'Core' },
-  { command: 'react', description: 'React with an emoji to quoted msg (!react 🔥)', category: 'Core' },
-  { command: 'pin', description: 'Pin current chat on WhatsApp (owner)', category: 'Core' },
-  { command: 'unpin', description: 'Unpin current chat on WhatsApp (owner)', category: 'Core' },
-  { command: 'archive', description: 'Archive current chat on WhatsApp (owner)', category: 'Core' },
-  { command: 'unarchive', description: 'Unarchive current chat on WhatsApp (owner)', category: 'Core' },
-  { command: 'mute', description: 'Mute current chat (!mute 8h or !mute off)', category: 'Core' },
-  { command: 'unmute', description: 'Unmute current chat on WhatsApp (owner)', category: 'Core' },
-  { command: 'markunread', description: 'Mark current chat as unread (owner)', category: 'Core' },
-  { command: 'vcard', description: 'Send a WhatsApp contact card (!vcard Name or Phone)', category: 'Core' },
-  { command: 'block', description: 'Block a contact (!block or reply to user)', category: 'Core' },
-  { command: 'unblock', description: 'Unblock a contact (!unblock Phone)', category: 'Core' },
-  { command: 'setbio', description: 'Update your WhatsApp About bio (owner)', category: 'Core' },
-  { command: 'setname', description: 'Update your WhatsApp display name (owner)', category: 'Core' },
-  { command: 'ai', description: 'Ask AI anything (!ai explain quantum physics)', category: 'AI Realm' },
-  { command: 'gemini', description: 'Direct Gemini AI assistant', category: 'AI Realm' },
-  { command: 'search', description: 'Live web search (!search latest football scores)', category: 'AI Realm' },
-  { command: 'summarize', description: 'Summarize recent chat or quoted text', category: 'AI Realm' },
-  { command: 'translate', description: 'Translate text or quoted chat (!translate Spanish hi)', category: 'AI Realm' },
-  { command: 'define', description: 'Dictionary definition & example sentence', category: 'AI Realm' },
+  // 2. AUTOMATION
+  { command: 'mode', description: 'Switch PUBLIC or PRIVATE access mode', category: 'AUTOMATION', usage: 'mode <public|private>', example: 'mode public', defaultPermission: 'owner' },
+  { command: 'antidelete', description: 'Toggle Anti-Delete recovery on/off', category: 'AUTOMATION', usage: 'antidelete <on|off>', example: 'antidelete on', defaultPermission: 'owner' },
+  { command: 'antiviewonce', description: 'Toggle View-Once capture on/off', category: 'AUTOMATION', usage: 'antiviewonce <on|off>', example: 'antiviewonce on', defaultPermission: 'owner' },
+  { command: 'autostatusview', description: 'Toggle automatic WhatsApp Status viewing', category: 'AUTOMATION', usage: 'autostatusview <on|off>', example: 'autostatusview on', defaultPermission: 'owner' },
+  { command: 'autostatusreact', description: 'Toggle automatic Status emoji reactions', category: 'AUTOMATION', usage: 'autostatusreact <on|off>', example: 'autostatusreact on', defaultPermission: 'owner' },
+  { command: 'afk', description: 'Set Away/AFK auto-notice message', category: 'AUTOMATION', usage: 'afk <reason|off>', example: 'afk In a meeting', defaultPermission: 'owner' },
+  { command: 'antilink', description: 'Auto-delete invite links in current group', category: 'AUTOMATION', usage: 'antilink <on|off>', example: 'antilink on', defaultPermission: 'admin' },
+  { command: 'send', description: 'Send a WhatsApp message to any contact/number', category: 'AUTOMATION', usage: 'send <target> | <message>', example: 'send John | Hey there', defaultPermission: 'owner' },
+  { command: 'sendgroup', description: 'Send exact verbatim message to a group', category: 'AUTOMATION', usage: 'sendgroup <group> | <message>', example: 'sendgroup Family | Dinner at 7', defaultPermission: 'owner' },
+  { command: 'replygroup', description: 'Quote-reply a specific group member', category: 'AUTOMATION', usage: 'replygroup <group> | <who> | <msg>', example: 'replygroup Team | Sam | On it', defaultPermission: 'owner' },
+  { command: 'say', description: 'Make the bot repeat your exact message in chat', category: 'AUTOMATION', usage: 'say <message>', example: 'say Meeting starts now!', defaultPermission: 'owner' },
 
-  // Media Vault & Recovery
-  { command: 'vv', description: 'Reveal a View-Once photo, video, or audio', category: 'Media Vault' },
-  { command: 'save', description: 'Save quoted media permanently to Vault', category: 'Media Vault' },
-  { command: 'savestatus', description: 'Save & forward recent status media to Vault', category: 'Media Vault' },
-  { command: 'vault', description: 'Check recovered deleted & View-Once count', category: 'Media Vault' },
-  { command: 'analyze', description: 'Read sticker, image, voice note, video, or PDF', category: 'Media Vault' },
-  { command: 'read', description: 'Extract text or read sticker/document/audio', category: 'Media Vault' },
-  { command: 'getpp', description: 'Fetch profile photo of chat or quoted user', category: 'Media Vault' },
-  { command: 'toimage', description: 'Convert a quoted sticker into an image', category: 'Media Vault' },
-  { command: 'qr', description: 'Generate a scannable QR code image (!qr hello)', category: 'Media Vault' },
-  { command: 'tts', description: 'Convert text to a WhatsApp voice/audio note', category: 'Media Vault' },
+  // 3. REACTIONS (Animated WhatsApp GIFs)
+  { command: 'hug', description: 'Send an animated hug reaction GIF', category: 'REACTIONS', usage: 'hug [@user]', example: 'hug @Alex', defaultPermission: 'everyone', isReaction: true },
+  { command: 'pat', description: 'Send an animated headpat reaction GIF', category: 'REACTIONS', usage: 'pat [@user]', example: 'pat @Alex', defaultPermission: 'everyone', isReaction: true },
+  { command: 'poke', description: 'Send an animated poke reaction GIF', category: 'REACTIONS', usage: 'poke [@user]', example: 'poke @Alex', defaultPermission: 'everyone', isReaction: true },
+  { command: 'dance', description: 'Send an animated dance celebration GIF', category: 'REACTIONS', usage: 'dance [@user]', example: 'dance', defaultPermission: 'everyone', isReaction: true },
+  { command: 'cry', description: 'Send an animated crying reaction GIF', category: 'REACTIONS', usage: 'cry [@user]', example: 'cry', defaultPermission: 'everyone', isReaction: true },
+  { command: 'wave', description: 'Send an animated wave reaction GIF', category: 'REACTIONS', usage: 'wave [@user]', example: 'wave @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'highfive', description: 'Send an animated high-five reaction GIF', category: 'REACTIONS', usage: 'highfive [@user]', example: 'highfive @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'facepalm', description: 'Send an animated facepalm reaction GIF', category: 'REACTIONS', usage: 'facepalm [@user]', example: 'facepalm', defaultPermission: 'everyone', isReaction: true },
+  { command: 'happy', description: 'Send an animated happy reaction GIF', category: 'REACTIONS', usage: 'happy [@user]', example: 'happy', defaultPermission: 'everyone', isReaction: true },
+  { command: 'sad', description: 'Send an animated sad reaction GIF', category: 'REACTIONS', usage: 'sad [@user]', example: 'sad', defaultPermission: 'everyone', isReaction: true },
+  { command: 'laugh', description: 'Send an animated laughing reaction GIF', category: 'REACTIONS', usage: 'laugh [@user]', example: 'laugh', defaultPermission: 'everyone', isReaction: true },
+  { command: 'shy', description: 'Send an animated shy reaction GIF', category: 'REACTIONS', usage: 'shy [@user]', example: 'shy', defaultPermission: 'everyone', isReaction: true },
+  { command: 'clap', description: 'Send an animated applause GIF', category: 'REACTIONS', usage: 'clap [@user]', example: 'clap @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'smile', description: 'Send an animated smile reaction GIF', category: 'REACTIONS', usage: 'smile [@user]', example: 'smile', defaultPermission: 'everyone', isReaction: true },
+  { command: 'wink', description: 'Send an animated wink reaction GIF', category: 'REACTIONS', usage: 'wink [@user]', example: 'wink @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'slap', description: 'Send a playful animated slap GIF', category: 'REACTIONS', usage: 'slap [@user]', example: 'slap @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'cheer', description: 'Send an animated cheer GIF', category: 'REACTIONS', usage: 'cheer [@user]', example: 'cheer @Team', defaultPermission: 'everyone', isReaction: true },
+  { command: 'salute', description: 'Send an animated salute GIF', category: 'REACTIONS', usage: 'salute [@user]', example: 'salute', defaultPermission: 'everyone', isReaction: true },
+  { command: 'kiss', description: 'Send an animated kiss reaction GIF', category: 'REACTIONS', usage: 'kiss [@user]', example: 'kiss @Alex', defaultPermission: 'everyone', isReaction: true },
+  { command: 'cuddle', description: 'Send an animated cuddle reaction GIF', category: 'REACTIONS', usage: 'cuddle [@user]', example: 'cuddle @Alex', defaultPermission: 'everyone', isReaction: true },
+  { command: 'blush', description: 'Send an animated blush reaction GIF', category: 'REACTIONS', usage: 'blush [@user]', example: 'blush', defaultPermission: 'everyone', isReaction: true },
+  { command: 'punch', description: 'Send a playful anime punch GIF', category: 'REACTIONS', usage: 'punch [@user]', example: 'punch @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'shrug', description: 'Send an animated shrug reaction GIF', category: 'REACTIONS', usage: 'shrug [@user]', example: 'shrug', defaultPermission: 'everyone', isReaction: true },
+  { command: 'gif', description: 'Search and send any animated GIF via Giphy & reactions', category: 'REACTIONS', usage: 'gif <search or tag>', example: 'gif happy dance', defaultPermission: 'everyone', isReaction: true },
 
-  // Group & Shield
-  { command: 'groupinfo', description: 'Show group name, member count & admins', category: 'Group & Shield' },
-  { command: 'listadmins', description: 'Tag and list all admins in this group', category: 'Group & Shield' },
-  { command: 'grouplink', description: 'Get the current group invite link', category: 'Group & Shield' },
-  { command: 'revoke', description: 'Reset group invite link (admin/owner)', category: 'Group & Shield' },
-  { command: 'creategroup', description: 'Create group (!creategroup Title | Name1, Name2)', category: 'Group & Shield' },
-  { command: 'add', description: 'Add a member to group (!add 2348012345678)', category: 'Group & Shield' },
-  { command: 'join', description: 'Join group from invite link (!join https://chat...)', category: 'Group & Shield' },
-  { command: 'leave', description: 'Leave current group (owner)', category: 'Group & Shield' },
-  { command: 'tagall', description: 'Mention all members in a group (owner/admin)', category: 'Group & Shield' },
-  { command: 'hidetag', description: 'Silent tag-all announcement (owner/admin)', category: 'Group & Shield' },
-  { command: 'tagadmins', description: 'Mention all group admins', category: 'Group & Shield' },
-  { command: 'lock', description: 'Lock group so only admins can message', category: 'Group & Shield' },
-  { command: 'unlock', description: 'Unlock group so all members can chat', category: 'Group & Shield' },
-  { command: 'groupname', description: 'Rename the group (!groupname New Name)', category: 'Group & Shield' },
-  { command: 'groupdesc', description: 'Update group description', category: 'Group & Shield' },
-  { command: 'promote', description: 'Make quoted/tagged user a group admin', category: 'Group & Shield' },
-  { command: 'demote', description: 'Remove admin role from quoted/tagged user', category: 'Group & Shield' },
-  { command: 'kick', description: 'Remove quoted/tagged user from group', category: 'Group & Shield' },
-  { command: 'antilink', description: 'Auto-delete WhatsApp invite links in group', category: 'Group & Shield' },
-  { command: 'del', description: 'Delete/unsend a quoted message', category: 'Group & Shield' },
+  // 4. FUN ARENA
+  { command: 'truth', description: 'Get a Truth question with reaction GIF', category: 'FUN ARENA', usage: 'truth', example: 'truth', defaultPermission: 'everyone' },
+  { command: 'dare', description: 'Get a harmless Dare challenge with GIF', category: 'FUN ARENA', usage: 'dare', example: 'dare', defaultPermission: 'everyone' },
+  { command: 'wouldyourather', description: 'Would You Rather dilemma with GIF', category: 'FUN ARENA', usage: 'wouldyourather', example: 'wouldyourather', defaultPermission: 'everyone' },
+  { command: 'neverever', description: 'Never Have I Ever prompt with GIF', category: 'FUN ARENA', usage: 'neverever', example: 'neverever', defaultPermission: 'everyone' },
+  { command: 'challenge', description: 'Random social party challenge with GIF', category: 'FUN ARENA', usage: 'challenge', example: 'challenge', defaultPermission: 'everyone' },
+  { command: 'riddle', description: 'Brain-teaser riddle with animated GIF', category: 'FUN ARENA', usage: 'riddle', example: 'riddle', defaultPermission: 'everyone' },
+  { command: 'trivia', description: 'Quick trivia challenge with GIF', category: 'FUN ARENA', usage: 'trivia', example: 'trivia', defaultPermission: 'everyone' },
+  { command: '8ball', description: 'Consult the Magic 8-Ball with GIF', category: 'FUN ARENA', usage: '8ball <question>', example: '8ball Will it rain today?', defaultPermission: 'everyone' },
+  { command: 'joke', description: 'Fresh joke with animated GIF', category: 'FUN ARENA', usage: 'joke', example: 'joke', defaultPermission: 'everyone' },
+  { command: 'dadjoke', description: 'Classic dad joke with GIF', category: 'FUN ARENA', usage: 'dadjoke', example: 'dadjoke', defaultPermission: 'everyone' },
+  { command: 'fact', description: 'Verified fun fact with GIF', category: 'FUN ARENA', usage: 'fact', example: 'fact', defaultPermission: 'everyone' },
+  { command: 'quote', description: 'Inspiring quote with animated GIF', category: 'FUN ARENA', usage: 'quote', example: 'quote', defaultPermission: 'everyone' },
+  { command: 'motivation', description: 'Daily motivation boost with GIF', category: 'FUN ARENA', usage: 'motivation', example: 'motivation', defaultPermission: 'everyone' },
+  { command: 'roast', description: 'Playful friendly roast with GIF', category: 'FUN ARENA', usage: 'roast [name]', example: 'roast Sam', defaultPermission: 'everyone' },
+  { command: 'compliment', description: 'Warm compliment with animated GIF', category: 'FUN ARENA', usage: 'compliment [name]', example: 'compliment Maya', defaultPermission: 'everyone' },
+  { command: 'advice', description: 'Practical life advice with GIF', category: 'FUN ARENA', usage: 'advice', example: 'advice', defaultPermission: 'everyone' },
+  { command: 'pickup', description: 'Lighthearted pickup line with GIF', category: 'FUN ARENA', usage: 'pickup', example: 'pickup', defaultPermission: 'everyone' },
+  { command: 'story', description: 'Generate a short twist micro-story', category: 'FUN ARENA', usage: 'story [topic]', example: 'story Lagos cyber café', defaultPermission: 'everyone' },
+  { command: 'ship', description: 'Compatibility meter with GIF', category: 'FUN ARENA', usage: 'ship <A> & <B>', example: 'ship Romeo & Juliet', defaultPermission: 'everyone' },
+  { command: 'aura', description: 'Check daily aura score with GIF', category: 'FUN ARENA', usage: 'aura [name]', example: 'aura', defaultPermission: 'everyone' },
 
-  // Power Tools
-  { command: 'calc', description: 'Evaluate math expressions (!calc (45*12)/3)', category: 'Power Tools' },
-  { command: 'time', description: 'Current world time (!time Lagos or Tokyo)', category: 'Power Tools' },
-  { command: 'location', description: 'Send a WhatsApp location pin (!location Lagos)', category: 'Power Tools' },
-  { command: 'remind', description: 'Set a reminder timer (!remind 10m call Alex)', category: 'Power Tools' },
-  { command: 'weather', description: 'Live weather forecast (!weather Lagos)', category: 'Power Tools' },
-  { command: 'currency', description: 'Live exchange rate (!currency 100 USD NGN)', category: 'Power Tools' },
-  { command: 'crypto', description: 'Live cryptocurrency prices (!crypto btc)', category: 'Power Tools' },
-  { command: 'github', description: 'Look up any GitHub user profile (!github torvalds)', category: 'Power Tools' },
-  { command: 'wiki', description: 'Instant Wikipedia summary (!wiki AI)', category: 'Power Tools' },
-  { command: 'bible', description: 'Read any Bible verse (!bible John 3:16)', category: 'Power Tools' },
-  { command: 'password', description: 'Generate a strong random password (!password 16)', category: 'Power Tools' },
-  { command: 'base64', description: 'Encode/decode Base64 (!base64 enc hello)', category: 'Power Tools' },
-  { command: 'binary', description: 'Encode/decode binary text (!binary enc hi)', category: 'Power Tools' },
-  { command: 'uuid', description: 'Generate a unique UUID v4', category: 'Power Tools' },
+  // 5. GAMES (Strictly isolated per chat)
+  { command: 'ttt', description: 'Play Tic-Tac-Toe in this chat (vs Bot or @user)', category: 'GAMES', usage: 'ttt [1-9 | @user | quit]', example: 'ttt', defaultPermission: 'everyone' },
+  { command: 'guessnumber', description: 'Start a 1–100 number guessing game', category: 'GAMES', usage: 'guessnumber', example: 'guessnumber', defaultPermission: 'everyone' },
+  { command: 'hangman', description: 'Play Hangman with ASCII gallows in this chat', category: 'GAMES', usage: 'hangman [quit]', example: 'hangman', defaultPermission: 'everyone' },
+  { command: 'wordle', description: 'Play 5-letter Wordle with emoji feedback', category: 'GAMES', usage: 'wordle [5-letter]', example: 'wordle crane', defaultPermission: 'everyone' },
+  { command: 'bingo', description: 'Generate a 5x5 Bingo card and draw numbers', category: 'GAMES', usage: 'bingo [draw | mark <n> | new]', example: 'bingo draw', defaultPermission: 'everyone' },
+  { command: 'guess', description: 'Submit guess in active chat game', category: 'GAMES', usage: 'guess <letter|number|word>', example: 'guess 42', defaultPermission: 'everyone' },
+  { command: 'rps', description: 'Play Rock Paper Scissors with GIF', category: 'GAMES', usage: 'rps <rock|paper|scissors>', example: 'rps rock', defaultPermission: 'everyone' },
+  { command: 'slot', description: 'Spin the emoji slot machine with GIF', category: 'GAMES', usage: 'slot', example: 'slot', defaultPermission: 'everyone' },
+  { command: 'dice', description: 'Roll a 6-sided die with GIF', category: 'GAMES', usage: 'dice', example: 'dice', defaultPermission: 'everyone' },
+  { command: 'flip', description: 'Flip a coin with animated GIF', category: 'GAMES', usage: 'flip', example: 'flip', defaultPermission: 'everyone' },
 
-  // Fun, Games & Reactions (with Animated GIFs)
-  { command: 'poll', description: 'Create a WhatsApp poll (!poll Lunch? | Pizza | Tacos)', category: 'Fun & Games' },
-  { command: 'joke', description: 'Get a fresh joke with animated GIF', category: 'Fun & Games' },
-  { command: 'dadjoke', description: 'Get a classic dad joke with animated GIF', category: 'Fun & Games' },
-  { command: 'fact', description: 'Discover a surprising verified fact with GIF', category: 'Fun & Games' },
-  { command: 'quote', description: 'Get a fresh quote with animated GIF', category: 'Fun & Games' },
-  { command: 'motivation', description: 'Get a motivational boost with animated GIF', category: 'Fun & Games' },
-  { command: 'compliment', description: 'Send a warm compliment with animated GIF', category: 'Fun & Games' },
-  { command: 'advice', description: 'Get practical life advice with animated GIF', category: 'Fun & Games' },
-  { command: 'pickup', description: 'Get a clever lighthearted line with GIF', category: 'Fun & Games' },
-  { command: 'roast', description: 'Playful friendly roast with GIF (!roast Alex)', category: 'Fun & Games' },
-  { command: 'story', description: 'Generate a micro-story (!story space cat)', category: 'Fun & Games' },
-  { command: 'trivia', description: 'Play a quick trivia question with GIF', category: 'Fun & Games' },
-  { command: 'riddle', description: 'Get a brain-teaser riddle with GIF', category: 'Fun & Games' },
-  { command: '8ball', description: 'Ask the Magic 8-Ball with animated GIF', category: 'Fun & Games' },
-  { command: 'rps', description: 'Play Rock Paper Scissors with GIF (!rps rock)', category: 'Fun & Games' },
-  { command: 'slot', description: 'Spin the emoji slot machine with GIF', category: 'Fun & Games' },
-  { command: 'dice', description: 'Roll a 6-sided die with animated GIF', category: 'Fun & Games' },
-  { command: 'flip', description: 'Flip a coin with animated GIF', category: 'Fun & Games' },
-  { command: 'truth', description: 'Get a fun Truth question with GIF', category: 'Fun & Games' },
-  { command: 'dare', description: 'Get a harmless Dare challenge with GIF', category: 'Fun & Games' },
-  { command: 'ship', description: 'Check compatibility score with GIF (!ship A & B)', category: 'Fun & Games' },
-  { command: 'aura', description: 'Check your daily aura vibe score with GIF', category: 'Fun & Games' },
-  { command: 'hug', description: 'Send an animated hug GIF reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'pat', description: 'Send an animated headpat GIF reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'slap', description: 'Send an animated slap GIF reaction (reply or @tag)', category: 'Reactions' },
-  { command: 'wave', description: 'Send an animated wave GIF (reply or @tag)', category: 'Reactions' },
-  { command: 'wink', description: 'Send an animated wink GIF (reply or @tag)', category: 'Reactions' },
-  { command: 'highfive', description: 'Send an animated high-five GIF (reply or @tag)', category: 'Reactions' },
-  { command: 'cheer', description: 'Send an animated cheer GIF (reply or @tag)', category: 'Reactions' },
-  { command: 'dance', description: 'Send an animated dance GIF celebration', category: 'Reactions' },
-  { command: 'salute', description: 'Send an animated salute GIF reaction', category: 'Reactions' },
-  { command: 'kiss', description: 'Send an animated kiss GIF reaction', category: 'Reactions' },
-  { command: 'cuddle', description: 'Send an animated cuddle GIF reaction', category: 'Reactions' },
-  { command: 'laugh', description: 'Send an animated laugh GIF reaction', category: 'Reactions' },
-  { command: 'cry', description: 'Send an animated cry GIF reaction', category: 'Reactions' },
-  { command: 'blush', description: 'Send an animated blush GIF reaction', category: 'Reactions' },
-  { command: 'punch', description: 'Send an animated punch GIF reaction', category: 'Reactions' },
-  { command: 'poke', description: 'Send an animated poke GIF reaction', category: 'Reactions' },
-  { command: 'smile', description: 'Send an animated smile GIF reaction', category: 'Reactions' },
-  { command: 'facepalm', description: 'Send an animated facepalm GIF reaction', category: 'Reactions' },
-  { command: 'shrug', description: 'Send an animated shrug GIF reaction', category: 'Reactions' },
-  { command: 'clap', description: 'Send an animated clap GIF reaction', category: 'Reactions' },
-  { command: 'gif', description: 'Send any reaction GIF (!gif happy, laugh, clap...)', category: 'Reactions' },
+  // 6. MEDIA
+  { command: 'sticker', description: 'Convert quoted photo/short video to WhatsApp sticker', category: 'MEDIA', usage: 'sticker', example: 'sticker', defaultPermission: 'everyone' },
+  { command: 'toimage', description: 'Convert a quoted sticker back into PNG image', category: 'MEDIA', usage: 'toimage', example: 'toimage', defaultPermission: 'everyone' },
+  { command: 'vv', description: 'Reveal a View-Once photo, video, or audio', category: 'MEDIA', usage: 'vv', example: 'vv', defaultPermission: 'everyone' },
+  { command: 'save', description: 'Save quoted media permanently to Vault', category: 'MEDIA', usage: 'save', example: 'save', defaultPermission: 'everyone' },
+  { command: 'savestatus', description: 'Save recent WhatsApp Status media to Vault', category: 'MEDIA', usage: 'savestatus [contact]', example: 'savestatus', defaultPermission: 'everyone' },
+  { command: 'vault', description: 'View recovered deleted & View-Once Vault summary', category: 'MEDIA', usage: 'vault', example: 'vault', defaultPermission: 'everyone' },
+  { command: 'qr', description: 'Generate a scannable QR code image', category: 'MEDIA', usage: 'qr <text or url>', example: 'qr https://example.com', defaultPermission: 'everyone' },
+  { command: 'tts', description: 'Convert text into a WhatsApp voice note', category: 'MEDIA', usage: 'tts <text>', example: 'tts Welcome aboard', defaultPermission: 'everyone' },
+  { command: 'getpp', description: 'Fetch profile photo of user or group', category: 'MEDIA', usage: 'getpp [@user]', example: 'getpp', defaultPermission: 'everyone' },
+
+  // 7. UTILITIES
+  { command: 'calc', description: 'Evaluate math expressions safely', category: 'UTILITIES', usage: 'calc <expression>', example: 'calc (45*12)/3', defaultPermission: 'everyone' },
+  { command: 'time', description: 'Check current world time by city', category: 'UTILITIES', usage: 'time <city>', example: 'time Lagos', defaultPermission: 'everyone' },
+  { command: 'location', description: 'Send a WhatsApp map pin for a place', category: 'UTILITIES', usage: 'location <place>', example: 'location Victoria Island, Lagos', defaultPermission: 'everyone' },
+  { command: 'remind', description: 'Set a timed chat reminder', category: 'UTILITIES', usage: 'remind <10m> <note>', example: 'remind 15m call Alex', defaultPermission: 'everyone' },
+  { command: 'weather', description: 'Live weather forecast for any city', category: 'UTILITIES', usage: 'weather <city>', example: 'weather Abuja', defaultPermission: 'everyone' },
+  { command: 'currency', description: 'Live currency exchange conversion', category: 'UTILITIES', usage: 'currency <amt> <from> <to>', example: 'currency 100 USD NGN', defaultPermission: 'everyone' },
+  { command: 'crypto', description: 'Live cryptocurrency prices & 24h change', category: 'UTILITIES', usage: 'crypto <coin>', example: 'crypto btc', defaultPermission: 'everyone' },
+  { command: 'github', description: 'Inspect any GitHub user profile', category: 'UTILITIES', usage: 'github <username>', example: 'github torvalds', defaultPermission: 'everyone' },
+  { command: 'wiki', description: 'Instant Wikipedia summary', category: 'UTILITIES', usage: 'wiki <topic>', example: 'wiki Artificial intelligence', defaultPermission: 'everyone' },
+  { command: 'bible', description: 'Read any Bible verse', category: 'UTILITIES', usage: 'bible <ref>', example: 'bible John 3:16', defaultPermission: 'everyone' },
+  { command: 'password', description: 'Generate a strong random password', category: 'UTILITIES', usage: 'password [length]', example: 'password 16', defaultPermission: 'everyone' },
+  { command: 'base64', description: 'Encode or decode Base64 text', category: 'UTILITIES', usage: 'base64 <enc|dec> <text>', example: 'base64 enc hello', defaultPermission: 'everyone' },
+  { command: 'binary', description: 'Encode or decode binary text', category: 'UTILITIES', usage: 'binary <enc|dec> <text>', example: 'binary enc hi', defaultPermission: 'everyone' },
+  { command: 'uuid', description: 'Generate a UUID v4 identifier', category: 'UTILITIES', usage: 'uuid', example: 'uuid', defaultPermission: 'everyone' },
+  { command: 'vcard', description: 'Send a clickable contact card', category: 'UTILITIES', usage: 'vcard <name or phone>', example: 'vcard John', defaultPermission: 'everyone' },
+  { command: 'checkwa', description: 'Check if a phone number uses WhatsApp', category: 'UTILITIES', usage: 'checkwa <phone>', example: 'checkwa 2348012345678', defaultPermission: 'everyone' },
+  { command: 'jid', description: 'Show JID of current chat or quoted contact', category: 'UTILITIES', usage: 'jid', example: 'jid', defaultPermission: 'everyone' },
+  { command: 'poll', description: 'Create an interactive WhatsApp poll', category: 'UTILITIES', usage: 'poll <Q> | <A> | <B>', example: 'poll Lunch? | Rice | Pasta', defaultPermission: 'everyone' },
+
+  // 8. GROUP MANAGEMENT
+  { command: 'groupinfo', description: 'Show group stats, admins & lock status', category: 'GROUP MANAGEMENT', usage: 'groupinfo', example: 'groupinfo', defaultPermission: 'everyone' },
+  { command: 'listadmins', description: 'Mention all admins in the group', category: 'GROUP MANAGEMENT', usage: 'listadmins', example: 'listadmins', defaultPermission: 'everyone' },
+  { command: 'grouplink', description: 'Get group invite link', category: 'GROUP MANAGEMENT', usage: 'grouplink', example: 'grouplink', defaultPermission: 'everyone' },
+  { command: 'revoke', description: 'Reset group invite link', category: 'GROUP MANAGEMENT', usage: 'revoke', example: 'revoke', defaultPermission: 'admin' },
+  { command: 'creategroup', description: 'Create a new WhatsApp group', category: 'GROUP MANAGEMENT', usage: 'creategroup <Title> | <members>', example: 'creategroup Team | John', defaultPermission: 'owner' },
+  { command: 'add', description: 'Add a member to the group', category: 'GROUP MANAGEMENT', usage: 'add <phone>', example: 'add 2348012345678', defaultPermission: 'admin' },
+  { command: 'join', description: 'Join a group by WhatsApp invite link', category: 'GROUP MANAGEMENT', usage: 'join <invite_url>', example: 'join https://chat.whatsapp.com/...', defaultPermission: 'owner' },
+  { command: 'leave', description: 'Leave the current group', category: 'GROUP MANAGEMENT', usage: 'leave', example: 'leave', defaultPermission: 'owner' },
+  { command: 'tagall', description: 'Mention every member in the group', category: 'GROUP MANAGEMENT', usage: 'tagall [message]', example: 'tagall Meeting in 5m', defaultPermission: 'admin' },
+  { command: 'hidetag', description: 'Silent tag-all announcement', category: 'GROUP MANAGEMENT', usage: 'hidetag <message>', example: 'hidetag Check announcement', defaultPermission: 'admin' },
+  { command: 'tagadmins', description: 'Mention all group admins with note', category: 'GROUP MANAGEMENT', usage: 'tagadmins [note]', example: 'tagadmins Please review', defaultPermission: 'everyone' },
+  { command: 'lock', description: 'Lock group to Admins-only messaging', category: 'GROUP MANAGEMENT', usage: 'lock', example: 'lock', defaultPermission: 'admin' },
+  { command: 'unlock', description: 'Unlock group for all members', category: 'GROUP MANAGEMENT', usage: 'unlock', example: 'unlock', defaultPermission: 'admin' },
+  { command: 'groupname', description: 'Rename the WhatsApp group', category: 'GROUP MANAGEMENT', usage: 'groupname <title>', example: 'groupname Builders Hub', defaultPermission: 'admin' },
+  { command: 'groupdesc', description: 'Update group description', category: 'GROUP MANAGEMENT', usage: 'groupdesc <text>', example: 'groupdesc Welcome everyone', defaultPermission: 'admin' },
+  { command: 'promote', description: 'Promote quoted/tagged user to admin', category: 'GROUP MANAGEMENT', usage: 'promote <@user>', example: 'promote @Sam', defaultPermission: 'admin' },
+  { command: 'demote', description: 'Demote quoted/tagged admin', category: 'GROUP MANAGEMENT', usage: 'demote <@user>', example: 'demote @Sam', defaultPermission: 'admin' },
+  { command: 'kick', description: 'Remove quoted/tagged member from group', category: 'GROUP MANAGEMENT', usage: 'kick <@user>', example: 'kick @Spammer', defaultPermission: 'admin' },
+  { command: 'del', description: 'Delete a quoted message', category: 'GROUP MANAGEMENT', usage: 'del [forme]', example: 'del', defaultPermission: 'admin' },
+
+  // 9. ADMINISTRATION
+  { command: 'call', description: 'Prepare voice/video call link with confirmation', category: 'ADMINISTRATION', usage: 'call <contact/phone> [voice|video]', example: 'call John voice', defaultPermission: 'owner' },
+  { command: 'video', description: 'Prepare video call link with confirmation', category: 'ADMINISTRATION', usage: 'video <contact/phone>', example: 'video 2348012345678', defaultPermission: 'owner' },
+  { command: 'confirmcall', description: 'Confirm and generate pending call link', category: 'ADMINISTRATION', usage: 'confirmcall', example: 'confirmcall', defaultPermission: 'owner' },
+  { command: 'cancelcall', description: 'Cancel a pending call request', category: 'ADMINISTRATION', usage: 'cancelcall', example: 'cancelcall', defaultPermission: 'owner' },
+  { command: 'pin', description: 'Pin current chat', category: 'ADMINISTRATION', usage: 'pin', example: 'pin', defaultPermission: 'owner' },
+  { command: 'unpin', description: 'Unpin current chat', category: 'ADMINISTRATION', usage: 'unpin', example: 'unpin', defaultPermission: 'owner' },
+  { command: 'archive', description: 'Archive current chat', category: 'ADMINISTRATION', usage: 'archive', example: 'archive', defaultPermission: 'owner' },
+  { command: 'unarchive', description: 'Unarchive current chat', category: 'ADMINISTRATION', usage: 'unarchive', example: 'unarchive', defaultPermission: 'owner' },
+  { command: 'mute', description: 'Mute current chat notifications', category: 'ADMINISTRATION', usage: 'mute', example: 'mute', defaultPermission: 'owner' },
+  { command: 'unmute', description: 'Unmute current chat', category: 'ADMINISTRATION', usage: 'unmute', example: 'unmute', defaultPermission: 'owner' },
+  { command: 'markunread', description: 'Mark current chat unread', category: 'ADMINISTRATION', usage: 'markunread', example: 'markunread', defaultPermission: 'owner' },
+  { command: 'block', description: 'Block a contact on WhatsApp', category: 'ADMINISTRATION', usage: 'block <phone>', example: 'block 2348012345678', defaultPermission: 'owner' },
+  { command: 'unblock', description: 'Unblock a contact on WhatsApp', category: 'ADMINISTRATION', usage: 'unblock <phone>', example: 'unblock 2348012345678', defaultPermission: 'owner' },
+
+  // 10. SETTINGS
+  { command: 'menu', description: 'Show categorized command menu & bot telemetry', category: 'SETTINGS', usage: 'menu', example: 'menu', defaultPermission: 'everyone' },
+  { command: 'ping', description: 'Measure bot response latency', category: 'SETTINGS', usage: 'ping', example: 'ping', defaultPermission: 'everyone' },
+  { command: 'alive', description: 'Check live status, mode, uptime & protections', category: 'SETTINGS', usage: 'alive', example: 'alive', defaultPermission: 'everyone' },
+  { command: 'runtime', description: 'Show exact server uptime', category: 'SETTINGS', usage: 'runtime', example: 'runtime', defaultPermission: 'everyone' },
+  { command: 'owner', description: 'Show linked WhatsApp owner profile', category: 'SETTINGS', usage: 'owner', example: 'owner', defaultPermission: 'everyone' },
+  { command: 'status', description: 'View protection & automation toggles', category: 'SETTINGS', usage: 'status', example: 'status', defaultPermission: 'everyone' },
+  { command: 'setprefix', description: 'Change primary menu command prefix', category: 'SETTINGS', usage: 'setprefix <!|.|/|#>', example: 'setprefix .', defaultPermission: 'owner' },
+  { command: 'setbio', description: 'Update your WhatsApp About bio', category: 'SETTINGS', usage: 'setbio <text>', example: 'setbio Powered by X-Corp AI', defaultPermission: 'owner' },
+  { command: 'setname', description: 'Update your WhatsApp profile display name', category: 'SETTINGS', usage: 'setname <name>', example: 'setname X-Corp AI', defaultPermission: 'owner' },
+  { command: 'poststatus', description: 'Post text, photo or video WhatsApp Status', category: 'SETTINGS', usage: 'poststatus <text or reply media>', example: 'poststatus Blessed morning!', defaultPermission: 'owner' },
+  { command: 'statusprivacy', description: 'Set Status audience (all / only / except)', category: 'SETTINGS', usage: 'statusprivacy <all|only|except>', example: 'statusprivacy all', defaultPermission: 'owner' },
 ];
 
 const BUILTIN_JOKES = [
@@ -377,7 +425,9 @@ interface KnownChatEntry {
 interface UserBotRuntime {
   uid: string;
   config: BotConfig;
+  advancedConfig: BotAdvancedConfig;
   contacts: ApprovedContact[];
+  groupConfigs: Map<string, GroupConfig>;
   rules: ReplyRule[];
   memory: Record<string, ChatMessage[]>;
   knownContacts: Map<string, DiscoveredContact>;
@@ -395,6 +445,7 @@ interface UserBotRuntime {
     timestamp: string;
   }>;
   antiLinkGroups: Set<string>;
+  antiSpamWindow: Map<string, number[]>;
   afkReason: string | null;
   afkSince: number | null;
   afkRepliedChats: Set<string>;
@@ -418,6 +469,13 @@ interface UserBotRuntime {
   lastBuiltinPick: Map<string, number>;
   activeReminders: Set<ReturnType<typeof setTimeout>>;
   vaultStats: { deleted: number; viewOnce: number; media: number };
+  stats: {
+    totalMessagesReceived: number;
+    totalMessagesAnswered: number;
+    totalReactionGifsSent: number;
+    totalGamesPlayed: number;
+  };
+  recentErrors: ErrorNotificationItem[];
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   reconnectAttempts: number;
   manualDisconnect: boolean;
@@ -433,7 +491,7 @@ function defaultRuntimeConfig(): BotConfig {
     automationEnabled: true,
     enforceServerAllowlist: false,
     tone: 'casual',
-    botName: 'X-Corp Bot',
+    botName: 'X-Corp AI',
     systemPrompt:
       'You are replying to WhatsApp messages on behalf of the account owner. Sound natural, warm, and helpful.',
     maxWords: 45,
@@ -453,7 +511,60 @@ function defaultRuntimeConfig(): BotConfig {
     autoViewStatus: true,
     autoReactStatus: true,
     statusReactEmoji: '❤️',
+    pauseUntil: null,
+    personalityStyle: 'friendly',
+    responseLength: 'balanced',
+    emojiLevel: 'balanced',
+    replyDelayMs: 600,
+    aiModel: 'gemini-3.5-flash-lite',
+    aiTemperature: 0.7,
+    reactionsEnabled: true,
+    reactionPrefix: '.',
+    gifProvider: 'auto',
   };
+}
+
+function defaultAdvancedRuntimeConfig(): BotAdvancedConfig {
+  return {
+    disabledCommands: [],
+    disabledReactions: [],
+    commandPermissions: {},
+    capabilityToggles: {
+      antiCall: false,
+      callLinks: true,
+      groupWelcome: true,
+      groupGoodbye: false,
+      antiLink: false,
+      antiSpam: true,
+      reactionGifs: true,
+      gamesArena: true,
+      statusPoster: true,
+      mediaRecovery: true,
+    },
+    loggingSettings: {
+      saveIncomingLogs: true,
+      saveSkippedLogs: true,
+      saveMediaPreviews: true,
+      maskSensitivePhones: false,
+    },
+    privacySettings: {
+      ignoreUnknownContacts: false,
+      neverReplyToBots: true,
+      stealthTyping: true,
+      autoReadMessages: false,
+    },
+  };
+}
+
+function recordRuntimeError(runtime: UserBotRuntime, source: string, message: string): void {
+  const item: ErrorNotificationItem = {
+    id: makeId('err'),
+    timestamp: new Date().toISOString(),
+    source,
+    message: String(message || 'Unknown error').slice(0, 400),
+  };
+  runtime.recentErrors = [item, ...runtime.recentErrors].slice(0, 30);
+  saveRuntimeCache(runtime);
 }
 
 function getOrCreateRuntime(uid: string): UserBotRuntime {
@@ -462,13 +573,16 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
     rt = {
       uid,
       config: defaultRuntimeConfig(),
+      advancedConfig: defaultAdvancedRuntimeConfig(),
       contacts: [],
+      groupConfigs: new Map<string, GroupConfig>(),
       rules: [],
       memory: {},
       knownContacts: new Map<string, DiscoveredContact>(),
       knownChats: new Map<string, KnownChatEntry>(),
       recentStatuses: [],
       antiLinkGroups: new Set<string>(),
+      antiSpamWindow: new Map<string, number[]>(),
       afkReason: null,
       afkSince: null,
       afkRepliedChats: new Set<string>(),
@@ -492,6 +606,13 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       lastBuiltinPick: new Map<string, number>(),
       activeReminders: new Set<ReturnType<typeof setTimeout>>(),
       vaultStats: { deleted: 0, viewOnce: 0, media: 0 },
+      stats: {
+        totalMessagesReceived: 0,
+        totalMessagesAnswered: 0,
+        totalReactionGifsSent: 0,
+        totalGamesPlayed: 0,
+      },
+      recentErrors: [],
       reconnectTimer: null,
       reconnectAttempts: 0,
       manualDisconnect: false,
@@ -959,26 +1080,34 @@ async function getBaileysVersionSafe(): Promise<[number, number, number]> {
 
 function buildMenuText(runtime: UserBotRuntime): string {
   const config = runtime.config;
+  const adv = runtime.advancedConfig;
   const p = config.menuPrefix || '!';
-  const botTitle = (config.botName || 'X-Corp Bot').trim();
+  const rp = config.reactionPrefix || '.';
+  const botTitle = (config.botName || 'X-Corp AI').trim();
   const modeLabel = (config.botMode || 'public').toUpperCase();
   const botNumber = runtime.phoneNumber ? `+${runtime.phoneNumber.replace(/^\+/, '')}` : 'Linking';
   const uptime = formatUptime(Date.now() - SERVER_STARTED_AT);
 
+  const disabledCmds = new Set(adv.disabledCommands ?? []);
+  const disabledReacts = new Set(adv.disabledReactions ?? []);
+
   const grouped = new Map<string, string[]>();
+  let activeCount = 0;
   for (const item of MENU_COMMANDS) {
+    if (disabledCmds.has(item.command)) continue;
+    if (item.isReaction && (config.reactionsEnabled === false || disabledReacts.has(item.command))) continue;
     const list = grouped.get(item.category) ?? [];
-    list.push(`${p}${item.command}`);
+    list.push(`${item.isReaction ? rp : p}${item.command}`);
     grouped.set(item.category, list);
+    activeCount += 1;
   }
 
   const lines: string[] = [
     `*⚡ ${botTitle} — Command Menu*`,
     `🤖 *Bot:* ${botNumber}`,
-    `🧭 *Mode:* ${modeLabel}`,
-    `⌨️ *Prefix:* ${p}`,
-    `⏱️ *Uptime:* ${uptime}`,
-    `📦 *Commands:* ${MENU_COMMANDS.length}`,
+    `🧭 *Mode:* ${modeLabel} | ⏱️ *Uptime:* ${uptime}`,
+    `⌨️ *Menu Prefix:* ${p} | 🎞️ *Reaction Prefix:* ${rp}`,
+    `📦 *Active Commands:* ${activeCount}`,
     '',
   ];
 
@@ -988,7 +1117,7 @@ function buildMenuText(runtime: UserBotRuntime): string {
     lines.push('');
   }
 
-  lines.push(`Tip: Type *${p}mode public* or *${p}mode private* to switch access anytime.`);
+  lines.push(`Tip: Use *${p}mode public|private* or control everything live in the web dashboard.`);
   return lines.join('\n').trim();
 }
 
@@ -1296,6 +1425,10 @@ const OWNER_ONLY_COMMANDS = new Set([
   'join',
   'leave',
   'revoke',
+  'call',
+  'video',
+  'confirmcall',
+  'cancelcall',
 ]);
 
 const WMO_WEATHER_LABELS: Record<number, string> = {
@@ -1349,133 +1482,7 @@ function applyRuntimeConfigPatch(runtime: UserBotRuntime, patch: Partial<BotConf
   saveRuntimeCache(runtime);
 }
 
-const VALID_GIF_REACTIONS = new Set([
-  'airkiss', 'angrystare', 'bite', 'bleh', 'blush', 'brofist', 'celebrate', 'cheers',
-  'clap', 'confused', 'cool', 'cry', 'cuddle', 'dance', 'drool', 'evillaugh',
-  'facepalm', 'handhold', 'happy', 'headbang', 'hug', 'huh', 'kiss', 'laugh',
-  'lick', 'love', 'mad', 'nervous', 'no', 'nom', 'nosebleed', 'nuzzle', 'nyah',
-  'pat', 'peek', 'pinch', 'poke', 'pout', 'punch', 'roll', 'run', 'sad',
-  'scared', 'shout', 'shrug', 'shy', 'sigh', 'sing', 'sip', 'slap', 'sleep',
-  'slowclap', 'smack', 'smile', 'smug', 'sneeze', 'sorry', 'stare', 'stop',
-  'surprised', 'sweat', 'thumbsup', 'tickle', 'tired', 'wave', 'wink', 'woah',
-  'yawn', 'yay', 'yes',
-]);
-
-const REACTION_GIF_ALIASES: Record<string, string> = {
-  highfive: 'brofist',
-  cheer: 'celebrate',
-  salute: 'thumbsup',
-  joke: 'laugh',
-  dadjoke: 'laugh',
-  fact: 'woah',
-  quote: 'smile',
-  motivation: 'thumbsup',
-  advice: 'thumbsup',
-  pickup: 'wink',
-  trivia: 'confused',
-  riddle: 'huh',
-  '8ball': 'huh',
-  truth: 'nervous',
-  dare: 'smug',
-  ship: 'love',
-  aura: 'cool',
-  dice: 'roll',
-  flip: 'happy',
-  slot_spin: 'nervous',
-  slot_win: 'celebrate',
-  slot_match: 'yay',
-  rps_win: 'celebrate',
-  rps_lose: 'smug',
-  rps_tie: 'shrug',
-  roast: 'smug',
-  compliment: 'blush',
-};
-
-interface CachedGifItem {
-  mp4: Buffer;
-  jpegThumbnail?: string;
-}
-
-const reactionGifMp4Cache = new Map<string, CachedGifItem[]>();
-
-function convertGifToMp4Buffer(gifBuffer: Buffer): Promise<CachedGifItem> {
-  return new Promise((resolve, reject) => {
-    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    const tmpIn = path.join(os.tmpdir(), `xcorp_${id}.gif`);
-    const tmpOut = path.join(os.tmpdir(), `xcorp_${id}.mp4`);
-    const tmpThumb = path.join(os.tmpdir(), `xcorp_${id}.jpg`);
-    fs.promises
-      .writeFile(tmpIn, gifBuffer)
-      .then(() => {
-        execFile(
-          'ffmpeg',
-          [
-            '-y',
-            '-i',
-            tmpIn,
-            '-movflags',
-            'faststart',
-            '-pix_fmt',
-            'yuv420p',
-            '-vf',
-            "fps=15,scale='min(480,trunc(iw/2)*2)':-2:flags=lanczos",
-            '-c:v',
-            'libx264',
-            '-profile:v',
-            'baseline',
-            '-level',
-            '3.0',
-            '-preset',
-            'ultrafast',
-            '-crf',
-            '27',
-            '-t',
-            '6',
-            '-an',
-            tmpOut,
-          ],
-          { timeout: 12000 },
-          async (err, _stdout, stderr) => {
-            if (err) {
-              fs.promises.unlink(tmpIn).catch(() => {});
-              fs.promises.unlink(tmpOut).catch(() => {});
-              reject(new Error(stderr || err.message));
-              return;
-            }
-            try {
-              const mp4 = await fs.promises.readFile(tmpOut);
-              let jpegThumbnail: string | undefined;
-              await new Promise<void>((resThumb) => {
-                execFile(
-                  'ffmpeg',
-                  ['-y', '-i', tmpOut, '-vframes', '1', '-vf', 'scale=160:-2', '-q:v', '6', tmpThumb],
-                  { timeout: 4000 },
-                  () => resThumb()
-                );
-              });
-              try {
-                const thumbBuf = await fs.promises.readFile(tmpThumb);
-                if (thumbBuf.length > 0) jpegThumbnail = thumbBuf.toString('base64');
-              } catch {
-                // Optional thumbnail fallback
-              }
-              resolve({ mp4, jpegThumbnail });
-            } catch (readErr) {
-              reject(readErr);
-            } finally {
-              fs.promises.unlink(tmpIn).catch(() => {});
-              fs.promises.unlink(tmpOut).catch(() => {});
-              fs.promises.unlink(tmpThumb).catch(() => {});
-            }
-          }
-        );
-      })
-      .catch(reject);
-  });
-}
-
 function normalizeVideoBufferForStatus(videoBuffer: Buffer, mimeType: string): Promise<Buffer> {
-  // Already standard H264/MP4 small enough — only re-encode if non-mp4 (e.g. webm/mov/quicktime)
   const lower = mimeType.toLowerCase();
   if (lower === 'video/mp4') return Promise.resolve(videoBuffer);
   return new Promise((resolve) => {
@@ -1539,70 +1546,58 @@ function normalizeVideoBufferForStatus(videoBuffer: Buffer, mimeType: string): P
   });
 }
 
-async function fetchReactionGifAsMp4(rawTag: string): Promise<CachedGifItem | null> {
-  const mapped = REACTION_GIF_ALIASES[rawTag.toLowerCase()] ?? rawTag.toLowerCase();
-  const tag = VALID_GIF_REACTIONS.has(mapped) ? mapped : 'happy';
-
-  const cachedPool = reactionGifMp4Cache.get(tag) ?? [];
-  if (cachedPool.length >= 2) {
-    const picked = cachedPool[Math.floor(Math.random() * cachedPool.length)];
-    if (cachedPool.length < 4) {
-      void fetchFreshReactionGif(tag).catch(() => {});
-    }
-    return picked;
-  }
-
-  const fresh = await fetchFreshReactionGif(tag);
-  if (fresh) return fresh;
-  return cachedPool[0] ?? null;
-}
-
-async function fetchFreshReactionGif(tag: string): Promise<CachedGifItem | null> {
-  try {
-    const apiRes = await fetch(`https://api.otakugifs.xyz/gif?reaction=${encodeURIComponent(tag)}`, {
-      signal: AbortSignal.timeout(7000),
-    });
-    if (!apiRes.ok) {
-      console.warn(`[GIF] otakugifs API status ${apiRes.status} for tag "${tag}"`);
-      return null;
-    }
-    const payload = (await apiRes.json()) as { url?: string };
-    if (!payload.url) return null;
-
-    const gifRes = await fetch(payload.url, { signal: AbortSignal.timeout(10000) });
-    if (!gifRes.ok) {
-      console.warn(`[GIF] CDN fetch status ${gifRes.status} for ${payload.url}`);
-      return null;
-    }
-    const gifBuf = Buffer.from(await gifRes.arrayBuffer());
-    if (gifBuf.length === 0 || gifBuf.length > 8 * 1024 * 1024) return null;
-
-    const converted = await convertGifToMp4Buffer(gifBuf);
-    if (!converted?.mp4 || converted.mp4.length === 0) return null;
-
-    const pool = reactionGifMp4Cache.get(tag) ?? [];
-    const nextPool = [...pool, converted].slice(-4);
-    reactionGifMp4Cache.set(tag, nextPool);
-    if (reactionGifMp4Cache.size > 45) {
-      const oldestKey = reactionGifMp4Cache.keys().next().value;
-      if (oldestKey) reactionGifMp4Cache.delete(oldestKey);
-    }
-    return converted;
-  } catch (err) {
-    console.warn(`[GIF] fetchFreshReactionGif("${tag}") error:`, err instanceof Error ? err.message : err);
-    return null;
-  }
-}
-
-function prewarmReactionGifs(): void {
-  const hotTags = ['hug', 'happy', 'laugh', 'celebrate', 'cheers', 'roll', 'yay', 'wink', 'smug', 'dance'];
-  void (async () => {
-    for (const tag of hotTags) {
-      if ((reactionGifMp4Cache.get(tag)?.length ?? 0) === 0) {
-        await fetchFreshReactionGif(tag).catch(() => {});
-      }
-    }
-  })();
+function convertMediaToStickerWebp(inputBuffer: Buffer, ext = 'png'): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const safeExt = ext.replace(/[^a-z0-9]/gi, '') || 'png';
+    const tmpIn = path.join(os.tmpdir(), `xcorp_make_stk_${id}.${safeExt}`);
+    const tmpOut = path.join(os.tmpdir(), `xcorp_make_stk_${id}.webp`);
+    fs.promises
+      .writeFile(tmpIn, inputBuffer)
+      .then(() => {
+        execFile(
+          'ffmpeg',
+          [
+            '-y',
+            '-i',
+            tmpIn,
+            '-vcodec',
+            'libwebp',
+            '-vf',
+            'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=15',
+            '-loop',
+            '0',
+            '-t',
+            '6',
+            '-an',
+            '-vsync',
+            '0',
+            tmpOut,
+          ],
+          { timeout: 12000 },
+          async (err, _stdout, stderr) => {
+            try {
+              if (err) {
+                reject(new Error(stderr || err.message));
+                return;
+              }
+              const webp = await fs.promises.readFile(tmpOut);
+              if (webp.length === 0) {
+                reject(new Error('Sticker conversion returned empty file.'));
+                return;
+              }
+              resolve(webp);
+            } catch (e) {
+              reject(e);
+            } finally {
+              fs.promises.unlink(tmpIn).catch(() => {});
+              fs.promises.unlink(tmpOut).catch(() => {});
+            }
+          }
+        );
+      })
+      .catch(reject);
+  });
 }
 
 async function sendGifOrTextOnWhatsApp(
@@ -1614,7 +1609,7 @@ async function sendGifOrTextOnWhatsApp(
 ): Promise<boolean> {
   if (!ctx?.sock || !ctx.remoteJid) return false;
   try {
-    const item = await fetchReactionGifAsMp4(reactionTag);
+    const item = await fetchReactionGifAsMp4(reactionTag, runtime.config.gifProvider ?? 'auto');
     if (item?.mp4) {
       await sendMediaOrTextToJid(
         runtime,
@@ -1624,6 +1619,9 @@ async function sendGifOrTextOnWhatsApp(
           video: item.mp4,
           mimetype: 'video/mp4',
           gifPlayback: true,
+          width: item.width,
+          height: item.height,
+          seconds: item.seconds,
           ...(item.jpegThumbnail ? { jpegThumbnail: item.jpegThumbnail } : {}),
           caption: captionText,
           ...(mentions && mentions.length > 0 ? { mentions } : {}),
@@ -1631,10 +1629,14 @@ async function sendGifOrTextOnWhatsApp(
         ctx.rawMsg,
         ctx.fallbackJid
       );
+      runtime.stats.totalReactionGifsSent += 1;
+      saveRuntimeCache(runtime);
       return true;
     }
-    console.warn(`[WA:${runtime.uid}] No GIF buffer for tag "${reactionTag}", sending text fallback.`);
+    recordRuntimeError(runtime, 'gif-engine', `No GIF buffer returned for "${reactionTag}" (using text fallback).`);
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    recordRuntimeError(runtime, 'gif-engine', `Failed sending GIF (${reactionTag}): ${msg}`);
     console.error(`[WA:${runtime.uid}] Failed sending GIF (${reactionTag}) to ${ctx.remoteJid}:`, err);
   }
   await sendMediaOrTextToJid(
@@ -2114,12 +2116,15 @@ async function sendWhatsAppMessageAction(
 
     const gifTag = options?.gifReaction?.trim();
     if (!sent && gifTag) {
-      const gifItem = await fetchReactionGifAsMp4(gifTag);
+      const gifItem = await fetchReactionGifAsMp4(gifTag, runtime.config.gifProvider ?? 'auto');
       if (gifItem?.mp4) {
         const gifPayload: AnyMessageContent = {
           video: gifItem.mp4,
           mimetype: 'video/mp4',
           gifPlayback: true,
+          width: gifItem.width,
+          height: gifItem.height,
+          seconds: gifItem.seconds,
           ...(gifItem.jpegThumbnail ? { jpegThumbnail: gifItem.jpegThumbnail } : {}),
           caption: cleanMsg,
           ...(mentions && mentions.length > 0 ? { mentions } : {}),
@@ -2134,6 +2139,7 @@ async function sendWhatsAppMessageAction(
           sent = await sock.sendMessage(resolved.jid, gifPayload);
         }
         sentMediaType = 'video';
+        runtime.stats.totalReactionGifsSent += 1;
       }
     }
 
@@ -4470,6 +4476,32 @@ async function runOwnerAssistantChat(
   }
 }
 
+const REACTION_COMMAND_SET = new Set([
+  'hug', 'pat', 'poke', 'dance', 'cry', 'wave', 'highfive', 'facepalm',
+  'happy', 'sad', 'laugh', 'shy', 'clap', 'smile', 'wink', 'slap',
+  'cheer', 'salute', 'kiss', 'cuddle', 'blush', 'punch', 'shrug', 'gif',
+]);
+
+async function checkSenderIsGroupAdmin(
+  runtime: UserBotRuntime,
+  sock: WASocket | null | undefined,
+  groupJid: string,
+  senderJid: string
+): Promise<boolean> {
+  if (!sock || !groupJid.endsWith('@g.us') || !senderJid) return false;
+  try {
+    const meta = await getCachedGroupMetadata(runtime, sock, groupJid);
+    const norm = jidNormalizedUser(senderJid);
+    return Boolean(
+      meta?.participants?.some(
+        (p) => (p.admin === 'admin' || p.admin === 'superadmin') && jidNormalizedUser(p.id) === norm
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function runMenuCommand(
   runtime: UserBotRuntime,
   message: string,
@@ -4486,8 +4518,11 @@ async function runMenuCommand(
   if (!runtime.config.menuEnabled) return { matched: false };
   const trimmed = message.trim();
   const configuredPrefix = runtime.config.menuPrefix || '!';
+  const configuredReactionPrefix = runtime.config.reactionPrefix || '.';
   const prefix = configuredPrefix;
-  const candidatePrefixes = Array.from(new Set([configuredPrefix, '!', '.', '/', '#']));
+  const candidatePrefixes = Array.from(
+    new Set([configuredPrefix, configuredReactionPrefix, '!', '.', '/', '#'])
+  );
   const matchedPrefix = candidatePrefixes.find((p) => trimmed.startsWith(p));
   if (!matchedPrefix) return { matched: false };
 
@@ -4503,12 +4538,82 @@ async function runMenuCommand(
     return { matched: false };
   }
 
-  if (OWNER_ONLY_COMMANDS.has(cmd) && !ctx?.isOwnerSender) {
+  // Disabled commands / reactions enforcement
+  const adv = runtime.advancedConfig;
+  if (adv.disabledCommands?.includes(cmd)) {
+    return {
+      matched: true,
+      reply: `⛔ Command *${matchedPrefix}${cmd}* is currently disabled by the owner.`,
+      reason: `Disabled command: ${cmd}`,
+    };
+  }
+
+  if (REACTION_COMMAND_SET.has(cmd)) {
+    if (runtime.config.reactionsEnabled === false || adv.capabilityToggles?.reactionGifs === false) {
+      return {
+        matched: true,
+        reply: '🎞️ Animated reaction GIFs are currently turned off in the dashboard.',
+        reason: `Reactions disabled: ${cmd}`,
+      };
+    }
+    if (adv.disabledReactions?.includes(cmd)) {
+      return {
+        matched: true,
+        reply: `⛔ Reaction *${configuredReactionPrefix}${cmd}* is currently disabled.`,
+        reason: `Disabled reaction: ${cmd}`,
+      };
+    }
+  }
+
+  // Role permission check (configurable in Command Center)
+  const configuredPerm: CommandPermission =
+    adv.commandPermissions?.[cmd] ?? (OWNER_ONLY_COMMANDS.has(cmd) ? 'owner' : 'everyone');
+  if (configuredPerm === 'owner' && !ctx?.isOwnerSender) {
     return {
       matched: true,
       reply: '👑 Owner-only command. Only the linked WhatsApp owner can run this.',
       reason: `Owner-only command blocked: ${cmd}`,
     };
+  }
+  if (configuredPerm === 'admin' && !ctx?.isOwnerSender) {
+    const senderJid = ctx?.rawMsg?.key?.participant || ctx?.remoteJid || '';
+    const isAdmin = ctx?.remoteJid?.endsWith('@g.us')
+      ? await checkSenderIsGroupAdmin(runtime, ctx?.sock, ctx.remoteJid, senderJid)
+      : false;
+    if (!isAdmin) {
+      return {
+        matched: true,
+        reply: '🛡️ Group Admin permission required to run this command.',
+        reason: `Admin-only command blocked: ${cmd}`,
+      };
+    }
+  }
+
+  // Call preparation commands (.call, .video, .confirmcall, .cancelcall)
+  if (cmd === 'call' || cmd === 'video' || cmd === 'confirmcall' || cmd === 'cancelcall') {
+    if (adv.capabilityToggles?.callLinks === false && (cmd === 'call' || cmd === 'video' || cmd === 'confirmcall')) {
+      return {
+        matched: true,
+        reply: '📞 Call Link commands are currently disabled in the Capability Centre.',
+        reason: `Capability disabled: ${cmd}`,
+      };
+    }
+    const callRes = await handleWhatsAppCallCommand({
+      uid: runtime.uid,
+      chatJid: ctx?.remoteJid || ctx?.threadKey || senderName,
+      senderId: ctx?.rawMsg?.key?.participant || ctx?.remoteJid || senderName,
+      isOwner: Boolean(ctx?.isOwnerSender),
+      sock: ctx?.sock,
+      cmd,
+      arg,
+      prefix: matchedPrefix,
+      approvedContacts: runtime.contacts,
+      knownContacts: runtime.knownContacts,
+      quotedParticipant: extractContextInfo(ctx?.rawMsg?.message)?.participant || undefined,
+    });
+    if (callRes.matched) {
+      return { matched: true, reply: callRes.reply, reason: callRes.reason };
+    }
   }
 
   if (cmd === 'menu' || cmd === 'help' || cmd === 'commands') {
@@ -5122,6 +5227,57 @@ async function runMenuCommand(
     }
   }
 
+  // Image/Video to WhatsApp Sticker (.sticker / !sticker)
+  if (cmd === 'sticker' || cmd === 's' || cmd === 'stiker') {
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: `Reply to a photo or short video on WhatsApp with *${prefix}sticker*.`, reason: 'Command: sticker' };
+    }
+    const ctxInfo = extractContextInfo(ctx.rawMsg?.message);
+    const quotedId = ctxInfo?.stanzaId;
+    const quotedMsg = ctxInfo?.quotedMessage;
+    let buf: Buffer | null = null;
+    let ext = 'png';
+
+    const ownDesc = detectMediaDescriptor(ctx.rawMsg?.message);
+    if (ownDesc.mediaType === 'image' || ownDesc.mediaType === 'video' || ownDesc.mediaType === 'sticker') {
+      buf = await downloadBaileysBuffer(ctx.sock, ctx.rawMsg!);
+      ext = ownDesc.mediaType === 'video' ? 'mp4' : ownDesc.mediaType === 'sticker' ? 'webp' : 'png';
+    }
+    if (!buf && quotedId) {
+      const archived = runtime.messageArchive.get(quotedId);
+      if (archived?.mediaId && (archived.mediaType === 'image' || archived.mediaType === 'video' || archived.mediaType === 'sticker')) {
+        const read = readMediaBuffer(runtime.uid, archived.mediaId);
+        if (read) {
+          buf = read.buffer;
+          ext = archived.mediaType === 'video' ? 'mp4' : archived.mediaType === 'sticker' ? 'webp' : 'png';
+        }
+      }
+    }
+    if (!buf && quotedMsg) {
+      const qDesc = detectMediaDescriptor(quotedMsg);
+      if (qDesc.mediaType === 'image' || qDesc.mediaType === 'video' || qDesc.mediaType === 'sticker') {
+        buf = await downloadBaileysBuffer(ctx.sock, {
+          key: { remoteJid: ctx.remoteJid, id: quotedId || makeId('stk') },
+          message: quotedMsg,
+        } as WAMessage);
+        ext = qDesc.mediaType === 'video' ? 'mp4' : qDesc.mediaType === 'sticker' ? 'webp' : 'png';
+      }
+    }
+    if (!buf) {
+      return { matched: true, reply: `Reply to an image or short video with *${prefix}sticker*.`, reason: 'Command: sticker (no media)' };
+    }
+    try {
+      ctx.onWillReply?.();
+      const webpBuf = await convertMediaToStickerWebp(buf, ext);
+      await sendMediaOrTextToJid(runtime, ctx.sock, ctx.remoteJid, { sticker: webpBuf }, ctx.rawMsg);
+      return { matched: true, reply: 'Sent WhatsApp sticker', alreadySentOnWhatsApp: true, reason: 'Command: sticker' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      recordRuntimeError(runtime, 'sticker', msg);
+      return { matched: true, reply: `⚠️ Could not create sticker: ${msg}`, reason: 'Command: sticker error' };
+    }
+  }
+
   // Sticker to Image (!toimage / !toimg)
   if (cmd === 'toimage' || cmd === 'toimg') {
     if (!ctx?.sock || !ctx.remoteJid) {
@@ -5723,24 +5879,51 @@ async function runMenuCommand(
     return { matched: true, reply: text, reason: 'Command: aura' };
   }
 
-  // Explicit GIF sender (!gif <reaction>)
+  // Explicit GIF sender (!gif <query or reaction>)
   if (cmd === 'gif') {
-    const tag = arg.split(/\s+/)[0]?.toLowerCase() || 'happy';
-    if (tag === 'list' || tag === 'help') {
+    const query = arg.trim().toLowerCase() || 'happy';
+    if (query === 'list' || query === 'help') {
       const sampleTags = Array.from(VALID_GIF_REACTIONS).slice(0, 35).join(', ');
       return {
         matched: true,
-        reply: `🎞️ *Available GIF Reactions:*\n${sampleTags}...\n\nExample: *${prefix}gif celebrate*`,
+        reply: `🎞️ *Available GIF Reactions:*\n${sampleTags}...\n\nOr search Giphy directly: *${prefix}gif funny cat*`,
         reason: 'Command: gif list',
       };
     }
-    const line = `🎞️ *${tag}*`;
+    const line = `🎞️ *${query}*`;
     if (ctx?.sock && ctx.remoteJid) {
       ctx.onWillReply?.();
-      await sendGifOrTextOnWhatsApp(runtime, ctx, tag, line);
-      return { matched: true, reply: line, alreadySentOnWhatsApp: true, reason: `Command: gif ${tag}` };
+      await sendGifOrTextOnWhatsApp(runtime, ctx, query, line);
+      return { matched: true, reply: line, alreadySentOnWhatsApp: true, reason: `Command: gif ${query}` };
     }
-    return { matched: true, reply: line, reason: `Command: gif ${tag}` };
+    return { matched: true, reply: line, reason: `Command: gif ${query}` };
+  }
+
+  // Stateful Interactive Games & Social Arena (strictly isolated per chatJid)
+  const gameChatJid = ctx?.remoteJid || ctx?.threadKey || senderName;
+  const senderId = ctx?.rawMsg?.key?.participant || ctx?.remoteJid || senderName;
+  if (adv.capabilityToggles?.gamesArena !== false) {
+    const funRes = runFunOrGameCommand({
+      uid: runtime.uid,
+      chatJid: gameChatJid,
+      senderId,
+      senderName,
+      cmd,
+      arg,
+      prefix: matchedPrefix,
+    });
+    if (funRes.matched) {
+      if (funRes.gameStarted) {
+        runtime.stats.totalGamesPlayed += 1;
+        saveRuntimeCache(runtime);
+      }
+      if (funRes.gifTag && ctx?.sock && ctx.remoteJid && funRes.reply) {
+        ctx.onWillReply?.();
+        await sendGifOrTextOnWhatsApp(runtime, ctx, funRes.gifTag, funRes.reply, funRes.mentions);
+        return { matched: true, reply: funRes.reply, alreadySentOnWhatsApp: true, reason: funRes.reason };
+      }
+      return { matched: true, reply: funRes.reply, reason: funRes.reason };
+    }
   }
 
   // Playful Reaction commands (with animated WhatsApp GIF playback)
@@ -5756,6 +5939,9 @@ async function runMenuCommand(
     salute: '🫡 gives a sharp salute to',
     kiss: '😘 sends a sweet kiss to',
     cuddle: '🫂 gives a cozy cuddle to',
+    happy: '😄 bursts with happiness around',
+    sad: '😢 feels sad with',
+    shy: '😳 gets shy around',
     laugh: '😂 bursts out laughing with',
     cry: '😭 cries dramatically for',
     blush: '😊 blushes because of',
@@ -6315,6 +6501,21 @@ async function runMenuCommand(
   return { matched: false };
 }
 
+const PERSONALITY_DESCRIPTIONS: Record<PersonalityStyle, string> = {
+  professional: 'Courteous, poised, articulate, and helpful business communication.',
+  friendly: 'Warm, welcoming, approachable, and genuinely helpful like a caring friend.',
+  funny: 'Lighthearted, witty, playful, and entertaining while still answering clearly.',
+  sarcastic: 'Dry humor and clever playful sarcasm, never mean or robotic.',
+  intelligent: 'Sharp, insightful, structured, and thoughtful without sounding stiff.',
+  casual: 'Natural everyday WhatsApp texting rhythm — short, realistic, conversational.',
+  nigerian_pidgin:
+    'Speak naturally in entertaining, authentic Nigerian Pidgin English ("How far", "no wahala", "sharpaly", "abeg", "dey").',
+  nigerian_english:
+    'Write in warm, relatable Nigerian English with natural local expressions where fitting.',
+  standard_english: 'Write in crisp, grammatically clean Standard International English.',
+  custom: 'Follow the custom persona instructions strictly and sound natural.',
+};
+
 async function generateAutoReplyForRuntime(
   runtime: UserBotRuntime,
   params: {
@@ -6338,6 +6539,8 @@ async function generateAutoReplyForRuntime(
   const startMs = Date.now();
   const cleanMsg = params.message.trim();
   const cleanPhone = normalizePhone(params.phone);
+  const chatJid = params.ctx?.remoteJid || params.ctx?.threadKey || params.contactName;
+  const senderId = params.ctx?.rawMsg?.key?.participant || params.ctx?.remoteJid || params.contactName;
 
   // 0. Enforce Public vs Private mode
   if (
@@ -6355,11 +6558,33 @@ async function generateAutoReplyForRuntime(
     };
   }
 
-  // 1. Check Bot Menu commands first
+  // 0b. Handle pending .call / .video confirmation ("yes" / "no") in this chat
+  if (params.ctx?.isOwnerSender) {
+    const callConfirm = await tryHandlePendingCallConfirmation({
+      uid: runtime.uid,
+      chatJid,
+      senderId,
+      text: cleanMsg,
+      sock: params.ctx?.sock,
+    });
+    if (callConfirm.matched) {
+      return {
+        reply: callConfirm.reply ?? '',
+        skipped: false,
+        reason: callConfirm.reason ?? 'Call confirmation',
+        engine: 'bot-menu',
+        status: 'replied',
+        latencyMs: Date.now() - startMs,
+      };
+    }
+  }
+
+  // 1. Check Bot Menu & Reaction commands first
   const menuRes = await runMenuCommand(runtime, cleanMsg, params.contactName, startMs, params.ctx);
   if (menuRes.matched) {
     const latencyMs = Date.now() - startMs;
     if (menuRes.error) {
+      recordRuntimeError(runtime, 'command', menuRes.error);
       return {
         reply: null,
         skipped: false,
@@ -6381,16 +6606,52 @@ async function generateAutoReplyForRuntime(
     };
   }
 
+  // 1a. Active chat-isolated game input (e.g. "5" in TTT or "CRANE" in Wordle ONLY inside THIS chatJid)
+  if (runtime.advancedConfig.capabilityToggles?.gamesArena !== false) {
+    const activeGameRes = tryHandleActiveChatGameInput({
+      uid: runtime.uid,
+      chatJid,
+      senderId,
+      senderName: params.contactName,
+      text: cleanMsg,
+      prefix: runtime.config.menuPrefix || '!',
+    });
+    if (activeGameRes.matched) {
+      if (activeGameRes.gifTag && params.ctx?.sock && params.ctx.remoteJid && activeGameRes.reply) {
+        params.ctx.onWillReply?.();
+        await sendGifOrTextOnWhatsApp(runtime, params.ctx, activeGameRes.gifTag, activeGameRes.reply, activeGameRes.mentions);
+        return {
+          reply: activeGameRes.reply,
+          alreadySentOnWhatsApp: true,
+          skipped: false,
+          reason: activeGameRes.reason ?? 'Active game turn',
+          engine: 'bot-menu',
+          status: 'replied',
+          latencyMs: Date.now() - startMs,
+        };
+      }
+      return {
+        reply: activeGameRes.reply ?? '',
+        skipped: false,
+        reason: activeGameRes.reason ?? 'Active game turn',
+        engine: 'bot-menu',
+        status: 'replied',
+        latencyMs: Date.now() - startMs,
+      };
+    }
+  }
+
   // 1b. Direct Owner Assistant Mode in Self-Chat ("Message Yourself")
   if (params.ctx?.isSelfChat) {
     const assistantRes = await runOwnerAssistantChat(runtime, cleanMsg, startMs, params.ctx);
     const latencyMs = Date.now() - startMs;
     if (assistantRes.error) {
+      recordRuntimeError(runtime, 'owner-assistant', assistantRes.error);
       return {
         reply: null,
         skipped: false,
         reason: assistantRes.error,
-        engine: 'gemini-4-hydrogen',
+        engine: 'gemini-3.5-flash-lite',
         status: 'error',
         latencyMs,
         error: assistantRes.error,
@@ -6401,36 +6662,117 @@ async function generateAutoReplyForRuntime(
       alreadySentOnWhatsApp: assistantRes.alreadySentOnWhatsApp,
       skipped: false,
       reason: assistantRes.reason,
-      engine: 'gemini-4-hydrogen',
+      engine: 'gemini-3.5-flash-lite',
       status: 'replied',
       latencyMs,
     };
   }
 
-  // 2. Global automation toggle
+  // 2. Global automation toggle & Temporary pause check
   if (!runtime.config.automationEnabled) {
     return {
       reply: null,
       skipped: true,
-      reason: 'Auto-reply is paused',
+      reason: 'Auto-reply is off globally',
       engine: 'policy',
       status: 'skipped',
       latencyMs: Date.now() - startMs,
     };
   }
 
-  // 3. Private vs Group policy
-  if (params.isGroup && !runtime.config.autoReplyGroups) {
-    return {
-      reply: null,
-      skipped: true,
-      reason: 'Group auto-reply is off',
-      engine: 'policy',
-      status: 'skipped',
-      latencyMs: Date.now() - startMs,
-    };
+  if (runtime.config.pauseUntil) {
+    const pauseMs = Date.parse(runtime.config.pauseUntil);
+    if (Number.isFinite(pauseMs) && Date.now() < pauseMs) {
+      return {
+        reply: null,
+        skipped: true,
+        reason: `Automation paused until ${new Date(pauseMs).toLocaleTimeString()}`,
+        engine: 'policy',
+        status: 'skipped',
+        latencyMs: Date.now() - startMs,
+      };
+    }
   }
-  if (!params.isGroup && !runtime.config.autoReplyPrivateChats) {
+
+  // 3. Group & Private chat rules
+  const groupConfig = params.isGroup ? runtime.groupConfigs.get(chatJid) : undefined;
+  if (params.isGroup) {
+    if (groupConfig) {
+      groupConfig.messageCount = (groupConfig.messageCount || 0) + 1;
+      groupConfig.lastActiveAt = new Date().toISOString();
+    }
+
+    if (groupConfig && (groupConfig.status === 'excluded' || !groupConfig.enabled)) {
+      return {
+        reply: null,
+        skipped: true,
+        reason: `Auto-reply excluded/disabled for group "${groupConfig.subject}"`,
+        engine: 'policy',
+        status: 'skipped',
+        latencyMs: Date.now() - startMs,
+      };
+    }
+
+    const trigger = groupConfig?.replyTrigger ?? (runtime.config.autoReplyGroups ? 'all' : 'ignore');
+    if (trigger === 'ignore' || (!runtime.config.autoReplyGroups && groupConfig?.status !== 'allowed')) {
+      return {
+        reply: null,
+        skipped: true,
+        reason: 'Group auto-reply is off',
+        engine: 'policy',
+        status: 'skipped',
+        latencyMs: Date.now() - startMs,
+      };
+    }
+
+    if (trigger === 'mention' || trigger === 'quote') {
+      const ctxInfo = extractContextInfo(params.ctx?.rawMsg?.message);
+      const sock = params.ctx?.sock;
+      const ownJid = sock ? getOwnWhatsAppJid(sock) : '';
+      const ownLid = (sock?.user as { lid?: string } | undefined)?.lid
+        ? jidNormalizedUser((sock!.user as { lid?: string }).lid!)
+        : '';
+      const ownPhone = normalizePhone(runtime.phoneNumber ?? undefined);
+      const botNameLower = (runtime.config.botName || 'X-Corp AI').trim().toLowerCase();
+
+      const mentionedJids = (ctxInfo?.mentionedJid ?? []).map((j) => jidNormalizedUser(j));
+      const isMentioned = Boolean(
+        (ownJid && mentionedJids.includes(ownJid)) ||
+          (ownLid && mentionedJids.includes(ownLid)) ||
+          (ownPhone && cleanMsg.includes(`@${ownPhone}`)) ||
+          (botNameLower.length >= 2 && cleanMsg.toLowerCase().includes(`@${botNameLower}`))
+      );
+
+      const quotedSender = ctxInfo?.participant ? jidNormalizedUser(ctxInfo.participant) : '';
+      const quotedId = ctxInfo?.stanzaId || '';
+      const isQuotingBot = Boolean(
+        (ownJid && quotedSender === ownJid) ||
+          (ownLid && quotedSender === ownLid) ||
+          (quotedId && runtime.sentBotMessageIds.has(quotedId))
+      );
+
+      if (trigger === 'mention' && !isMentioned && !isQuotingBot) {
+        return {
+          reply: null,
+          skipped: true,
+          reason: `Group "${groupConfig?.subject || 'Group'}" set to Mention-only`,
+          engine: 'policy',
+          status: 'skipped',
+          latencyMs: Date.now() - startMs,
+        };
+      }
+      if (trigger === 'quote' && !isQuotingBot) {
+        return {
+          reply: null,
+          skipped: true,
+          reason: `Group "${groupConfig?.subject || 'Group'}" set to Quote-reply only`,
+          engine: 'policy',
+          status: 'skipped',
+          latencyMs: Date.now() - startMs,
+        };
+      }
+    }
+  } else if (!runtime.config.autoReplyPrivateChats) {
     return {
       reply: null,
       skipped: true,
@@ -6441,14 +6783,41 @@ async function generateAutoReplyForRuntime(
     };
   }
 
-  // 4. Approved Contacts Allowlist check
+  // 4. Approved & Blocked Contacts check
   const matchedContact = runtime.contacts.find((c) => {
     if (c.name.toLowerCase() === params.contactName.toLowerCase()) return true;
     if (cleanPhone && normalizePhone(c.phone) === cleanPhone) return true;
     return false;
   });
 
-  if (runtime.config.enforceServerAllowlist) {
+  if (matchedContact?.blocked) {
+    return {
+      reply: null,
+      skipped: true,
+      reason: `"${matchedContact.name}" is excluded from auto-reply`,
+      engine: 'policy',
+      status: 'blocked',
+      latencyMs: Date.now() - startMs,
+    };
+  }
+
+  if (
+    !params.isGroup &&
+    runtime.advancedConfig.privacySettings?.ignoreUnknownContacts &&
+    !matchedContact &&
+    !(cleanPhone && runtime.knownContacts.has(cleanPhone))
+  ) {
+    return {
+      reply: null,
+      skipped: true,
+      reason: 'Unknown contact ignored by privacy setting',
+      engine: 'policy',
+      status: 'skipped',
+      latencyMs: Date.now() - startMs,
+    };
+  }
+
+  if (!params.isGroup && runtime.config.enforceServerAllowlist) {
     if (!matchedContact || !matchedContact.enabled) {
       return {
         reply: null,
@@ -6463,11 +6832,27 @@ async function generateAutoReplyForRuntime(
     }
   }
 
+  // Apply configured reply delay (per-contact override or global) cleanly
+  const desiredDelayMs =
+    typeof matchedContact?.replyDelayMs === 'number'
+      ? matchedContact.replyDelayMs
+      : typeof runtime.config.replyDelayMs === 'number'
+        ? runtime.config.replyDelayMs
+        : 0;
+  if (desiredDelayMs > 0 && params.source === 'whatsapp-linked') {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(15000, desiredDelayMs)));
+  }
+
   // 5. Instant Keyword Rules
   const activeRules = runtime.rules.filter((r) => r.enabled);
   const instantMatch = activeRules.find((r) => r.mode === 'instant' && matchesRule(cleanMsg, r));
   if (instantMatch) {
     params.ctx?.onWillReply?.();
+    if (matchedContact) {
+      matchedContact.messageCount = (matchedContact.messageCount || 0) + 1;
+      matchedContact.lastActiveAt = new Date().toISOString();
+    }
+    if (groupConfig) groupConfig.replyCount = (groupConfig.replyCount || 0) + 1;
     return {
       reply: formatFinalReply(instantMatch.responseTemplate, runtime.config),
       skipped: false,
@@ -6478,24 +6863,54 @@ async function generateAutoReplyForRuntime(
     };
   }
 
-  // 6. Fast Gemini AI Reply (with anti-repetition enforcement)
+  // 6. Smart Gemini AI Reply with Personality Studio & Strict Chat Isolation
   if (!process.env.GEMINI_API_KEY) {
+    const errText = 'GEMINI_API_KEY is not configured in server environment variables.';
+    recordRuntimeError(runtime, 'gemini-ai', errText);
     return {
       reply: null,
       skipped: false,
-      reason: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
-      engine: 'gemini-4-hydrogen',
+      reason: errText,
+      engine: 'gemini-3.5-flash-lite',
       status: 'error',
       latencyMs: Date.now() - startMs,
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+      error: errText,
     };
   }
 
   params.ctx?.onWillReply?.();
 
+  const selectedModel: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' =
+    runtime.config.aiModel === 'gemini-4-hydrogen' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+
   try {
     const hintMatches = activeRules.filter((r) => r.mode === 'ai_hint' && matchesRule(cleanMsg, r));
-    const toneGuidance = TONE_DESCRIPTIONS[runtime.config.tone] ?? TONE_DESCRIPTIONS.casual;
+    const effectivePersonality: PersonalityStyle =
+      (params.isGroup && groupConfig?.personality
+        ? groupConfig.personality
+        : matchedContact?.personality || runtime.config.personalityStyle) || 'friendly';
+    const personalityGuidance =
+      PERSONALITY_DESCRIPTIONS[effectivePersonality] ??
+      TONE_DESCRIPTIONS[runtime.config.tone] ??
+      TONE_DESCRIPTIONS.casual;
+
+    const lengthMode = runtime.config.responseLength || 'balanced';
+    const baseMaxWords = matchedContact?.maxWords || runtime.config.maxWords || 45;
+    const effectiveMaxWords =
+      lengthMode === 'short'
+        ? Math.min(20, baseMaxWords)
+        : lengthMode === 'detailed'
+          ? Math.max(110, baseMaxWords)
+          : baseMaxWords;
+
+    const emojiMode = runtime.config.emojiLevel || 'balanced';
+    const emojiRule =
+      emojiMode === 'minimal'
+        ? 'Use very few or zero emojis (max 1 only if natural).'
+        : emojiMode === 'rich'
+          ? 'Use expressive, natural emojis throughout the reply where appropriate.'
+          : 'Use emojis moderately when natural.';
+
     const senderLabel = matchedContact?.name ?? params.contactName;
     const threadKey = canonicalThreadKey(params.ctx?.threadKey || cleanPhone || senderLabel);
     const antiRepeat = getRecentRepliesHint(runtime, threadKey);
@@ -6503,27 +6918,21 @@ async function generateAutoReplyForRuntime(
     const systemParts: string[] = [
       `Assistant identity: ${runtime.config.botName}.`,
       runtime.config.systemPrompt,
-      `Tone: ${toneGuidance}`,
-      `Time: ${new Date().toLocaleString()}`,
-      `Keep reply under ${runtime.config.maxWords} words. Output ONLY the WhatsApp reply text (no quotes or markdown headings).`,
-      'Stay strictly focused on THIS single conversation only. Never bring up topics, names, or promises from any other chat.',
-      'Be smart, warm, helpful, and proactive—answer clearly and vary your phrasing across turns.',
-      `Current chat contact: ${senderLabel}.`,
+      `Personality & Language Style: ${personalityGuidance}`,
+      `Emoji preference: ${emojiRule}`,
+      `Current time: ${new Date().toLocaleString()}`,
+      `Target length: Keep reply concise and under ${effectiveMaxWords} words. Output ONLY the WhatsApp reply text (no quotes or markdown headers).`,
+      'CRITICAL ISOLATION: Stay strictly focused on THIS single conversation only. Never mention or carry over topics, names, or promises from any other chat.',
+      `Current chat partner: ${senderLabel}${params.isGroup && groupConfig ? ` (in group "${groupConfig.subject}")` : ''}.`,
     ];
 
-    if (antiRepeat) {
-      systemParts.push(antiRepeat);
-    }
-    if (matchedContact?.relationship) {
-      systemParts.push(`Relationship: ${matchedContact.relationship}.`);
-    }
-    if (matchedContact?.customInstruction) {
-      systemParts.push(`Contact instruction: ${matchedContact.customInstruction}`);
-    }
+    if (antiRepeat) systemParts.push(antiRepeat);
+    if (matchedContact?.relationship) systemParts.push(`Relationship: ${matchedContact.relationship}.`);
+    if (matchedContact?.customInstruction) systemParts.push(`Contact instruction: ${matchedContact.customInstruction}`);
+    if (groupConfig?.customInstruction) systemParts.push(`Group instruction: ${groupConfig.customInstruction}`);
     if (hintMatches.length > 0) {
       systemParts.push(
-        'Verified facts:\n' +
-          hintMatches.map((h) => `- ${h.name}: ${h.responseTemplate}`).join('\n')
+        'Verified facts:\n' + hintMatches.map((h) => `- ${h.name}: ${h.responseTemplate}`).join('\n')
       );
     }
 
@@ -6538,39 +6947,69 @@ async function generateAutoReplyForRuntime(
         ? `Recent chat with ${senderLabel}:\n${historyTurns.join('\n')}\n\nLatest from ${senderLabel}: ${cleanMsg}\n\nReply:`
         : `Incoming from ${senderLabel}: ${cleanMsg}\n\nReply:`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: promptContent,
-      config: {
+    const buildConfigForModel = (modelName: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen') => {
+      const cfg: Record<string, unknown> = {
         systemInstruction: systemParts.join('\n\n'),
         thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      },
-    });
+      };
+      // Strictly never pass temperature to gemini-4-hydrogen
+      if (modelName === 'gemini-3.5-flash-lite' && typeof runtime.config.aiTemperature === 'number') {
+        cfg.temperature = Math.max(0, Math.min(1, runtime.config.aiTemperature));
+      }
+      return cfg;
+    };
+
+    let usedModel: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' = selectedModel;
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: usedModel,
+        contents: promptContent,
+        config: buildConfigForModel(usedModel),
+      });
+    } catch (modelErr) {
+      if (usedModel === 'gemini-4-hydrogen') {
+        usedModel = 'gemini-3.5-flash-lite';
+        response = await ai.models.generateContent({
+          model: usedModel,
+          contents: promptContent,
+          config: buildConfigForModel(usedModel),
+        });
+      } else {
+        throw modelErr;
+      }
+    }
 
     const generated = (response.text ?? '').trim();
     if (!generated) throw new Error('Model returned an empty reply.');
 
     recordBotReply(runtime, threadKey, generated);
+    if (matchedContact) {
+      matchedContact.messageCount = (matchedContact.messageCount || 0) + 1;
+      matchedContact.lastActiveAt = new Date().toISOString();
+    }
+    if (groupConfig) groupConfig.replyCount = (groupConfig.replyCount || 0) + 1;
 
-    const finalReply = formatFinalReply(generated, runtime.config);
+    const finalReply = formatFinalReply(generated, { ...runtime.config, maxWords: effectiveMaxWords });
     return {
       reply: finalReply,
       skipped: false,
       reason:
         hintMatches.length > 0
           ? `Matched hint: ${hintMatches.map((h) => h.name).join(', ')}`
-          : 'Generated via Fast AI',
-      engine: 'gemini-4-hydrogen',
+          : `Personality: ${effectivePersonality}`,
+      engine: usedModel,
       status: 'replied',
       latencyMs: Date.now() - startMs,
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    recordRuntimeError(runtime, 'gemini-ai', errMsg);
     return {
       reply: null,
       skipped: false,
       reason: errMsg,
-      engine: 'gemini-4-hydrogen',
+      engine: selectedModel,
       status: 'error',
       latencyMs: Date.now() - startMs,
       error: errMsg,
@@ -6598,7 +7037,9 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
       const cachePath = path.join(sessionDir, 'bot-cache.json');
       const payload = JSON.stringify({
         config: runtime.config,
+        advancedConfig: runtime.advancedConfig,
         contacts: runtime.contacts,
+        groupConfigs: Array.from(runtime.groupConfigs.values()),
         rules: runtime.rules,
         knownContacts: Array.from(runtime.knownContacts.values()).slice(-500),
         antiLinkGroups: Array.from(runtime.antiLinkGroups),
@@ -6606,6 +7047,8 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
         afkSince: runtime.afkSince,
         statusPrivacyMode: runtime.statusPrivacyMode,
         statusPrivacyContacts: runtime.statusPrivacyContacts,
+        stats: runtime.stats,
+        recentErrors: runtime.recentErrors.slice(0, 30),
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
     } catch {
@@ -6621,7 +7064,9 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     if (!fs.existsSync(cachePath)) return;
     const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf-8')) as {
       config?: Partial<BotConfig>;
+      advancedConfig?: Partial<BotAdvancedConfig>;
       contacts?: ApprovedContact[];
+      groupConfigs?: GroupConfig[];
       rules?: ReplyRule[];
       knownContacts?: DiscoveredContact[];
       antiLinkGroups?: string[];
@@ -6629,9 +7074,40 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       afkSince?: number | null;
       statusPrivacyMode?: StatusPrivacyMode;
       statusPrivacyContacts?: string[];
+      stats?: UserBotRuntime['stats'];
+      recentErrors?: ErrorNotificationItem[];
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
+    if (parsed.advancedConfig) {
+      const defAdv = defaultAdvancedRuntimeConfig();
+      runtime.advancedConfig = {
+        disabledCommands: Array.isArray(parsed.advancedConfig.disabledCommands)
+          ? parsed.advancedConfig.disabledCommands
+          : defAdv.disabledCommands,
+        disabledReactions: Array.isArray(parsed.advancedConfig.disabledReactions)
+          ? parsed.advancedConfig.disabledReactions
+          : defAdv.disabledReactions,
+        commandPermissions: parsed.advancedConfig.commandPermissions ?? defAdv.commandPermissions,
+        capabilityToggles: {
+          ...defAdv.capabilityToggles,
+          ...(parsed.advancedConfig.capabilityToggles ?? {}),
+        },
+        loggingSettings: {
+          ...defAdv.loggingSettings,
+          ...(parsed.advancedConfig.loggingSettings ?? {}),
+        },
+        privacySettings: {
+          ...defAdv.privacySettings,
+          ...(parsed.advancedConfig.privacySettings ?? {}),
+        },
+      };
+    }
     if (Array.isArray(parsed.contacts)) runtime.contacts = parsed.contacts;
+    if (Array.isArray(parsed.groupConfigs)) {
+      for (const g of parsed.groupConfigs) {
+        if (g?.groupJid) runtime.groupConfigs.set(g.groupJid, g);
+      }
+    }
     if (Array.isArray(parsed.rules)) runtime.rules = parsed.rules;
     if (Array.isArray(parsed.knownContacts)) {
       for (const c of parsed.knownContacts) {
@@ -6657,6 +7133,12 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     }
     if (Array.isArray(parsed.statusPrivacyContacts)) {
       runtime.statusPrivacyContacts = parsed.statusPrivacyContacts.filter((s) => typeof s === 'string');
+    }
+    if (parsed.stats) {
+      runtime.stats = { ...runtime.stats, ...parsed.stats };
+    }
+    if (Array.isArray(parsed.recentErrors)) {
+      runtime.recentErrors = parsed.recentErrors.slice(0, 30);
     }
   } catch {
     // Non-fatal cache read
@@ -7364,8 +7846,61 @@ async function startWhatsAppSocket(
     }
   });
 
-  sock.ev.on('group-participants.update', (ev) => {
-    if (ev.id) runtime.groupMetadataCache.delete(ev.id);
+  sock.ev.on('call', async (calls) => {
+    if (!runtime.advancedConfig.capabilityToggles?.antiCall) return;
+    for (const c of calls) {
+      if (c.status !== 'offer' || !c.id || !c.from) continue;
+      try {
+        await sock.rejectCall(c.id, c.from);
+        const sent = await sock
+          .sendMessage(c.from, {
+            text: `📵 *Auto-Declined Call:* ${runtime.config.botName} is set to ignore incoming calls right now. Please leave a text message!`,
+          })
+          .catch(() => null);
+        if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+      } catch (err) {
+        recordRuntimeError(runtime, 'anti-call', err instanceof Error ? err.message : String(err));
+      }
+    }
+  });
+
+  sock.ev.on('group-participants.update', async (ev) => {
+    if (!ev.id) return;
+    runtime.groupMetadataCache.delete(ev.id);
+    const groupCfg = runtime.groupConfigs.get(ev.id);
+    if (!groupCfg) return;
+
+    const action = ev.action;
+    const shouldWelcome =
+      action === 'add' &&
+      runtime.advancedConfig.capabilityToggles?.groupWelcome !== false &&
+      groupCfg.welcomeEnabled;
+    const shouldGoodbye =
+      action === 'remove' &&
+      runtime.advancedConfig.capabilityToggles?.groupGoodbye !== false &&
+      groupCfg.goodbyeEnabled;
+
+    if (!shouldWelcome && !shouldGoodbye) return;
+    try {
+      const meta = await getCachedGroupMetadata(runtime, sock, ev.id);
+      const subject = meta?.subject || groupCfg.subject || 'the group';
+      const participants = (ev.participants ?? []).map((p) => String(p)).filter(Boolean);
+      for (const participantJid of participants.slice(0, 5)) {
+        const tagText = `@${participantJid.split('@')[0]}`;
+        const template = shouldWelcome
+          ? groupCfg.welcomeMessage || 'Welcome {{user}} to {{group}}!'
+          : groupCfg.goodbyeMessage || 'Goodbye {{user}}, all the best from {{group}}.';
+        const finalText = template
+          .replace(/\{\{user\}\}/gi, tagText)
+          .replace(/\{\{group\}\}/gi, subject);
+        const sent = await sock
+          .sendMessage(ev.id, { text: finalText, mentions: [participantJid] })
+          .catch(() => null);
+        if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+      }
+    } catch {
+      // Non-fatal group participant greeting failure
+    }
   });
 
   // Listen for Anti-Delete updates (messages.update)
@@ -7431,6 +7966,19 @@ async function startWhatsAppSocket(
       : msg.pushName?.trim() || (rawPhone ? `+${rawPhone}` : remoteJid);
     const isOwnerSender = Boolean(msg.key.fromMe || isSelfChat);
 
+    if (
+      !isOwnerSender &&
+      runtime.advancedConfig.privacySettings?.neverReplyToBots &&
+      (runtime.sentBotMessageIds.has(msgId) ||
+        (/^(BAE5|3EB0)[A-F0-9]{6,}$/i.test(msgId) && msg.key.fromMe))
+    ) {
+      return;
+    }
+
+    if (!msg.key.fromMe && !isSelfChat) {
+      runtime.stats.totalMessagesReceived += 1;
+    }
+
     // Save discovered DM contact for contact picker import
     if (!isGroup && !isSelfChat && (pnJid || rawPhone)) {
       saveKnownContact(runtime, {
@@ -7454,15 +8002,56 @@ async function startWhatsAppSocket(
     });
 
     const prefix = runtime.config.menuPrefix || '!';
-    const commandPrefixes = Array.from(new Set([prefix, '!', '.', '/', '#']));
+    const reactionPrefix = runtime.config.reactionPrefix || '.';
+    const commandPrefixes = Array.from(new Set([prefix, reactionPrefix, '!', '.', '/', '#']));
     const isCommand = commandPrefixes.some((p) => text.startsWith(p));
 
-    // Group Anti-Link enforcement for non-admin/non-owner messages
+    const groupCfg = isGroup ? runtime.groupConfigs.get(remoteJid) : undefined;
+
+    // Group Anti-Spam enforcement for non-admin/non-owner messages
     if (
       isGroup &&
       !isOwnerSender &&
-      runtime.antiLinkGroups.has(remoteJid) &&
-      /(https?:\/\/)?chat\.whatsapp\.com\/[A-Za-z0-9]+/i.test(text)
+      groupCfg?.antiSpamEnabled &&
+      runtime.advancedConfig.capabilityToggles?.antiSpam !== false
+    ) {
+      const senderJid = msg.key.participant || '';
+      const spamKey = `${remoteJid}:${senderJid || contactName}`;
+      const nowMs = Date.now();
+      const recentTs = (runtime.antiSpamWindow.get(spamKey) ?? []).filter((t) => nowMs - t < 10000);
+      recentTs.push(nowMs);
+      runtime.antiSpamWindow.set(spamKey, recentTs);
+      if (recentTs.length >= 6) {
+        const meta = await getCachedGroupMetadata(runtime, sock, remoteJid);
+        const senderNorm = senderJid ? jidNormalizedUser(senderJid) : '';
+        const isAdmin = meta?.participants?.some(
+          (p) => (p.admin === 'admin' || p.admin === 'superadmin') && jidNormalizedUser(p.id) === senderNorm
+        );
+        if (!isAdmin) {
+          if (recentTs.length === 6) {
+            const warnSent = await sock
+              .sendMessage(remoteJid, {
+                text: `⏳ @${(senderJid || 'member').split('@')[0]} please slow down — anti-spam cooldown active.`,
+                ...(senderJid ? { mentions: [senderJid] } : {}),
+              })
+              .catch(() => null);
+            if (warnSent?.key?.id) runtime.sentBotMessageIds.add(warnSent.key.id);
+          }
+          return;
+        }
+      }
+    }
+
+    // Group Anti-Link enforcement for non-admin/non-owner messages
+    const antiLinkOn =
+      isGroup &&
+      (runtime.antiLinkGroups.has(remoteJid) || Boolean(groupCfg?.antiLinkEnabled)) &&
+      runtime.advancedConfig.capabilityToggles?.antiLink !== false;
+    if (
+      isGroup &&
+      !isOwnerSender &&
+      antiLinkOn &&
+      /(https?:\/\/)?(chat\.whatsapp\.com|wa\.me\/invite)\/[A-Za-z0-9]+/i.test(text)
     ) {
       try {
         const meta = await getCachedGroupMetadata(runtime, sock, remoteJid);
@@ -7554,8 +8143,12 @@ async function startWhatsAppSocket(
     const triggerImmediatePresence = () => {
       if (presenceStarted) return;
       presenceStarted = true;
-      void sock.readMessages([msg.key]).catch(() => {});
-      void sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+      if (runtime.advancedConfig.privacySettings?.autoReadMessages || isSelfChat) {
+        void sock.readMessages([msg.key]).catch(() => {});
+      }
+      if (runtime.advancedConfig.privacySettings?.stealthTyping !== false) {
+        void sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+      }
     };
 
     const effectiveIsCommand = commandPrefixes.some((p) => effectiveText.startsWith(p));
@@ -7605,6 +8198,7 @@ async function startWhatsAppSocket(
         if (presenceStarted) {
           void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
         }
+        runtime.stats.totalMessagesAnswered += 1;
         replyEntry = {
           id: makeId('msg'),
           role: 'bot',
@@ -7640,6 +8234,7 @@ async function startWhatsAppSocket(
           }
 
           void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+          runtime.stats.totalMessagesAnswered += 1;
 
           if (sent?.key?.id) {
             runtime.sentBotMessageIds.add(sent.key.id);
@@ -7666,6 +8261,7 @@ async function startWhatsAppSocket(
           result.reason =
             sendErr instanceof Error ? sendErr.message : 'Failed to send WhatsApp reply';
           runtime.errorMessage = result.reason;
+          recordRuntimeError(runtime, 'wa-send', result.reason);
         }
       }
     } else if (presenceStarted) {
@@ -7679,31 +8275,41 @@ async function startWhatsAppSocket(
       ...(replyEntry ? [replyEntry] : []),
     ].slice(-40);
 
-    const logEntry: ActivityLogEntry = {
-      id: makeId('log'),
-      timestamp: nowIso,
-      source: 'whatsapp-linked',
-      contact: contactName,
-      phone: isGroup ? undefined : rawPhone,
-      incomingMessage: text,
-      reply: replyEntry?.text ?? null,
-      status: result.status,
-      reason: result.reason,
-      engine: result.engine,
-      latencyMs: result.latencyMs,
-    };
+    const logSettings = runtime.advancedConfig.loggingSettings;
+    const shouldSkipLog = result.status === 'skipped' && logSettings?.saveSkippedLogs === false;
+    const maskPhone = (p?: string) =>
+      p && logSettings?.maskSensitivePhones && p.length > 5
+        ? `${p.slice(0, 3)}****${p.slice(-2)}`
+        : p;
 
-    runtime.pendingEvents = [
-      ...runtime.pendingEvents,
-      {
-        threadId: threadKey,
-        contactName,
-        phone: isGroup ? undefined : rawPhone,
-        incomingMessage: incomingEntry,
-        replyMessage: replyEntry,
-        logEntry,
-      },
-    ].slice(-50);
+    if (!shouldSkipLog && (logSettings?.saveIncomingLogs !== false || result.status !== 'replied')) {
+      const logEntry: ActivityLogEntry = {
+        id: makeId('log'),
+        timestamp: nowIso,
+        source: 'whatsapp-linked',
+        contact: contactName,
+        phone: isGroup ? undefined : maskPhone(rawPhone),
+        incomingMessage: text,
+        reply: replyEntry?.text ?? null,
+        status: result.status,
+        reason: result.reason,
+        engine: result.engine,
+        latencyMs: result.latencyMs,
+      };
+
+      runtime.pendingEvents = [
+        ...runtime.pendingEvents,
+        {
+          threadId: threadKey,
+          contactName,
+          phone: isGroup ? undefined : rawPhone,
+          incomingMessage: incomingEntry,
+          replyMessage: replyEntry,
+          logEntry,
+        },
+      ].slice(-50);
+    }
+    saveRuntimeCache(runtime);
   };
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
@@ -7968,8 +8574,21 @@ async function startServer(): Promise<void> {
     try {
       const participating = await runtime.sock.groupFetchAllParticipating();
       const archivedAll = Array.from(runtime.messageArchive.values());
+      const ownJid = getOwnWhatsAppJid(runtime.sock);
+      const ownLid = (runtime.sock.user as { lid?: string } | undefined)?.lid
+        ? jidNormalizedUser((runtime.sock.user as { lid?: string }).lid!)
+        : '';
+
       const groups = Object.values(participating)
         .map((g) => {
+          const isAdmin = Boolean(
+            g.participants?.some(
+              (p) =>
+                (p.admin === 'admin' || p.admin === 'superadmin') &&
+                ((ownJid && jidNormalizedUser(p.id) === ownJid) ||
+                  (ownLid && jidNormalizedUser(p.id) === ownLid))
+            )
+          );
           const recentMessages = archivedAll
             .filter((m) => m.remoteJid === g.id)
             .slice(-12)
@@ -7984,6 +8603,7 @@ async function startServer(): Promise<void> {
             id: g.id,
             subject: g.subject || g.id,
             participantsCount: g.participants?.length ?? 0,
+            isAdmin,
             recentMessages,
           };
         })
@@ -8064,7 +8684,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Sync user's Firestore settings/rules/contacts into server memory for live WhatsApp replies
+  // Sync user's Firestore settings/advanced/groups/rules/contacts into server memory
   app.post('/api/sync-config', async (req, res) => {
     const uid = await requireFirebaseAuth(req, res);
     if (!uid) return;
@@ -8072,7 +8692,9 @@ async function startServer(): Promise<void> {
     const runtime = getOrCreateRuntime(uid);
     const body = (req.body ?? {}) as {
       config?: Partial<BotConfig>;
+      advancedConfig?: Partial<BotAdvancedConfig>;
       contacts?: ApprovedContact[];
+      groupConfigs?: GroupConfig[];
       rules?: ReplyRule[];
       memory?: Record<string, ChatMessage[]>;
     };
@@ -8080,8 +8702,51 @@ async function startServer(): Promise<void> {
     if (body.config) {
       runtime.config = { ...runtime.config, ...body.config };
     }
+    if (body.advancedConfig) {
+      const defAdv = defaultAdvancedRuntimeConfig();
+      runtime.advancedConfig = {
+        disabledCommands: Array.isArray(body.advancedConfig.disabledCommands)
+          ? body.advancedConfig.disabledCommands
+          : runtime.advancedConfig.disabledCommands,
+        disabledReactions: Array.isArray(body.advancedConfig.disabledReactions)
+          ? body.advancedConfig.disabledReactions
+          : runtime.advancedConfig.disabledReactions,
+        commandPermissions:
+          body.advancedConfig.commandPermissions ?? runtime.advancedConfig.commandPermissions,
+        capabilityToggles: {
+          ...defAdv.capabilityToggles,
+          ...(runtime.advancedConfig.capabilityToggles ?? {}),
+          ...(body.advancedConfig.capabilityToggles ?? {}),
+        },
+        loggingSettings: {
+          ...defAdv.loggingSettings,
+          ...(runtime.advancedConfig.loggingSettings ?? {}),
+          ...(body.advancedConfig.loggingSettings ?? {}),
+        },
+        privacySettings: {
+          ...defAdv.privacySettings,
+          ...(runtime.advancedConfig.privacySettings ?? {}),
+          ...(body.advancedConfig.privacySettings ?? {}),
+        },
+      };
+    }
     if (Array.isArray(body.contacts)) {
       runtime.contacts = body.contacts;
+    }
+    if (Array.isArray(body.groupConfigs)) {
+      const nextMap = new Map<string, GroupConfig>();
+      for (const g of body.groupConfigs) {
+        if (!g?.groupJid) continue;
+        const prev = runtime.groupConfigs.get(g.groupJid);
+        nextMap.set(g.groupJid, {
+          ...g,
+          messageCount: Math.max(g.messageCount || 0, prev?.messageCount || 0),
+          replyCount: Math.max(g.replyCount || 0, prev?.replyCount || 0),
+          lastActiveAt: g.lastActiveAt || prev?.lastActiveAt,
+        });
+        if (g.antiLinkEnabled) runtime.antiLinkGroups.add(g.groupJid);
+      }
+      runtime.groupConfigs = nextMap;
     }
     if (Array.isArray(body.rules)) {
       runtime.rules = body.rules;
@@ -8111,6 +8776,132 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+  function buildTelemetrySnapshot(runtime: UserBotRuntime) {
+    const activeGroupsCount = Array.from(runtime.groupConfigs.values()).filter(
+      (g) => g.status !== 'excluded' && g.enabled
+    ).length;
+    const approvedContactsCount = runtime.contacts.filter((c) => c.enabled && !c.blocked).length;
+    return {
+      totalMessagesReceived: runtime.stats.totalMessagesReceived,
+      totalMessagesAnswered: runtime.stats.totalMessagesAnswered,
+      totalReactionGifsSent: runtime.stats.totalReactionGifsSent,
+      totalGamesPlayed: runtime.stats.totalGamesPlayed,
+      activeGroupsCount,
+      approvedContactsCount,
+      uptimeSeconds: Math.round((Date.now() - SERVER_STARTED_AT) / 1000),
+      recentErrors: runtime.recentErrors.slice(0, 15),
+      providerKeys: {
+        gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        tenor: Boolean(process.env.TENOR_API_KEY?.trim()),
+        giphy: Boolean(process.env.GIPHY_API_KEY?.trim()),
+      },
+    };
+  }
+
+  // Dashboard telemetry, error notifications & live system metrics
+  app.get('/api/bot/dashboard', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    res.json({
+      status: runtime.status,
+      phoneNumber: runtime.phoneNumber,
+      accountName: runtime.accountName,
+      errorMessage: runtime.errorMessage,
+      uptimeFormatted: formatUptime(Date.now() - SERVER_STARTED_AT),
+      activeGamesCount: getActiveGameCount(uid),
+      telemetry: buildTelemetrySnapshot(runtime),
+      groupConfigs: Array.from(runtime.groupConfigs.values()),
+    });
+  });
+
+  app.post('/api/bot/reset-errors', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    runtime.recentErrors = [];
+    runtime.errorMessage = null;
+    saveRuntimeCache(runtime);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/bot/test-gif', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as { tag?: unknown; provider?: unknown; sendToSelf?: unknown };
+    const tag = typeof body.tag === 'string' && body.tag.trim() ? body.tag.trim() : 'hug';
+    const provider =
+      body.provider === 'otakugifs' ||
+      body.provider === 'waifu' ||
+      body.provider === 'tenor' ||
+      body.provider === 'giphy'
+        ? body.provider
+        : runtime.config.gifProvider ?? 'auto';
+
+    const testResult = await testGifDelivery(tag, provider);
+    if (testResult.ok && body.sendToSelf && runtime.sock && runtime.status === 'connected') {
+      const ownJid = getOwnWhatsAppJid(runtime.sock);
+      if (ownJid) {
+        const fetched = await fetchReactionGifAsMp4(tag, provider);
+        if (fetched?.mp4) {
+          const sent = await runtime.sock
+            .sendMessage(ownJid, {
+              video: fetched.mp4,
+              mimetype: 'video/mp4',
+              gifPlayback: true,
+              width: fetched.width,
+              height: fetched.height,
+              seconds: fetched.seconds,
+              ...(fetched.jpegThumbnail ? { jpegThumbnail: fetched.jpegThumbnail } : {}),
+              caption: `🧪 GIF Test (${tag}) via ${testResult.providerUsed}`,
+            })
+            .catch(() => null);
+          if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+        }
+      }
+    }
+    res.json(testResult);
+  });
+
+  app.get('/api/bot/capabilities', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const audit = await buildCapabilityAudit({
+      config: runtime.config,
+      advanced: runtime.advancedConfig,
+    });
+    res.json(audit);
+  });
+
+  app.post('/api/wa/profile', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    if (!runtime.sock || runtime.status !== 'connected') {
+      res.status(400).json({ error: 'Link WhatsApp first before updating your WhatsApp profile.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { name?: unknown; bio?: unknown };
+    const actions: string[] = [];
+    try {
+      if (typeof body.name === 'string' && body.name.trim()) {
+        await runtime.sock.updateProfileName(body.name.trim().slice(0, 60));
+        actions.push('display name');
+      }
+      if (typeof body.bio === 'string' && body.bio.trim()) {
+        await runtime.sock.updateProfileStatus(body.bio.trim().slice(0, 140));
+        actions.push('About bio');
+      }
+      res.json({ ok: true, summary: actions.length ? `Updated WhatsApp ${actions.join(' & ')}.` : 'No changes submitted.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update WhatsApp profile.';
+      recordRuntimeError(runtime, 'wa-profile', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
   // Get live WhatsApp Linked Device status & drain queued incoming events, vault items & config updates
   app.get('/api/wa/status', async (req, res) => {
     const uid = await requireFirebaseAuth(req, res);
@@ -8136,6 +8927,7 @@ async function startServer(): Promise<void> {
         mode: runtime.statusPrivacyMode,
         contacts: runtime.statusPrivacyContacts,
       },
+      telemetry: buildTelemetrySnapshot(runtime),
       events,
       vaultItems,
       configPatch,

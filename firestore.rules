@@ -52,7 +52,11 @@ service cloud.firestore {
           'ignoreGroupPattern', 'menuEnabled', 'menuPrefix', 'autoReplyPrivateChats',
           'autoReplyGroups', 'botMode', 'antiDeleteEnabled', 'antiViewOnceEnabled',
           'forwardRecoveredToSelf', 'autoSaveMedia', 'autoViewStatus',
-          'autoReactStatus', 'statusReactEmoji', 'updatedAt'
+          'autoReactStatus', 'statusReactEmoji',
+          'pauseUntil', 'personalityStyle', 'responseLength', 'emojiLevel',
+          'replyDelayMs', 'aiModel', 'aiTemperature', 'reactionsEnabled',
+          'reactionPrefix', 'gifProvider',
+          'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
         && data.automationEnabled is bool
@@ -60,7 +64,7 @@ service cloud.firestore {
         && data.tone in ['casual', 'professional', 'busy', 'concise', 'custom']
         && data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 60
         && data.systemPrompt is string && data.systemPrompt.size() <= 2000
-        && data.maxWords is int && data.maxWords >= 8 && data.maxWords <= 200
+        && data.maxWords is int && data.maxWords >= 8 && data.maxWords <= 300
         && data.appendAutoTag is bool
         && data.autoTagText is string && data.autoTagText.size() <= 40
         && data.useConversationMemory is bool
@@ -77,6 +81,40 @@ service cloud.firestore {
         && (!('autoViewStatus' in data) || data.autoViewStatus is bool)
         && (!('autoReactStatus' in data) || data.autoReactStatus is bool)
         && (!('statusReactEmoji' in data) || (data.statusReactEmoji is string && data.statusReactEmoji.size() <= 16))
+        && (!('pauseUntil' in data) || data.pauseUntil == null || (data.pauseUntil is string && data.pauseUntil.size() <= 64))
+        && (!('personalityStyle' in data) || data.personalityStyle in [
+          'professional', 'friendly', 'funny', 'sarcastic', 'intelligent',
+          'casual', 'nigerian_pidgin', 'nigerian_english', 'standard_english', 'custom'
+        ])
+        && (!('responseLength' in data) || data.responseLength in ['short', 'balanced', 'detailed'])
+        && (!('emojiLevel' in data) || data.emojiLevel in ['minimal', 'balanced', 'rich'])
+        && (!('replyDelayMs' in data) || (data.replyDelayMs is int && data.replyDelayMs >= 0 && data.replyDelayMs <= 15000))
+        && (!('aiModel' in data) || data.aiModel in ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'])
+        && (!('aiTemperature' in data) || ((data.aiTemperature is number) && data.aiTemperature >= 0 && data.aiTemperature <= 1))
+        && (!('reactionsEnabled' in data) || data.reactionsEnabled is bool)
+        && (!('reactionPrefix' in data) || (data.reactionPrefix is string && data.reactionPrefix.size() >= 1 && data.reactionPrefix.size() <= 4))
+        && (!('gifProvider' in data) || data.gifProvider in ['auto', 'otakugifs', 'waifu', 'tenor', 'giphy'])
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdvancedSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'disabledCommands', 'disabledReactions',
+          'commandPermissions', 'capabilityToggles', 'loggingSettings',
+          'privacySettings', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'disabledCommands', 'disabledReactions',
+          'commandPermissions', 'capabilityToggles', 'loggingSettings',
+          'privacySettings', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.disabledCommands is list && data.disabledCommands.size() <= 200
+        && data.disabledReactions is list && data.disabledReactions.size() <= 100
+        && data.commandPermissions is map && data.commandPermissions.size() <= 200
+        && data.capabilityToggles is map && data.capabilityToggles.size() <= 60
+        && data.loggingSettings is map && data.loggingSettings.size() <= 20
+        && data.privacySettings is map && data.privacySettings.size() <= 20
         && data.updatedAt is timestamp;
     }
 
@@ -87,7 +125,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'name', 'phone', 'relationship', 'customInstruction',
-          'enabled', 'messageCount', 'lastActiveAt', 'createdAt', 'updatedAt'
+          'enabled', 'blocked', 'personality', 'replyDelayMs', 'maxWords',
+          'messageCount', 'lastActiveAt', 'createdAt', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
@@ -95,7 +134,45 @@ service cloud.firestore {
         && data.relationship is string && data.relationship.size() >= 1 && data.relationship.size() <= 60
         && data.customInstruction is string && data.customInstruction.size() <= 500
         && data.enabled is bool
+        && (!('blocked' in data) || data.blocked is bool)
+        && (!('personality' in data) || (data.personality is string && data.personality.size() <= 32))
+        && (!('replyDelayMs' in data) || (data.replyDelayMs is int && data.replyDelayMs >= 0 && data.replyDelayMs <= 15000))
+        && (!('maxWords' in data) || (data.maxWords is int && data.maxWords >= 8 && data.maxWords <= 300))
         && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 1000000
+        && (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'groupJid', 'subject', 'status', 'enabled', 'replyTrigger',
+          'customInstruction', 'welcomeEnabled', 'welcomeMessage', 'goodbyeEnabled',
+          'goodbyeMessage', 'antiSpamEnabled', 'antiLinkEnabled', 'messageCount',
+          'replyCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'groupJid', 'subject', 'status', 'enabled', 'replyTrigger',
+          'personality', 'customInstruction', 'welcomeEnabled', 'welcomeMessage',
+          'goodbyeEnabled', 'goodbyeMessage', 'antiSpamEnabled', 'antiLinkEnabled',
+          'messageCount', 'replyCount', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.groupJid is string && data.groupJid.size() >= 5 && data.groupJid.size() <= 120
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.status in ['allowed', 'excluded', 'default']
+        && data.enabled is bool
+        && data.replyTrigger in ['all', 'mention', 'quote', 'ignore']
+        && (!('personality' in data) || (data.personality is string && data.personality.size() <= 32))
+        && data.customInstruction is string && data.customInstruction.size() <= 500
+        && data.welcomeEnabled is bool
+        && data.welcomeMessage is string && data.welcomeMessage.size() <= 500
+        && data.goodbyeEnabled is bool
+        && data.goodbyeMessage is string && data.goodbyeMessage.size() <= 500
+        && data.antiSpamEnabled is bool
+        && data.antiLinkEnabled is bool
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 10000000
+        && data.replyCount is int && data.replyCount >= 0 && data.replyCount <= 10000000
         && (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -157,7 +234,7 @@ service cloud.firestore {
         && (!('reply' in data) || data.reply == null || (data.reply is string && data.reply.size() <= 2000))
         && data.status in ['replied', 'skipped', 'blocked', 'error']
         && data.reason is string && data.reason.size() <= 500
-        && data.engine in ['gemini-4-hydrogen', 'instant-rule', 'bot-menu', 'policy', 'manual']
+        && data.engine in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'instant-rule', 'bot-menu', 'policy', 'manual']
         && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 300000
         && data.createdAt is timestamp;
     }
@@ -204,24 +281,40 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
 
       match /settings/{settingId} {
-        allow get: if isValidId(userId) && settingId == 'bot' && isOwner(userId);
-        allow create: if isValidId(userId) && settingId == 'bot' && isOwner(userId)
-          && isValidBotSettings(incoming(), userId)
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && settingId == 'bot' && isOwner(userId)
-          && isValidBotSettings(incoming(), userId)
-          && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid)
+        allow get: if isValidId(userId) && settingId in ['bot', 'advanced'] && isOwner(userId);
+        allow create: if isValidId(userId) && isOwner(userId)
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'ownerUid', 'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
-            'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText',
-            'useConversationMemory', 'ignoreGroupPattern', 'menuEnabled',
-            'menuPrefix', 'autoReplyPrivateChats', 'autoReplyGroups', 'botMode',
-            'antiDeleteEnabled', 'antiViewOnceEnabled', 'forwardRecoveredToSelf',
-            'autoSaveMedia', 'autoViewStatus', 'autoReactStatus', 'statusReactEmoji',
-            'updatedAt'
-          ]);
-        allow delete: if isValidId(userId) && settingId == 'bot' && isOwner(userId);
+          && (
+            (settingId == 'bot' && isValidBotSettings(incoming(), userId))
+            || (settingId == 'advanced' && isValidAdvancedSettings(incoming(), userId))
+          );
+        allow update: if isValidId(userId) && isOwner(userId)
+          && incoming().updatedAt == request.time
+          && (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid)
+          && (
+            (settingId == 'bot'
+              && isValidBotSettings(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'ownerUid', 'automationEnabled', 'enforceServerAllowlist', 'tone', 'botName',
+                'systemPrompt', 'maxWords', 'appendAutoTag', 'autoTagText',
+                'useConversationMemory', 'ignoreGroupPattern', 'menuEnabled',
+                'menuPrefix', 'autoReplyPrivateChats', 'autoReplyGroups', 'botMode',
+                'antiDeleteEnabled', 'antiViewOnceEnabled', 'forwardRecoveredToSelf',
+                'autoSaveMedia', 'autoViewStatus', 'autoReactStatus', 'statusReactEmoji',
+                'pauseUntil', 'personalityStyle', 'responseLength', 'emojiLevel',
+                'replyDelayMs', 'aiModel', 'aiTemperature', 'reactionsEnabled',
+                'reactionPrefix', 'gifProvider',
+                'updatedAt'
+              ]))
+            || (settingId == 'advanced'
+              && isValidAdvancedSettings(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'ownerUid', 'disabledCommands', 'disabledReactions',
+                'commandPermissions', 'capabilityToggles', 'loggingSettings',
+                'privacySettings', 'updatedAt'
+              ]))
+          );
+        allow delete: if isValidId(userId) && settingId in ['bot', 'advanced'] && isOwner(userId);
       }
 
       match /contacts/{contactId} {
@@ -238,9 +331,31 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'relationship', 'customInstruction',
-            'enabled', 'messageCount', 'lastActiveAt', 'updatedAt'
+            'enabled', 'blocked', 'personality', 'replyDelayMs', 'maxWords',
+            'messageCount', 'lastActiveAt', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+      }
+
+      match /groups/{groupId} {
+        allow get: if isValidId(userId) && isValidId(groupId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(groupId) && isOwner(userId)
+          && isValidGroupConfig(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(groupId) && isOwner(userId)
+          && isValidGroupConfig(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'groupJid', 'subject', 'status', 'enabled', 'replyTrigger',
+            'personality', 'customInstruction', 'welcomeEnabled', 'welcomeMessage',
+            'goodbyeEnabled', 'goodbyeMessage', 'antiSpamEnabled', 'antiLinkEnabled',
+            'messageCount', 'replyCount', 'lastActiveAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(groupId) && isOwner(userId);
       }
 
       match /rules/{ruleId} {
