@@ -49,10 +49,15 @@ const VALID_PERSONALITY_STYLES = new Set<PersonalityStyle>([
 const VALID_RESPONSE_LENGTHS = new Set<ResponseLength>(['short', 'balanced', 'detailed']);
 const VALID_EMOJI_LEVELS = new Set<EmojiLevel>(['minimal', 'balanced', 'rich']);
 const VALID_GIF_PROVIDERS = new Set<GifProvider>(['auto', 'otakugifs', 'waifu', 'tenor', 'giphy']);
-const VALID_AI_MODELS = new Set<AiModelChoice>(['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+const VALID_AI_MODELS = new Set<AiModelChoice>([
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-4-hydrogen',
+]);
 const VALID_LOG_ENGINES = new Set<ActivityLogEntry['engine']>([
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
   'instant-rule',
   'bot-menu',
   'policy',
@@ -66,7 +71,7 @@ export function createDefaultBotConfig(): BotConfig {
     tone: 'casual',
     botName: 'X-Corp AI',
     systemPrompt:
-      'You are replying to WhatsApp messages on behalf of the account owner. Sound natural, warm, and helpful. Keep answers clear and never invent facts or commitments you do not know.',
+      'You are X-Corp AI, created by Temidayo Ayomide Odunayo, replying to WhatsApp messages on behalf of the account owner. Be natural, helpful, and strictly accurate — double-check facts, math, and context, and never invent promises or facts you do not know.',
     maxWords: 45,
     appendAutoTag: false,
     autoTagText: '[Auto-reply]',
@@ -94,6 +99,19 @@ export function createDefaultBotConfig(): BotConfig {
     reactionsEnabled: true,
     reactionPrefix: '.',
     gifProvider: 'auto',
+    defaultLanguage: 'auto',
+    voiceAutoTranscribe: true,
+    voiceAutoReplyTts: false,
+    ttsLanguage: 'en',
+    ttsVoice: 'natural',
+    quietHoursEnabled: false,
+    quietHoursStart: '23:00',
+    quietHoursEnd: '07:00',
+    quietHoursTimezoneOffset: 1,
+    autoGreetingEnabled: false,
+    autoGreetingText:
+      'Hi! Thanks for reaching out. Your message has been received and X-Corp AI is assisting right away.',
+    duplicateWindowSec: 20,
   };
 }
 
@@ -102,6 +120,13 @@ export function createDefaultAdvancedConfig(): BotAdvancedConfig {
     disabledCommands: [],
     disabledReactions: [],
     commandPermissions: {},
+    commandAliases: {
+      hi: 'menu',
+      lb: 'leaderboard',
+      scores: 'leaderboard',
+      stopgame: 'cancelgame',
+    },
+    customCommandDescriptions: {},
     capabilityToggles: {
       antiCall: false,
       callLinks: true,
@@ -188,6 +213,18 @@ const ALLOWED_BOT_SETTINGS_KEYS = new Set([
   'reactionsEnabled',
   'reactionPrefix',
   'gifProvider',
+  'defaultLanguage',
+  'voiceAutoTranscribe',
+  'voiceAutoReplyTts',
+  'ttsLanguage',
+  'ttsVoice',
+  'quietHoursEnabled',
+  'quietHoursStart',
+  'quietHoursEnd',
+  'quietHoursTimezoneOffset',
+  'autoGreetingEnabled',
+  'autoGreetingText',
+  'duplicateWindowSec',
   'updatedAt',
 ]);
 
@@ -196,9 +233,139 @@ const ALLOWED_ADVANCED_SETTINGS_KEYS = new Set([
   'disabledCommands',
   'disabledReactions',
   'commandPermissions',
+  'commandAliases',
+  'customCommandDescriptions',
   'capabilityToggles',
   'loggingSettings',
   'privacySettings',
+  'updatedAt',
+]);
+
+const ALLOWED_CONTACT_KEYS = new Set([
+  'ownerUid',
+  'name',
+  'phone',
+  'relationship',
+  'customInstruction',
+  'enabled',
+  'blocked',
+  'personality',
+  'language',
+  'replyDelayMs',
+  'maxWords',
+  'messageCount',
+  'lastActiveAt',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_GROUP_KEYS = new Set([
+  'ownerUid',
+  'groupJid',
+  'subject',
+  'status',
+  'enabled',
+  'replyTrigger',
+  'personality',
+  'language',
+  'groupRules',
+  'customInstruction',
+  'welcomeEnabled',
+  'welcomeMessage',
+  'goodbyeEnabled',
+  'goodbyeMessage',
+  'antiSpamEnabled',
+  'antiLinkEnabled',
+  'messageCount',
+  'replyCount',
+  'lastActiveAt',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_RULE_KEYS = new Set([
+  'ownerUid',
+  'name',
+  'keywords',
+  'matchType',
+  'responseTemplate',
+  'mode',
+  'enabled',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_THREAD_KEYS = new Set([
+  'ownerUid',
+  'contactName',
+  'phone',
+  'lastMessage',
+  'lastTimestamp',
+  'messages',
+  'updatedAt',
+]);
+
+const ALLOWED_CONTACT_KEYS = new Set([
+  'ownerUid',
+  'name',
+  'phone',
+  'relationship',
+  'customInstruction',
+  'enabled',
+  'blocked',
+  'personality',
+  'language',
+  'replyDelayMs',
+  'maxWords',
+  'messageCount',
+  'lastActiveAt',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_GROUP_KEYS = new Set([
+  'ownerUid',
+  'groupJid',
+  'subject',
+  'status',
+  'enabled',
+  'replyTrigger',
+  'personality',
+  'language',
+  'groupRules',
+  'customInstruction',
+  'welcomeEnabled',
+  'welcomeMessage',
+  'goodbyeEnabled',
+  'goodbyeMessage',
+  'antiSpamEnabled',
+  'antiLinkEnabled',
+  'messageCount',
+  'replyCount',
+  'lastActiveAt',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_RULE_KEYS = new Set([
+  'ownerUid',
+  'name',
+  'keywords',
+  'matchType',
+  'responseTemplate',
+  'mode',
+  'enabled',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_THREAD_KEYS = new Set([
+  'ownerUid',
+  'contactName',
+  'phone',
+  'lastMessage',
+  'lastTimestamp',
+  'messages',
   'updatedAt',
 ]);
 
@@ -226,6 +393,14 @@ function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<
   const replyDelayMs = Number.isFinite(rawDelay)
     ? Math.max(0, Math.min(15000, Math.round(rawDelay)))
     : 600;
+  const rawTz = Number(raw.quietHoursTimezoneOffset);
+  const quietHoursTimezoneOffset = Number.isFinite(rawTz)
+    ? Math.max(-12, Math.min(14, Math.round(rawTz)))
+    : 1;
+  const rawDupWin = Number(raw.duplicateWindowSec);
+  const duplicateWindowSec = Number.isFinite(rawDupWin)
+    ? Math.max(0, Math.min(300, Math.round(rawDupWin)))
+    : 20;
 
   return {
     ownerUid: uid,
@@ -264,6 +439,22 @@ function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<
     reactionsEnabled: Boolean(raw.reactionsEnabled ?? true),
     reactionPrefix: truncateUtf8(raw.reactionPrefix?.trim() || '.', 4),
     gifProvider,
+    defaultLanguage: truncateUtf8(raw.defaultLanguage?.trim() || 'auto', 32),
+    voiceAutoTranscribe: Boolean(raw.voiceAutoTranscribe ?? true),
+    voiceAutoReplyTts: Boolean(raw.voiceAutoReplyTts ?? false),
+    ttsLanguage: truncateUtf8(raw.ttsLanguage?.trim() || 'en', 16),
+    ttsVoice: truncateUtf8(raw.ttsVoice?.trim() || 'natural', 24),
+    quietHoursEnabled: Boolean(raw.quietHoursEnabled ?? false),
+    quietHoursStart: truncateUtf8(raw.quietHoursStart?.trim() || '23:00', 8),
+    quietHoursEnd: truncateUtf8(raw.quietHoursEnd?.trim() || '07:00', 8),
+    quietHoursTimezoneOffset,
+    autoGreetingEnabled: Boolean(raw.autoGreetingEnabled ?? false),
+    autoGreetingText: truncateUtf8(
+      raw.autoGreetingText ??
+        'Hi! Thanks for reaching out. Your message has been received and X-Corp AI is assisting right away.',
+      500
+    ),
+    duplicateWindowSec,
     updatedAt: serverTimestamp(),
   };
 }
@@ -300,6 +491,32 @@ function sanitizeAdvancedConfigPayload(
     }
   }
 
+  const commandAliases: Record<string, string> = {};
+  const rawAliases =
+    raw.commandAliases && typeof raw.commandAliases === 'object'
+      ? raw.commandAliases
+      : defaults.commandAliases || {};
+  for (const [k, v] of Object.entries(rawAliases).slice(0, 100)) {
+    const alias = k.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
+    const target = String(v).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+    if (alias && target && alias !== target) {
+      commandAliases[alias] = target;
+    }
+  }
+
+  const customCommandDescriptions: Record<string, string> = {};
+  const rawDescs =
+    raw.customCommandDescriptions && typeof raw.customCommandDescriptions === 'object'
+      ? raw.customCommandDescriptions
+      : {};
+  for (const [k, v] of Object.entries(rawDescs).slice(0, 100)) {
+    const cmd = k.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+    const desc = truncateUtf8(String(v).trim(), 160);
+    if (cmd && desc) {
+      customCommandDescriptions[cmd] = desc;
+    }
+  }
+
   const capabilityToggles: Record<string, boolean> = { ...defaults.capabilityToggles };
   if (raw.capabilityToggles && typeof raw.capabilityToggles === 'object') {
     for (const [k, v] of Object.entries(raw.capabilityToggles).slice(0, 60)) {
@@ -313,6 +530,8 @@ function sanitizeAdvancedConfigPayload(
     disabledCommands,
     disabledReactions,
     commandPermissions,
+    commandAliases,
+    customCommandDescriptions,
     capabilityToggles,
     loggingSettings: {
       saveIncomingLogs: Boolean(raw.loggingSettings?.saveIncomingLogs ?? defaults.loggingSettings.saveIncomingLogs),
@@ -356,14 +575,34 @@ export async function ensureUserDocuments(
     try {
       const userRef = doc(db, 'users', uid);
       const userSnap = await getDoc(userRef);
+      const cleanEmail = truncateUtf8(email.trim() || `${uid}@user.local`, 254);
+      const safeEmail = cleanEmail.length >= 3 ? cleanEmail : `${uid.slice(0, 12)}@user.local`;
+      const safeName = truncateUtf8(displayName.trim() || 'User', 80) || 'User';
       if (!userSnap.exists()) {
         await setDoc(userRef, {
           uid,
-          email: (email.trim() || `${uid}@user.local`).slice(0, 254),
-          displayName: (displayName.trim() || 'User').slice(0, 80),
+          email: safeEmail,
+          displayName: safeName,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else {
+        const existingUser = userSnap.data() as Record<string, unknown>;
+        const existingName = typeof existingUser.displayName === 'string' ? existingUser.displayName : '';
+        const existingEmail = typeof existingUser.email === 'string' ? existingUser.email : '';
+        const hasValidCore =
+          existingUser.uid === uid &&
+          Boolean(existingUser.createdAt) &&
+          !Object.keys(existingUser).some(
+            (k) => !['uid', 'email', 'displayName', 'createdAt', 'updatedAt'].includes(k)
+          );
+        if (hasValidCore && (!existingName.trim() || existingEmail.length < 3)) {
+          await updateDoc(userRef, {
+            email: existingEmail.length >= 3 ? existingEmail : safeEmail,
+            displayName: existingName.trim() || safeName,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, userPath);
@@ -508,6 +747,14 @@ export function subscribeUserBotData(
                 data.commandPermissions && typeof data.commandPermissions === 'object'
                   ? data.commandPermissions
                   : {},
+              commandAliases:
+                data.commandAliases && typeof data.commandAliases === 'object'
+                  ? data.commandAliases
+                  : defaults.commandAliases,
+              customCommandDescriptions:
+                data.customCommandDescriptions && typeof data.customCommandDescriptions === 'object'
+                  ? data.customCommandDescriptions
+                  : {},
               capabilityToggles: {
                 ...defaults.capabilityToggles,
                 ...(data.capabilityToggles ?? {}),
@@ -559,6 +806,7 @@ export function subscribeUserBotData(
               typeof data.personality === 'string'
                 ? (data.personality as ApprovedContact['personality'])
                 : '',
+            language: typeof data.language === 'string' ? data.language : undefined,
             replyDelayMs: typeof data.replyDelayMs === 'number' ? data.replyDelayMs : undefined,
             maxWords: typeof data.maxWords === 'number' ? data.maxWords : undefined,
             messageCount: typeof data.messageCount === 'number' ? data.messageCount : 0,
@@ -610,6 +858,8 @@ export function subscribeUserBotData(
                 typeof data.personality === 'string'
                   ? (data.personality as GroupConfig['personality'])
                   : '',
+              language: typeof data.language === 'string' ? data.language : undefined,
+              groupRules: typeof data.groupRules === 'string' ? data.groupRules : undefined,
               customInstruction: String(data.customInstruction ?? ''),
               welcomeEnabled: Boolean(data.welcomeEnabled ?? false),
               welcomeMessage: String(
@@ -790,12 +1040,22 @@ export function subscribeUserBotData(
 
 export async function saveBotConfig(uid: string, nextConfig: BotConfig): Promise<void> {
   const path = `users/${uid}/settings/bot`;
+  const pending = inFlightEnsure.get(uid);
+  if (pending) await pending.catch(() => undefined);
   try {
-    await setDoc(
-      doc(db, 'users', uid, 'settings', 'bot'),
-      sanitizeBotConfigPayload(uid, nextConfig),
-      { merge: true }
-    );
+    const ref = doc(db, 'users', uid, 'settings', 'bot');
+    const snap = await getDoc(ref);
+    const payload = sanitizeBotConfigPayload(uid, nextConfig);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const hasUnknownKeys = Object.keys(existingData).some((k) => !ALLOWED_BOT_SETTINGS_KEYS.has(k));
+      if (hasUnknownKeys || existingData.ownerUid !== uid) {
+        await deleteDoc(ref);
+        await setDoc(ref, payload);
+        return;
+      }
+    }
+    await setDoc(ref, payload, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -806,12 +1066,24 @@ export async function saveAdvancedConfig(
   nextAdvanced: BotAdvancedConfig
 ): Promise<void> {
   const path = `users/${uid}/settings/advanced`;
+  const pending = inFlightEnsure.get(uid);
+  if (pending) await pending.catch(() => undefined);
   try {
-    await setDoc(
-      doc(db, 'users', uid, 'settings', 'advanced'),
-      sanitizeAdvancedConfigPayload(uid, nextAdvanced),
-      { merge: true }
-    );
+    const ref = doc(db, 'users', uid, 'settings', 'advanced');
+    const snap = await getDoc(ref);
+    const payload = sanitizeAdvancedConfigPayload(uid, nextAdvanced);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const hasUnknownKeys = Object.keys(existingData).some(
+        (k) => !ALLOWED_ADVANCED_SETTINGS_KEYS.has(k)
+      );
+      if (hasUnknownKeys || existingData.ownerUid !== uid) {
+        await deleteDoc(ref);
+        await setDoc(ref, payload);
+        return;
+      }
+    }
+    await setDoc(ref, payload, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -826,6 +1098,7 @@ export async function addContactDoc(
     customInstruction: string;
     blocked?: boolean;
     personality?: PersonalityStyle | '';
+    language?: string;
     replyDelayMs?: number;
     maxWords?: number;
   }
@@ -848,6 +1121,9 @@ export async function addContactDoc(
   };
   if (data.personality) {
     payload.personality = truncateUtf8(data.personality, 32);
+  }
+  if (data.language) {
+    payload.language = truncateUtf8(data.language, 32);
   }
   if (typeof data.replyDelayMs === 'number' && Number.isFinite(data.replyDelayMs)) {
     payload.replyDelayMs = Math.max(0, Math.min(15000, Math.round(data.replyDelayMs)));
@@ -884,6 +1160,9 @@ export async function updateContactDoc(
     if (patch.personality !== undefined) {
       cleanPatch.personality = truncateUtf8(String(patch.personality || ''), 32);
     }
+    if (patch.language !== undefined) {
+      cleanPatch.language = truncateUtf8(String(patch.language || ''), 32);
+    }
     if (patch.replyDelayMs !== undefined && Number.isFinite(patch.replyDelayMs)) {
       cleanPatch.replyDelayMs = Math.max(0, Math.min(15000, Math.round(patch.replyDelayMs)));
     }
@@ -893,7 +1172,69 @@ export async function updateContactDoc(
     if (patch.messageCount !== undefined) cleanPatch.messageCount = Math.round(patch.messageCount);
     if (patch.lastActiveAt !== undefined) cleanPatch.lastActiveAt = truncateUtf8(patch.lastActiveAt, 64);
 
-    await updateDoc(doc(db, 'users', uid, 'contacts', id), cleanPatch);
+    const ref = doc(db, 'users', uid, 'contacts', id);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_CONTACT_KEYS.has(k));
+      const isValidExisting =
+        !hasUnknown &&
+        existingData.ownerUid === uid &&
+        Boolean(existingData.createdAt) &&
+        typeof existingData.name === 'string' &&
+        existingData.name.trim().length > 0 &&
+        typeof existingData.relationship === 'string' &&
+        existingData.relationship.trim().length > 0 &&
+        typeof existingData.customInstruction === 'string' &&
+        typeof existingData.enabled === 'boolean' &&
+        Number.isInteger(existingData.messageCount);
+
+      if (isValidExisting) {
+        await updateDoc(ref, cleanPatch);
+      } else {
+        const cleanExistingPhone =
+          typeof existingData.phone === 'string'
+            ? truncateUtf8(existingData.phone.replace(/[^\d]/g, ''), 30)
+            : '';
+        await deleteDoc(ref);
+        await setDoc(ref, {
+          ownerUid: uid,
+          name:
+            typeof existingData.name === 'string' && existingData.name.trim()
+              ? truncateUtf8(existingData.name.trim(), 100)
+              : 'Contact',
+          ...(cleanExistingPhone ? { phone: cleanExistingPhone } : {}),
+          relationship:
+            typeof existingData.relationship === 'string' && existingData.relationship.trim()
+              ? truncateUtf8(existingData.relationship.trim(), 60)
+              : 'Contact',
+          customInstruction:
+            typeof existingData.customInstruction === 'string'
+              ? truncateUtf8(existingData.customInstruction, 500)
+              : '',
+          enabled: typeof existingData.enabled === 'boolean' ? existingData.enabled : true,
+          blocked: Boolean(existingData.blocked ?? false),
+          messageCount:
+            typeof existingData.messageCount === 'number' && Number.isFinite(existingData.messageCount)
+              ? Math.max(0, Math.min(1000000, Math.round(existingData.messageCount)))
+              : 0,
+          createdAt: serverTimestamp(),
+          ...cleanPatch,
+        });
+      }
+    } else {
+      await setDoc(ref, {
+        ownerUid: uid,
+        name: typeof cleanPatch.name === 'string' ? cleanPatch.name : 'Contact',
+        relationship: typeof cleanPatch.relationship === 'string' ? cleanPatch.relationship : 'Contact',
+        customInstruction: typeof cleanPatch.customInstruction === 'string' ? cleanPatch.customInstruction : '',
+        enabled: typeof cleanPatch.enabled === 'boolean' ? cleanPatch.enabled : true,
+        blocked: false,
+        messageCount: 0,
+        createdAt: serverTimestamp(),
+        ...cleanPatch,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -932,6 +1273,8 @@ export async function upsertGroupConfigDoc(
         ? group.replyTrigger
         : 'mention',
     personality: truncateUtf8(group.personality || '', 32),
+    language: truncateUtf8(group.language || '', 32),
+    groupRules: truncateUtf8(group.groupRules || '', 1000),
     customInstruction: truncateUtf8(group.customInstruction || '', 500),
     welcomeEnabled: Boolean(group.welcomeEnabled),
     welcomeMessage: truncateUtf8(group.welcomeMessage || 'Welcome {{user}} to {{group}}!', 500),
@@ -951,8 +1294,33 @@ export async function upsertGroupConfigDoc(
   try {
     const ref = doc(db, 'users', uid, 'groups', id);
     const snap = await getDoc(ref);
-    if (snap.exists() && snap.data()?.ownerUid === uid) {
-      await updateDoc(ref, basePayload);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_GROUP_KEYS.has(k));
+      const isValidExisting =
+        !hasUnknown &&
+        existingData.ownerUid === uid &&
+        Boolean(existingData.createdAt) &&
+        typeof existingData.groupJid === 'string' &&
+        typeof existingData.subject === 'string' &&
+        typeof existingData.enabled === 'boolean' &&
+        typeof existingData.welcomeEnabled === 'boolean' &&
+        typeof existingData.goodbyeEnabled === 'boolean' &&
+        typeof existingData.antiSpamEnabled === 'boolean' &&
+        typeof existingData.antiLinkEnabled === 'boolean' &&
+        Number.isInteger(existingData.messageCount) &&
+        Number.isInteger(existingData.replyCount);
+
+      if (isValidExisting) {
+        await updateDoc(ref, basePayload);
+      } else {
+        await deleteDoc(ref);
+        await setDoc(ref, {
+          ownerUid: uid,
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        });
+      }
     } else {
       await setDoc(ref, {
         ownerUid: uid,
@@ -972,6 +1340,17 @@ export async function updateGroupConfigDoc(
 ): Promise<void> {
   const safeId = sanitizeGroupId(id);
   const path = `users/${uid}/groups/${safeId}`;
+  const reconstructedJid = truncateUtf8(
+    (
+      patch.groupJid ||
+      (id.includes('@')
+        ? id
+        : safeId.endsWith('_g_us')
+          ? safeId.replace(/_g_us$/, '@g.us')
+          : `${safeId}@g.us`)
+    ).trim(),
+    120
+  );
   try {
     const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (patch.subject !== undefined) {
@@ -993,6 +1372,12 @@ export async function updateGroupConfigDoc(
     }
     if (patch.personality !== undefined) {
       cleanPatch.personality = truncateUtf8(String(patch.personality || ''), 32);
+    }
+    if (patch.language !== undefined) {
+      cleanPatch.language = truncateUtf8(String(patch.language || ''), 32);
+    }
+    if (patch.groupRules !== undefined) {
+      cleanPatch.groupRules = truncateUtf8(String(patch.groupRules || ''), 1000);
     }
     if (patch.customInstruction !== undefined) {
       cleanPatch.customInstruction = truncateUtf8(patch.customInstruction.trim(), 500);
@@ -1023,12 +1408,81 @@ export async function updateGroupConfigDoc(
 
     const ref = doc(db, 'users', uid, 'groups', safeId);
     const snap = await getDoc(ref);
-    if (snap.exists() && snap.data()?.ownerUid === uid) {
-      await updateDoc(ref, cleanPatch);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_GROUP_KEYS.has(k));
+      const isValidExisting =
+        !hasUnknown &&
+        existingData.ownerUid === uid &&
+        Boolean(existingData.createdAt) &&
+        typeof existingData.groupJid === 'string' &&
+        typeof existingData.subject === 'string' &&
+        typeof existingData.enabled === 'boolean' &&
+        typeof existingData.welcomeEnabled === 'boolean' &&
+        typeof existingData.goodbyeEnabled === 'boolean' &&
+        typeof existingData.antiSpamEnabled === 'boolean' &&
+        typeof existingData.antiLinkEnabled === 'boolean' &&
+        Number.isInteger(existingData.messageCount) &&
+        Number.isInteger(existingData.replyCount);
+
+      if (isValidExisting) {
+        await updateDoc(ref, cleanPatch);
+      } else {
+        await deleteDoc(ref);
+        await setDoc(ref, {
+          ownerUid: uid,
+          groupJid:
+            typeof existingData.groupJid === 'string' && existingData.groupJid.length >= 5
+              ? truncateUtf8(existingData.groupJid, 120)
+              : reconstructedJid,
+          subject:
+            typeof existingData.subject === 'string' && existingData.subject.trim()
+              ? truncateUtf8(existingData.subject.trim(), 120)
+              : 'WhatsApp Group',
+          status:
+            existingData.status === 'allowed' || existingData.status === 'excluded'
+              ? existingData.status
+              : 'default',
+          enabled: typeof existingData.enabled === 'boolean' ? existingData.enabled : true,
+          replyTrigger:
+            existingData.replyTrigger === 'all' ||
+            existingData.replyTrigger === 'mention' ||
+            existingData.replyTrigger === 'quote' ||
+            existingData.replyTrigger === 'ignore'
+              ? existingData.replyTrigger
+              : 'mention',
+          customInstruction:
+            typeof existingData.customInstruction === 'string'
+              ? truncateUtf8(existingData.customInstruction, 500)
+              : '',
+          welcomeEnabled: Boolean(existingData.welcomeEnabled ?? false),
+          welcomeMessage:
+            typeof existingData.welcomeMessage === 'string'
+              ? truncateUtf8(existingData.welcomeMessage, 500)
+              : 'Welcome {{user}} to {{group}}!',
+          goodbyeEnabled: Boolean(existingData.goodbyeEnabled ?? false),
+          goodbyeMessage:
+            typeof existingData.goodbyeMessage === 'string'
+              ? truncateUtf8(existingData.goodbyeMessage, 500)
+              : 'Goodbye {{user}}, we will miss you in {{group}}.',
+          antiSpamEnabled: Boolean(existingData.antiSpamEnabled ?? false),
+          antiLinkEnabled: Boolean(existingData.antiLinkEnabled ?? false),
+          messageCount:
+            typeof existingData.messageCount === 'number' && Number.isFinite(existingData.messageCount)
+              ? Math.max(0, Math.round(existingData.messageCount))
+              : 0,
+          replyCount:
+            typeof existingData.replyCount === 'number' && Number.isFinite(existingData.replyCount)
+              ? Math.max(0, Math.round(existingData.replyCount))
+              : 0,
+          createdAt: serverTimestamp(),
+          ...cleanPatch,
+        });
+      }
     } else {
       await setDoc(ref, {
         ownerUid: uid,
-        groupJid: safeId.includes('@g.us') ? safeId : `${safeId}@g.us`,
+        groupJid: reconstructedJid,
         subject: typeof cleanPatch.subject === 'string' ? cleanPatch.subject : 'WhatsApp Group',
         status: typeof cleanPatch.status === 'string' ? cleanPatch.status : 'default',
         enabled: typeof cleanPatch.enabled === 'boolean' ? cleanPatch.enabled : true,
@@ -1095,10 +1549,50 @@ export async function addRuleDoc(uid: string, rule: Omit<ReplyRule, 'id'>): Prom
 export async function toggleRuleDoc(uid: string, id: string, enabled: boolean): Promise<void> {
   const path = `users/${uid}/rules/${id}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'rules', id), {
-      enabled: Boolean(enabled),
-      updatedAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'users', uid, 'rules', id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const existingData = snap.data() as Record<string, unknown>;
+    const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_RULE_KEYS.has(k));
+    const isValidExisting =
+      !hasUnknown &&
+      existingData.ownerUid === uid &&
+      Boolean(existingData.createdAt) &&
+      typeof existingData.name === 'string' &&
+      existingData.name.trim().length > 0 &&
+      Array.isArray(existingData.keywords) &&
+      existingData.keywords.length > 0 &&
+      typeof existingData.responseTemplate === 'string' &&
+      existingData.responseTemplate.trim().length > 0;
+
+    if (isValidExisting) {
+      await updateDoc(ref, {
+        enabled: Boolean(enabled),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const cleanKeywords = Array.isArray(existingData.keywords)
+        ? existingData.keywords.map((k) => truncateUtf8(String(k).trim(), 60)).filter(Boolean).slice(0, 25)
+        : ['hello'];
+      await deleteDoc(ref);
+      await setDoc(ref, {
+        ownerUid: uid,
+        name:
+          typeof existingData.name === 'string' && existingData.name.trim()
+            ? truncateUtf8(existingData.name.trim(), 100)
+            : 'Rule',
+        keywords: cleanKeywords.length > 0 ? cleanKeywords : ['hello'],
+        matchType: existingData.matchType === 'exact' ? 'exact' : 'contains',
+        responseTemplate:
+          typeof existingData.responseTemplate === 'string' && existingData.responseTemplate.trim()
+            ? truncateUtf8(existingData.responseTemplate.trim(), 1000)
+            : 'Auto-reply',
+        mode: existingData.mode === 'instant' ? 'instant' : 'ai_hint',
+        enabled: Boolean(enabled),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1155,8 +1649,26 @@ export async function appendChatMessagesDoc(
       messages: combined,
       updatedAt: serverTimestamp(),
     };
-    if (snap.exists() && snap.data()?.ownerUid === uid) {
-      await updateDoc(ref, updatePayload);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_THREAD_KEYS.has(k));
+      const isValidExisting =
+        !hasUnknown &&
+        existingData.ownerUid === uid &&
+        typeof existingData.contactName === 'string' &&
+        typeof existingData.lastMessage === 'string' &&
+        typeof existingData.lastTimestamp === 'string' &&
+        Array.isArray(existingData.messages);
+
+      if (isValidExisting) {
+        await updateDoc(ref, updatePayload);
+      } else {
+        await deleteDoc(ref);
+        await setDoc(ref, {
+          ownerUid: uid,
+          ...updatePayload,
+        });
+      }
     } else {
       await setDoc(ref, {
         ownerUid: uid,
@@ -1221,15 +1733,25 @@ export async function persistWhatsAppEvents(
           ev.logEntry.reply !== null && ev.logEntry.reply !== undefined
             ? truncateUtf8(ev.logEntry.reply, 2000)
             : undefined;
+        const cleanSource =
+          ev.logEntry.source === 'app' || ev.logEntry.source === 'whatsapp-cloud'
+            ? ev.logEntry.source
+            : 'whatsapp-linked';
+        const cleanStatus =
+          ev.logEntry.status === 'skipped' ||
+          ev.logEntry.status === 'blocked' ||
+          ev.logEntry.status === 'error'
+            ? ev.logEntry.status
+            : 'replied';
         await setDoc(logRef, {
           ownerUid: uid,
           timestamp: truncateUtf8(ev.logEntry.timestamp || new Date().toISOString(), 64),
-          source: ev.logEntry.source,
+          source: cleanSource,
           contact: truncateUtf8(ev.logEntry.contact?.trim() || safeContact, 120),
           ...(ev.logEntry.phone ? { phone: truncateUtf8(ev.logEntry.phone, 40) } : {}),
           incomingMessage: truncateUtf8(ev.logEntry.incomingMessage?.trim() || '[Message]', 2000),
           ...(cleanReply !== undefined ? { reply: cleanReply } : {}),
-          status: ev.logEntry.status,
+          status: cleanStatus,
           reason: truncateUtf8(ev.logEntry.reason || '', 500),
           engine: safeEngine,
           latencyMs: Math.max(0, Math.min(300000, Math.round(ev.logEntry.latencyMs || 0))),

@@ -10,6 +10,7 @@ import {
   Trash2,
   Upload,
   Video,
+  DatabaseBackup,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import type { BotConfig, VaultItem, VaultItemKind } from '../types/bot';
@@ -22,6 +23,8 @@ interface VaultViewProps {
   onDeleteItem: (item: VaultItem) => Promise<void>;
   onClearVault: () => Promise<void>;
   onPostToStatus?: (item: VaultItem, caption?: string) => Promise<{ summary: string }>;
+  onDownloadBackup?: () => Promise<void>;
+  onRestoreBackup?: (backupPayload: Record<string, unknown>) => Promise<{ summary: string }>;
 }
 
 type VaultFilter = 'all' | VaultItemKind;
@@ -166,12 +169,56 @@ export default function VaultView({
   onDeleteItem,
   onClearVault,
   onPostToStatus,
+  onDownloadBackup,
+  onRestoreBackup,
 }: VaultViewProps) {
   const [filter, setFilter] = useState<VaultFilter>('all');
   const [postingId, setPostingId] = useState<string | null>(null);
   const [statusFeedbackById, setStatusFeedbackById] = useState<
     Record<string, { type: 'ok' | 'err'; text: string }>
   >({});
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const backupInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  async function handleDownloadBackupClick() {
+    if (!onDownloadBackup || backingUp) return;
+    setBackingUp(true);
+    setBackupNotice(null);
+    try {
+      await onDownloadBackup();
+      setBackupNotice({ type: 'ok', text: 'Backup downloaded cleanly (no API keys included).' });
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to export backup.',
+      });
+    } finally {
+      setBackingUp(false);
+    }
+  }
+
+  async function handleBackupFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onRestoreBackup) return;
+    setRestoring(true);
+    setBackupNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const res = await onRestoreBackup(parsed);
+      setBackupNotice({ type: 'ok', text: res.summary });
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Invalid X-Corp AI JSON backup file.',
+      });
+    } finally {
+      setRestoring(false);
+    }
+  }
 
   async function handlePostVaultItem(item: VaultItem) {
     if (!onPostToStatus || postingId) return;
@@ -440,6 +487,73 @@ export default function VaultView({
           ))
         )}
       </div>
+
+      {/* System Backup & Config Restore */}
+      {(onDownloadBackup || onRestoreBackup) && (
+        <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                <DatabaseBackup className="w-5 h-5 text-[#6EF7D2]" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-white">
+                  System Backup &amp; Config Restore
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                  Export or restore all bot settings, aliases, contacts, group rules, keyword rules, schedules, and game leaderboard as JSON. Secrets &amp; WhatsApp session keys are never exported.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {onDownloadBackup && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadBackupClick()}
+                  disabled={backingUp}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {backingUp ? 'Exporting...' : 'Download JSON Backup'}
+                </button>
+              )}
+              {onRestoreBackup && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => backupInputRef.current?.click()}
+                    disabled={restoring}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#6EF7D2]" />
+                    {restoring ? 'Restoring...' : 'Restore from JSON'}
+                  </button>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleBackupFileChange}
+                    className="hidden"
+                  />
+                </>
+              )}
+            </div>
+          </div>
+
+          {backupNotice && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+                backupNotice.type === 'ok'
+                  ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                  : 'bg-red-950/50 border-red-800/60 text-red-200'
+              }`}
+            >
+              {backupNotice.text}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

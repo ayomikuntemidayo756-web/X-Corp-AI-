@@ -37,7 +37,9 @@ import {
 } from './lib/firestoreStore';
 import type {
   ActivityLogEntry,
+  AnalyticsSnapshot,
   ApprovedContact,
+  AuditEventEntry,
   BotAdvancedConfig,
   BotConfig,
   BotTelemetryStats,
@@ -50,6 +52,7 @@ import type {
   PersonalityStyle,
   PostWhatsAppStatusPayload,
   ReplyRule,
+  ScheduledTask,
   SendGroupReplyPayload,
   VaultItem,
   WhatsAppGroupInfo,
@@ -307,7 +310,7 @@ export default function App() {
   }, [getAuthHeaders]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || dataLoading) return;
     let cancelled = false;
     let inFlight = false;
 
@@ -327,7 +330,7 @@ export default function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [user, pollWhatsAppStatus]);
+  }, [user, dataLoading, pollWhatsAppStatus]);
 
   async function handleUpdateConfig(patch: Partial<BotConfig>) {
     if (!user) return;
@@ -364,6 +367,9 @@ export default function App() {
         ...(patch.privacySettings ?? {}),
       },
       commandPermissions: patch.commandPermissions ?? advancedConfig.commandPermissions,
+      commandAliases: patch.commandAliases ?? advancedConfig.commandAliases ?? {},
+      customCommandDescriptions:
+        patch.customCommandDescriptions ?? advancedConfig.customCommandDescriptions ?? {},
     };
     setAdvancedConfig(next);
     try {
@@ -384,6 +390,7 @@ export default function App() {
     customInstruction: string;
     blocked?: boolean;
     personality?: PersonalityStyle | '';
+    language?: string;
     replyDelayMs?: number;
     maxWords?: number;
   }) {
@@ -656,6 +663,215 @@ export default function App() {
     return { summary: data.summary || 'Sent message to WhatsApp group.' };
   }
 
+  const handleFetchAuditEvents = useCallback(async (): Promise<AuditEventEntry[]> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/audit', { headers });
+    const data = await readApiJson<{ events?: AuditEventEntry[]; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to load audit timeline.');
+    }
+    return Array.isArray(data.events) ? data.events : [];
+  }, [getAuthHeaders]);
+
+  const handleExportAuditCsv = useCallback(async (): Promise<void> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/audit?format=csv', { headers });
+    if (!res.ok) {
+      throw new Error('Failed to export audit CSV.');
+    }
+    const csvText = await res.text();
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xcorp-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [getAuthHeaders]);
+
+  const handleFetchAnalytics = useCallback(async (): Promise<AnalyticsSnapshot> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/analytics', { headers });
+    const data = await readApiJson<AnalyticsSnapshot & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to load bot analytics.');
+    }
+    return data;
+  }, [getAuthHeaders]);
+
+  const handleFetchSchedules = useCallback(async (): Promise<ScheduledTask[]> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/schedules', { headers });
+    const data = await readApiJson<{ tasks?: ScheduledTask[]; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to load scheduled messages.');
+    }
+    return Array.isArray(data.tasks) ? data.tasks : [];
+  }, [getAuthHeaders]);
+
+  const handleCreateSchedule = useCallback(
+    async (payload: {
+      targetJid: string;
+      targetLabel: string;
+      message: string;
+      sendAt: string;
+      repeat: 'none' | 'daily' | 'weekly';
+    }): Promise<ScheduledTask[]> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/bot/schedules', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await readApiJson<{ tasks?: ScheduledTask[]; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to create scheduled message.');
+      }
+      return Array.isArray(data.tasks) ? data.tasks : [];
+    },
+    [getAuthHeaders]
+  );
+
+  const handleToggleSchedule = useCallback(
+    async (id: string, enabled: boolean): Promise<ScheduledTask[]> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/bot/schedules/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await readApiJson<{ tasks?: ScheduledTask[]; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update schedule.');
+      }
+      return Array.isArray(data.tasks) ? data.tasks : [];
+    },
+    [getAuthHeaders]
+  );
+
+  const handleDeleteSchedule = useCallback(
+    async (id: string): Promise<ScheduledTask[]> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/bot/schedules/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await readApiJson<{ tasks?: ScheduledTask[]; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete schedule.');
+      }
+      return Array.isArray(data.tasks) ? data.tasks : [];
+    },
+    [getAuthHeaders]
+  );
+
+  const handleDownloadBackup = useCallback(async (): Promise<void> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/backup', { headers });
+    const data = await readApiJson<Record<string, unknown> & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(String(data.error || 'Failed to export backup.'));
+    }
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xcorp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [getAuthHeaders]);
+
+  const handleRestoreBackup = useCallback(
+    async (backupPayload: Record<string, unknown>): Promise<{ summary: string }> => {
+      if (!user) throw new Error('Please sign in first.');
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/bot/restore', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(backupPayload),
+      });
+      const data = await readApiJson<{
+        ok?: boolean;
+        config?: BotConfig;
+        advancedConfig?: BotAdvancedConfig;
+        contacts?: ApprovedContact[];
+        groupConfigs?: GroupConfig[];
+        rules?: ReplyRule[];
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to restore backup file.');
+      }
+      if (data.config) {
+        const mergedCfg = { ...createDefaultBotConfig(), ...data.config };
+        setConfig(mergedCfg);
+        await saveBotConfig(user.uid, mergedCfg);
+      }
+      if (data.advancedConfig) {
+        const defAdv = createDefaultAdvancedConfig();
+        const mergedAdv: BotAdvancedConfig = {
+          ...defAdv,
+          ...data.advancedConfig,
+          capabilityToggles: { ...defAdv.capabilityToggles, ...(data.advancedConfig.capabilityToggles ?? {}) },
+          loggingSettings: { ...defAdv.loggingSettings, ...(data.advancedConfig.loggingSettings ?? {}) },
+          privacySettings: { ...defAdv.privacySettings, ...(data.advancedConfig.privacySettings ?? {}) },
+        };
+        setAdvancedConfig(mergedAdv);
+        await saveAdvancedConfig(user.uid, mergedAdv);
+      }
+      let syncedContacts = 0;
+      if (Array.isArray(data.contacts)) {
+        const existingPhones = new Set(contacts.map((c) => c.phone).filter(Boolean));
+        const existingNames = new Set(contacts.map((c) => c.name.trim().toLowerCase()));
+        for (const c of data.contacts.slice(0, 150)) {
+          if (!c?.name) continue;
+          if (c.phone && existingPhones.has(c.phone)) continue;
+          if (!c.phone && existingNames.has(c.name.trim().toLowerCase())) continue;
+          await addContactDoc(user.uid, {
+            name: c.name,
+            phone: c.phone,
+            relationship: c.relationship || 'Contact',
+            customInstruction: c.customInstruction || '',
+            blocked: c.blocked,
+            personality: c.personality,
+            language: c.language,
+            replyDelayMs: c.replyDelayMs,
+            maxWords: c.maxWords,
+          });
+          syncedContacts += 1;
+        }
+      }
+      let syncedGroups = 0;
+      if (Array.isArray(data.groupConfigs)) {
+        for (const g of data.groupConfigs.slice(0, 100)) {
+          if (!g?.groupJid) continue;
+          await upsertGroupConfigDoc(user.uid, g);
+          syncedGroups += 1;
+        }
+      }
+      let syncedRules = 0;
+      if (Array.isArray(data.rules)) {
+        const existingRuleNames = new Set(rules.map((r) => r.name.trim().toLowerCase()));
+        for (const r of data.rules.slice(0, 100)) {
+          if (!r?.name || existingRuleNames.has(r.name.trim().toLowerCase())) continue;
+          await addRuleDoc(user.uid, {
+            name: r.name,
+            keywords: Array.isArray(r.keywords) ? r.keywords : [],
+            matchType: r.matchType === 'exact' ? 'exact' : 'contains',
+            responseTemplate: r.responseTemplate || '',
+            mode: r.mode === 'instant' ? 'instant' : 'ai_hint',
+            enabled: Boolean(r.enabled),
+          });
+          syncedRules += 1;
+        }
+      }
+      return {
+        summary: `Restored settings (${syncedContacts} new contacts, ${syncedGroups} groups, ${syncedRules} new keyword rules).`,
+      };
+    },
+    [user, contacts, rules, getAuthHeaders]
+  );
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
@@ -868,6 +1084,10 @@ export default function App() {
                   onUpsertGroupConfig={handleUpsertGroupConfig}
                   onUpdateGroupConfig={handleUpdateGroupConfig}
                   onDeleteGroupConfig={handleDeleteGroupConfig}
+                  onFetchSchedules={handleFetchSchedules}
+                  onCreateSchedule={handleCreateSchedule}
+                  onToggleSchedule={handleToggleSchedule}
+                  onDeleteSchedule={handleDeleteSchedule}
                 />
               )}
               {activeTab === 'commands' && (
@@ -880,12 +1100,16 @@ export default function App() {
                   onUpdateConfig={handleUpdateConfig}
                   onUpdateAdvancedConfig={handleUpdateAdvancedConfig}
                   onTestGif={handleTestGif}
+                  onFetchAnalytics={handleFetchAnalytics}
                 />
               )}
               {activeTab === 'capabilities' && (
                 <CapabilitiesView
                   onFetchCapabilities={handleFetchCapabilities}
                   onToggleCapability={handleToggleCapability}
+                  onFetchAuditEvents={handleFetchAuditEvents}
+                  onExportAuditCsv={handleExportAuditCsv}
+                  onFetchAnalytics={handleFetchAnalytics}
                 />
               )}
               {activeTab === 'vault' && (
@@ -899,6 +1123,8 @@ export default function App() {
                   onPostToStatus={(item, caption) =>
                     handlePostWhatsAppStatus({ vaultMediaId: item.mediaId, caption })
                   }
+                  onDownloadBackup={handleDownloadBackup}
+                  onRestoreBackup={handleRestoreBackup}
                 />
               )}
               {activeTab === 'connect' && (
@@ -912,6 +1138,7 @@ export default function App() {
                   onUpdateConfig={handleUpdateConfig}
                   onUpdateAdvancedConfig={handleUpdateAdvancedConfig}
                   onUpdateWaProfile={handleUpdateWaProfile}
+                  onFetchAnalytics={handleFetchAnalytics}
                 />
               )}
             </>

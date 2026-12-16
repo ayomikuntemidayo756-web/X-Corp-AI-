@@ -35,16 +35,21 @@ import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/g
 import type {
   ActivityLogEntry,
   ApprovedContact,
+  AuditCategory,
+  AuditEventEntry,
   BotAdvancedConfig,
   BotConfig,
   ChatMessage,
   CommandPermission,
+  DailyMetricEntry,
   ErrorNotificationItem,
   GroupConfig,
+  LeaderboardEntry,
   MenuCommandMeta,
   PendingWhatsAppEvent,
   PersonalityStyle,
   ReplyRule,
+  ScheduledTask,
   TonePreset,
   VaultItem,
   VaultMediaType,
@@ -58,7 +63,11 @@ import {
 } from './server/gifEngine.ts';
 import {
   clearChatGameSession,
+  configureLeaderboardPersistence,
   getActiveGameCount,
+  getLeaderboardForUid,
+  loadLeaderboardForUid,
+  recordPlayerGameScore,
   runFunOrGameCommand,
   tryHandleActiveChatGameInput,
 } from './server/funGames.ts';
@@ -67,6 +76,7 @@ import {
   handleWhatsAppCallCommand,
   tryHandlePendingCallConfirmation,
 } from './server/callsAndCapabilities.ts';
+import { extractDocumentContent } from './server/docExtractor.ts';
 
 const SERVER_STARTED_AT = Date.now();
 
@@ -176,6 +186,19 @@ function formatReadableAiError(raw: unknown): string {
   return extracted.slice(0, 200);
 }
 
+const BOT_CREATOR_NAME = 'Temidayo Ayomide Odunayo';
+const BOT_IDENTITY_DIRECTIVE = `Identity & Creator Attribution: You are X-Corp AI, created and developed by ${BOT_CREATOR_NAME}. Whenever anyone asks who created, built, made, owns, or developed you (or X-Corp AI), clearly state that X-Corp AI was created by ${BOT_CREATOR_NAME}. Never claim Google, OpenAI, Meta, or anyone else created X-Corp AI.`;
+
+function isAnalyticalOrFactualQuery(text: string): boolean {
+  const clean = text.trim().toLowerCase();
+  if (!clean) return false;
+  if (clean.includes('?')) return true;
+  if (/\d+\s*[+\-*/×÷%^=]\s*\d+/.test(clean)) return true;
+  return /^(who|what|when|where|why|how|which|whose|whom|is|are|was|were|did|does|do|can|could|would|should|will|explain|define|calculate|solve|compute|convert|compare|translate|summarize|verify|check|tell me|creator|developer|author)\b/i.test(
+    clean
+  );
+}
+
 interface GeminiResilientRequest {
   primaryModel: string;
   fallbackModels?: string[];
@@ -186,7 +209,15 @@ interface GeminiResilientRequest {
   thinkingLevel?: ThinkingLevel;
   timeoutMs?: number;
   maxRetriesPerModel?: number;
+  fastFailOnToolError?: boolean;
   contextTag?: string;
+  onAudit?: (ev: {
+    category: AuditCategory;
+    summary: string;
+    modelUsed?: string;
+    retries?: number;
+    details?: string;
+  }) => void;
 }
 
 interface GeminiResilientResult {
@@ -197,6 +228,20 @@ interface GeminiResilientResult {
   switchedFallback: boolean;
   latencyMs: number;
   summary: string;
+}
+
+function resolveModelThinkingLevel(model: string, requested?: ThinkingLevel, isFallback = false): ThinkingLevel {
+  if (model === 'gemini-4-hydrogen') {
+    if (!requested || requested === ThinkingLevel.MINIMAL) {
+      return isFallback ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
+    }
+    return requested;
+  }
+  if (model === 'gemini-3.5-flash' && isFallback) {
+    // Keep tertiary fallback snappy under tight WhatsApp timeouts
+    return requested === ThinkingLevel.HIGH ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
+  }
+  return requested ?? ThinkingLevel.LOW;
 }
 
 async function callGeminiWithResilience(
@@ -220,8 +265,8 @@ async function callGeminiWithResilience(
     }
   }
 
-  const maxRetries = options.maxRetriesPerModel ?? 2;
-  const timeoutMs = options.timeoutMs ?? 22000;
+  const baseMaxRetries = options.maxRetriesPerModel ?? 2;
+  const baseTimeoutMs = options.timeoutMs ?? 25000;
   const startMs = Date.now();
 
   let lastError: unknown = null;
@@ -230,6 +275,8 @@ async function callGeminiWithResilience(
   for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
     const currentModel = modelChain[mIdx];
     const isFallback = mIdx > 0;
+    const maxRetries = mIdx >= 2 ? Math.min(baseMaxRetries, 0) : baseMaxRetries;
+    const attemptTimeoutMs = currentModel === 'gemini-3.5-flash' ? Math.min(baseTimeoutMs, 15000) : baseTimeoutMs;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
@@ -240,19 +287,15 @@ async function callGeminiWithResilience(
 
       try {
         const config: Record<string, unknown> = {
-          abortSignal: AbortSignal.timeout(timeoutMs),
+          abortSignal: AbortSignal.timeout(attemptTimeoutMs),
         };
         if (options.systemInstruction) {
           config.systemInstruction = options.systemInstruction;
         }
 
-        if (currentModel === 'gemini-4-hydrogen') {
-          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        } else {
-          config.thinkingConfig = {
-            thinkingLevel: options.thinkingLevel ?? ThinkingLevel.MINIMAL,
-          };
-        }
+        config.thinkingConfig = {
+          thinkingLevel: resolveModelThinkingLevel(currentModel, options.thinkingLevel, isFallback),
+        };
 
         if (currentModel !== 'gemini-4-hydrogen' && typeof options.temperature === 'number') {
           config.temperature = Math.max(0, Math.min(1, options.temperature));
@@ -274,6 +317,16 @@ async function callGeminiWithResilience(
           ? `Fallback to ${currentModel} (retries: ${totalRetries}, latency: ${latencyMs}ms)`
           : `Primary ${currentModel}${totalRetries > 0 ? ` (retries: ${totalRetries})` : ''} (${latencyMs}ms)`;
 
+        if (isFallback || totalRetries > 0) {
+          options.onAudit?.({
+            category: 'ai_failover',
+            summary,
+            modelUsed: currentModel,
+            retries: totalRetries,
+            details: options.contextTag || 'gemini',
+          });
+        }
+
         return {
           response: resp,
           text,
@@ -290,6 +343,18 @@ async function callGeminiWithResilience(
           `[Gemini:${options.contextTag || 'ai'}] Model ${currentModel} attempt ${attempt} failed:`,
           errMsg.slice(0, 140)
         );
+        options.onAudit?.({
+          category: 'api_error',
+          summary: `${currentModel} attempt ${attempt + 1} failed: ${formatReadableAiError(errMsg)}`,
+          modelUsed: currentModel,
+          retries: totalRetries,
+          details: errMsg.slice(0, 220),
+        });
+
+        if (hasTools && options.fastFailOnToolError && (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED'))) {
+          mIdx = modelChain.length;
+          break;
+        }
 
         if (!isTransientGeminiError(err)) {
           break;
@@ -298,22 +363,27 @@ async function callGeminiWithResilience(
     }
   }
 
-  // If tool-enabled calls failed due to high demand, attempt a conversational text-only pass
+  // If tool-enabled calls failed due to high demand or tool quota, attempt a clean reasoned text-only pass
   if (hasTools) {
-    console.warn(`[Gemini:${options.contextTag || 'ai'}] Tool calls unavailable under high demand; attempting text-only fallback.`);
+    console.warn(`[Gemini:${options.contextTag || 'ai'}] Tool calls unavailable; attempting reasoned text-only fallback.`);
     const textModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
     for (const textModel of textModels) {
       try {
         const fallbackConfig: Record<string, unknown> = {
-          abortSignal: AbortSignal.timeout(15000),
+          abortSignal: AbortSignal.timeout(20000),
+          thinkingConfig: {
+            thinkingLevel: resolveModelThinkingLevel(
+              textModel,
+              options.thinkingLevel === ThinkingLevel.MINIMAL ? ThinkingLevel.LOW : (options.thinkingLevel ?? ThinkingLevel.MEDIUM),
+              true
+            ),
+          },
         };
         if (options.systemInstruction) {
           fallbackConfig.systemInstruction = options.systemInstruction;
         }
-        if (textModel === 'gemini-4-hydrogen') {
-          fallbackConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        } else {
-          fallbackConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+        if (textModel !== 'gemini-4-hydrogen' && typeof options.temperature === 'number') {
+          fallbackConfig.temperature = Math.max(0, Math.min(1, options.temperature));
         }
         const resp = await ai.models.generateContent({
           model: textModel,
@@ -330,7 +400,7 @@ async function callGeminiWithResilience(
             retries: totalRetries,
             switchedFallback: true,
             latencyMs,
-            summary: `Text fallback via ${textModel} (tools temporarily unavailable under peak demand)`,
+            summary: `Text fallback via ${textModel}`,
           };
         }
       } catch {
@@ -357,14 +427,18 @@ const TONE_DESCRIPTIONS: Record<TonePreset, string> = {
 const MENU_COMMANDS: MenuCommandMeta[] = [
   // 1. AI COMMANDS
   { command: 'bot', description: 'Direct AI owner assistant to send messages or run actions', category: 'AI COMMANDS', usage: 'bot <instruction>', example: 'bot send John Hello on my way', defaultPermission: 'owner' },
+  { command: 'ask', description: 'Ask X-Corp AI any question with verified reasoning', category: 'AI COMMANDS', usage: 'ask <question>', example: 'ask why does ice float on water?', defaultPermission: 'everyone' },
   { command: 'ai', description: 'Ask Gemini AI anything', category: 'AI COMMANDS', usage: 'ai <question>', example: 'ai explain quantum physics', defaultPermission: 'everyone' },
+  { command: 'explain', description: 'Break down any topic or quoted message clearly', category: 'AI COMMANDS', usage: 'explain <topic>', example: 'explain compound interest', defaultPermission: 'everyone' },
+  { command: 'rewrite', description: 'Polish or rewrite text cleanly', category: 'AI COMMANDS', usage: 'rewrite <text>', example: 'rewrite Sorry I missed the call earlier', defaultPermission: 'everyone' },
   { command: 'gemini', description: 'Direct Gemini AI assistant prompt', category: 'AI COMMANDS', usage: 'gemini <prompt>', example: 'gemini draft a polite email', defaultPermission: 'everyone' },
   { command: 'search', description: 'Live web search & URL reader', category: 'AI COMMANDS', usage: 'search <query>', example: 'search latest football scores', defaultPermission: 'everyone' },
   { command: 'summarize', description: 'Summarize quoted text or recent chat', category: 'AI COMMANDS', usage: 'summarize [text]', example: 'summarize', defaultPermission: 'everyone' },
   { command: 'translate', description: 'Translate text or quoted chat to any language', category: 'AI COMMANDS', usage: 'translate <lang> <text>', example: 'translate Spanish Good morning', defaultPermission: 'everyone' },
   { command: 'define', description: 'Dictionary definition & usage example', category: 'AI COMMANDS', usage: 'define <word>', example: 'define serendipity', defaultPermission: 'everyone' },
   { command: 'analyze', description: 'Inspect quoted image, sticker, voice note, video or PDF', category: 'AI COMMANDS', usage: 'analyze [question]', example: 'analyze', defaultPermission: 'everyone' },
-  { command: 'read', description: 'Extract text from document, sticker or audio', category: 'AI COMMANDS', usage: 'read', example: 'read', defaultPermission: 'everyone' },
+  { command: 'read', description: 'Extract text from PDF, DOCX, XLSX, PPTX, TXT or audio', category: 'AI COMMANDS', usage: 'read', example: 'read', defaultPermission: 'everyone' },
+  { command: 'extract', description: 'Extract key takeaways, tables or data from a document', category: 'AI COMMANDS', usage: 'extract [focus]', example: 'extract action items', defaultPermission: 'everyone' },
 
   // 2. AUTOMATION
   { command: 'mode', description: 'Switch PUBLIC or PRIVATE access mode', category: 'AUTOMATION', usage: 'mode <public|private>', example: 'mode public', defaultPermission: 'owner' },
@@ -374,9 +448,10 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'autostatusreact', description: 'Toggle automatic Status emoji reactions', category: 'AUTOMATION', usage: 'autostatusreact <on|off>', example: 'autostatusreact on', defaultPermission: 'owner' },
   { command: 'afk', description: 'Set Away/AFK auto-notice message', category: 'AUTOMATION', usage: 'afk <reason|off>', example: 'afk In a meeting', defaultPermission: 'owner' },
   { command: 'antilink', description: 'Auto-delete invite links in current group', category: 'AUTOMATION', usage: 'antilink <on|off>', example: 'antilink on', defaultPermission: 'admin' },
-  { command: 'send', description: 'Send a WhatsApp message to any contact/number', category: 'AUTOMATION', usage: 'send <target> | <message>', example: 'send John | Hey there', defaultPermission: 'owner' },
+  { command: 'send', description: 'Send a WhatsApp message to any contact/number', category: 'AUTOMATION', usage: 'send <target> | <message>', example: 'send John Hello on my way', defaultPermission: 'owner' },
   { command: 'sendgroup', description: 'Send exact verbatim message to a group', category: 'AUTOMATION', usage: 'sendgroup <group> | <message>', example: 'sendgroup Family | Dinner at 7', defaultPermission: 'owner' },
   { command: 'replygroup', description: 'Quote-reply a specific group member', category: 'AUTOMATION', usage: 'replygroup <group> | <who> | <msg>', example: 'replygroup Team | Sam | On it', defaultPermission: 'owner' },
+  { command: 'schedule', description: 'Schedule a persistent future WhatsApp message', category: 'AUTOMATION', usage: 'schedule <30m|YYYY-MM-DD HH:MM> <target> | <msg>', example: 'schedule 30m John | Call time!', defaultPermission: 'owner' },
   { command: 'say', description: 'Make the bot repeat your exact message in chat', category: 'AUTOMATION', usage: 'say <message>', example: 'say Meeting starts now!', defaultPermission: 'owner' },
 
   // 3. REACTIONS (Animated WhatsApp GIFs)
@@ -386,7 +461,9 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'dance', description: 'Send an animated dance celebration GIF', category: 'REACTIONS', usage: 'dance [@user]', example: 'dance', defaultPermission: 'everyone', isReaction: true },
   { command: 'cry', description: 'Send an animated crying reaction GIF', category: 'REACTIONS', usage: 'cry [@user]', example: 'cry', defaultPermission: 'everyone', isReaction: true },
   { command: 'wave', description: 'Send an animated wave reaction GIF', category: 'REACTIONS', usage: 'wave [@user]', example: 'wave @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'bye', description: 'Send an animated goodbye wave GIF', category: 'REACTIONS', usage: 'bye [@user]', example: 'bye @Sam', defaultPermission: 'everyone', isReaction: true },
   { command: 'highfive', description: 'Send an animated high-five reaction GIF', category: 'REACTIONS', usage: 'highfive [@user]', example: 'highfive @Sam', defaultPermission: 'everyone', isReaction: true },
+  { command: 'thumbsup', description: 'Send an animated thumbs-up reaction GIF', category: 'REACTIONS', usage: 'thumbsup [@user]', example: 'thumbsup @Sam', defaultPermission: 'everyone', isReaction: true },
   { command: 'facepalm', description: 'Send an animated facepalm reaction GIF', category: 'REACTIONS', usage: 'facepalm [@user]', example: 'facepalm', defaultPermission: 'everyone', isReaction: true },
   { command: 'happy', description: 'Send an animated happy reaction GIF', category: 'REACTIONS', usage: 'happy [@user]', example: 'happy', defaultPermission: 'everyone', isReaction: true },
   { command: 'sad', description: 'Send an animated sad reaction GIF', category: 'REACTIONS', usage: 'sad [@user]', example: 'sad', defaultPermission: 'everyone', isReaction: true },
@@ -403,7 +480,7 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'blush', description: 'Send an animated blush reaction GIF', category: 'REACTIONS', usage: 'blush [@user]', example: 'blush', defaultPermission: 'everyone', isReaction: true },
   { command: 'punch', description: 'Send a playful anime punch GIF', category: 'REACTIONS', usage: 'punch [@user]', example: 'punch @Sam', defaultPermission: 'everyone', isReaction: true },
   { command: 'shrug', description: 'Send an animated shrug reaction GIF', category: 'REACTIONS', usage: 'shrug [@user]', example: 'shrug', defaultPermission: 'everyone', isReaction: true },
-  { command: 'gif', description: 'Search and send any animated GIF via Giphy & reactions', category: 'REACTIONS', usage: 'gif <search or tag>', example: 'gif happy dance', defaultPermission: 'everyone', isReaction: true },
+  { command: 'gif', description: 'Search GIFs, trending, or random via Giphy', category: 'REACTIONS', usage: 'gif <query | trending | random>', example: 'gif trending', defaultPermission: 'everyone', isReaction: true },
 
   // 4. FUN ARENA
   { command: 'truth', description: 'Get a Truth question with reaction GIF', category: 'FUN ARENA', usage: 'truth', example: 'truth', defaultPermission: 'everyone' },
@@ -427,12 +504,17 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'ship', description: 'Compatibility meter with GIF', category: 'FUN ARENA', usage: 'ship <A> & <B>', example: 'ship Romeo & Juliet', defaultPermission: 'everyone' },
   { command: 'aura', description: 'Check daily aura score with GIF', category: 'FUN ARENA', usage: 'aura [name]', example: 'aura', defaultPermission: 'everyone' },
 
-  // 5. GAMES (Strictly isolated per chat)
+  // 5. GAMES (Strictly isolated per chat + Leaderboard)
   { command: 'ttt', description: 'Play Tic-Tac-Toe in this chat (vs Bot or @user)', category: 'GAMES', usage: 'ttt [1-9 | @user | quit]', example: 'ttt', defaultPermission: 'everyone' },
   { command: 'guessnumber', description: 'Start a 1–100 number guessing game', category: 'GAMES', usage: 'guessnumber', example: 'guessnumber', defaultPermission: 'everyone' },
   { command: 'hangman', description: 'Play Hangman with ASCII gallows in this chat', category: 'GAMES', usage: 'hangman [quit]', example: 'hangman', defaultPermission: 'everyone' },
   { command: 'wordle', description: 'Play 5-letter Wordle with emoji feedback', category: 'GAMES', usage: 'wordle [5-letter]', example: 'wordle crane', defaultPermission: 'everyone' },
   { command: 'bingo', description: 'Generate a 5x5 Bingo card and draw numbers', category: 'GAMES', usage: 'bingo [draw | mark <n> | new]', example: 'bingo draw', defaultPermission: 'everyone' },
+  { command: 'quiz', description: 'Start an interactive A/B/C/D quiz for points', category: 'GAMES', usage: 'quiz [A-D]', example: 'quiz', defaultPermission: 'everyone' },
+  { command: 'scramble', description: 'Unscramble a mystery word for leaderboard points', category: 'GAMES', usage: 'scramble [word]', example: 'scramble', defaultPermission: 'everyone' },
+  { command: 'daily', description: 'Play today\'s shared 5-letter Daily Challenge', category: 'GAMES', usage: 'daily [5-letter]', example: 'daily', defaultPermission: 'everyone' },
+  { command: 'cancelgame', description: 'Cancel any active game in the current chat', category: 'GAMES', usage: 'cancelgame', example: 'cancelgame', defaultPermission: 'everyone' },
+  { command: 'leaderboard', description: 'View top game players and scores', category: 'GAMES', usage: 'leaderboard', example: 'leaderboard', defaultPermission: 'everyone' },
   { command: 'guess', description: 'Submit guess in active chat game', category: 'GAMES', usage: 'guess <letter|number|word>', example: 'guess 42', defaultPermission: 'everyone' },
   { command: 'rps', description: 'Play Rock Paper Scissors with GIF', category: 'GAMES', usage: 'rps <rock|paper|scissors>', example: 'rps rock', defaultPermission: 'everyone' },
   { command: 'slot', description: 'Spin the emoji slot machine with GIF', category: 'GAMES', usage: 'slot', example: 'slot', defaultPermission: 'everyone' },
@@ -442,12 +524,16 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   // 6. MEDIA
   { command: 'sticker', description: 'Convert quoted photo/short video to WhatsApp sticker', category: 'MEDIA', usage: 'sticker', example: 'sticker', defaultPermission: 'everyone' },
   { command: 'toimage', description: 'Convert a quoted sticker back into PNG image', category: 'MEDIA', usage: 'toimage', example: 'toimage', defaultPermission: 'everyone' },
+  { command: 'ttp', description: 'Render stylized text into a WhatsApp sticker', category: 'MEDIA', usage: 'ttp <text>', example: 'ttp Good Morning!', defaultPermission: 'everyone' },
+  { command: 'img', description: 'Search SFW images via Wikimedia Commons', category: 'MEDIA', usage: 'img <query>', example: 'img Golden Gate Bridge', defaultPermission: 'everyone' },
+  { command: 'mediainfo', description: 'Inspect technical details of quoted media', category: 'MEDIA', usage: 'mediainfo', example: 'mediainfo', defaultPermission: 'everyone' },
   { command: 'vv', description: 'Reveal a View-Once photo, video, or audio', category: 'MEDIA', usage: 'vv', example: 'vv', defaultPermission: 'everyone' },
   { command: 'save', description: 'Save quoted media permanently to Vault', category: 'MEDIA', usage: 'save', example: 'save', defaultPermission: 'everyone' },
   { command: 'savestatus', description: 'Save recent WhatsApp Status media to Vault', category: 'MEDIA', usage: 'savestatus [contact]', example: 'savestatus', defaultPermission: 'everyone' },
   { command: 'vault', description: 'View recovered deleted & View-Once Vault summary', category: 'MEDIA', usage: 'vault', example: 'vault', defaultPermission: 'everyone' },
   { command: 'qr', description: 'Generate a scannable QR code image', category: 'MEDIA', usage: 'qr <text or url>', example: 'qr https://example.com', defaultPermission: 'everyone' },
-  { command: 'tts', description: 'Convert text into a WhatsApp voice note', category: 'MEDIA', usage: 'tts <text>', example: 'tts Welcome aboard', defaultPermission: 'everyone' },
+  { command: 'tts', description: 'Convert text (or lang+text) into a WhatsApp voice note', category: 'MEDIA', usage: 'tts [lang] <text>', example: 'tts Welcome aboard', defaultPermission: 'everyone' },
+  { command: 'speak', description: 'Spoken AI voice note in your configured language', category: 'MEDIA', usage: 'speak <text>', example: 'speak Meeting starts at 3 PM', defaultPermission: 'everyone' },
   { command: 'getpp', description: 'Fetch profile photo of user or group', category: 'MEDIA', usage: 'getpp [@user]', example: 'getpp', defaultPermission: 'everyone' },
 
   // 7. UTILITIES
@@ -472,6 +558,9 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
 
   // 8. GROUP MANAGEMENT
   { command: 'groupinfo', description: 'Show group stats, admins & lock status', category: 'GROUP MANAGEMENT', usage: 'groupinfo', example: 'groupinfo', defaultPermission: 'everyone' },
+  { command: 'setrules', description: 'Save custom AI/chat rules for this group', category: 'GROUP MANAGEMENT', usage: 'setrules <text>', example: 'setrules No spam or promo links.', defaultPermission: 'admin' },
+  { command: 'rules', description: 'Display saved rules for the current group', category: 'GROUP MANAGEMENT', usage: 'rules', example: 'rules', defaultPermission: 'everyone' },
+  { command: 'groupsummary', description: 'Summarize recent messages in this group', category: 'GROUP MANAGEMENT', usage: 'groupsummary', example: 'groupsummary', defaultPermission: 'everyone' },
   { command: 'listadmins', description: 'Mention all admins in the group', category: 'GROUP MANAGEMENT', usage: 'listadmins', example: 'listadmins', defaultPermission: 'everyone' },
   { command: 'grouplink', description: 'Get group invite link', category: 'GROUP MANAGEMENT', usage: 'grouplink', example: 'grouplink', defaultPermission: 'everyone' },
   { command: 'revoke', description: 'Reset group invite link', category: 'GROUP MANAGEMENT', usage: 'revoke', example: 'revoke', defaultPermission: 'admin' },
@@ -492,6 +581,8 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'del', description: 'Delete a quoted message', category: 'GROUP MANAGEMENT', usage: 'del [forme]', example: 'del', defaultPermission: 'admin' },
 
   // 9. ADMINISTRATION
+  { command: 'whitelist', description: 'Approve a contact/number for auto-reply', category: 'ADMINISTRATION', usage: 'whitelist <phone or @user>', example: 'whitelist 2348012345678', defaultPermission: 'owner' },
+  { command: 'blacklist', description: 'Exclude a contact/number from auto-reply', category: 'ADMINISTRATION', usage: 'blacklist <phone or @user>', example: 'blacklist 2348012345678', defaultPermission: 'owner' },
   { command: 'call', description: 'Prepare voice/video call link with confirmation', category: 'ADMINISTRATION', usage: 'call <contact/phone> [voice|video]', example: 'call John voice', defaultPermission: 'owner' },
   { command: 'video', description: 'Prepare video call link with confirmation', category: 'ADMINISTRATION', usage: 'video <contact/phone>', example: 'video 2348012345678', defaultPermission: 'owner' },
   { command: 'confirmcall', description: 'Confirm and generate pending call link', category: 'ADMINISTRATION', usage: 'confirmcall', example: 'confirmcall', defaultPermission: 'owner' },
@@ -511,7 +602,9 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'ping', description: 'Measure bot response latency', category: 'SETTINGS', usage: 'ping', example: 'ping', defaultPermission: 'everyone' },
   { command: 'alive', description: 'Check live status, mode, uptime & protections', category: 'SETTINGS', usage: 'alive', example: 'alive', defaultPermission: 'everyone' },
   { command: 'runtime', description: 'Show exact server uptime', category: 'SETTINGS', usage: 'runtime', example: 'runtime', defaultPermission: 'everyone' },
-  { command: 'owner', description: 'Show linked WhatsApp owner profile', category: 'SETTINGS', usage: 'owner', example: 'owner', defaultPermission: 'everyone' },
+  { command: 'owner', description: 'Show linked WhatsApp owner & creator profile', category: 'SETTINGS', usage: 'owner', example: 'owner', defaultPermission: 'everyone' },
+  { command: 'creator', description: 'Show X-Corp AI creator & build info', category: 'SETTINGS', usage: 'creator', example: 'creator', defaultPermission: 'everyone' },
+  { command: 'about', description: 'About X-Corp AI & developer credit', category: 'SETTINGS', usage: 'about', example: 'about', defaultPermission: 'everyone' },
   { command: 'status', description: 'View protection & automation toggles', category: 'SETTINGS', usage: 'status', example: 'status', defaultPermission: 'everyone' },
   { command: 'setprefix', description: 'Change primary menu command prefix', category: 'SETTINGS', usage: 'setprefix <!|.|/|#>', example: 'setprefix .', defaultPermission: 'owner' },
   { command: 'setbio', description: 'Update your WhatsApp About bio', category: 'SETTINGS', usage: 'setbio <text>', example: 'setbio Powered by X-Corp AI', defaultPermission: 'owner' },
@@ -708,9 +801,31 @@ interface UserBotRuntime {
   groupMetadataCache: Map<string, { data: GroupMetadata; expiresAt: number }>;
   chatQueues: Map<string, Promise<void>>;
   cacheSaveTimer: ReturnType<typeof setTimeout> | null;
+  scheduledTasks: ScheduledTask[];
+  auditEvents: AuditEventEntry[];
+  commandUsage: Record<string, number>;
+  dailyMetrics: Record<
+    string,
+    {
+      received: number;
+      answered: number;
+      gifs: number;
+      games: number;
+      errors: number;
+      totalLatencyMs: number;
+      latencyCount: number;
+    }
+  >;
+  processedMessageIds: Map<string, number>;
+  greetedChats: Map<string, number>;
 }
 
 const userRuntimes = new Map<string, UserBotRuntime>();
+
+configureLeaderboardPersistence((uid) => {
+  const rt = userRuntimes.get(uid);
+  if (rt) saveRuntimeCache(rt);
+});
 
 function defaultRuntimeConfig(): BotConfig {
   return {
@@ -719,7 +834,7 @@ function defaultRuntimeConfig(): BotConfig {
     tone: 'casual',
     botName: 'X-Corp AI',
     systemPrompt:
-      'You are replying to WhatsApp messages on behalf of the account owner. Sound natural, warm, and helpful.',
+      'You are X-Corp AI, created by Temidayo Ayomide Odunayo, replying to WhatsApp messages on behalf of the account owner. Sound natural, warm, and helpful, and prioritize strict accuracy without inventing facts.',
     maxWords: 45,
     appendAutoTag: false,
     autoTagText: '[Auto-reply]',
@@ -747,6 +862,18 @@ function defaultRuntimeConfig(): BotConfig {
     reactionsEnabled: true,
     reactionPrefix: '.',
     gifProvider: 'auto',
+    defaultLanguage: 'auto',
+    voiceAutoTranscribe: true,
+    voiceAutoReplyTts: false,
+    ttsLanguage: 'en',
+    ttsVoice: 'default',
+    quietHoursEnabled: false,
+    quietHoursStart: '23:00',
+    quietHoursEnd: '07:00',
+    quietHoursTimezoneOffset: 60,
+    autoGreetingEnabled: false,
+    autoGreetingText: "Hello! Thanks for reaching out — I'll respond shortly.",
+    duplicateWindowSec: 20,
   };
 }
 
@@ -755,6 +882,8 @@ function defaultAdvancedRuntimeConfig(): BotAdvancedConfig {
     disabledCommands: [],
     disabledReactions: [],
     commandPermissions: {},
+    commandAliases: {},
+    customCommandDescriptions: {},
     capabilityToggles: {
       antiCall: false,
       callLinks: true,
@@ -782,6 +911,76 @@ function defaultAdvancedRuntimeConfig(): BotAdvancedConfig {
   };
 }
 
+function recordAuditEvent(
+  runtime: UserBotRuntime,
+  category: AuditCategory,
+  source: string,
+  summary: string,
+  extra?: { modelUsed?: string; retries?: number; details?: string }
+): void {
+  const entry: AuditEventEntry = {
+    id: makeId('aud'),
+    timestamp: new Date().toISOString(),
+    category,
+    source,
+    summary: summary.slice(0, 260),
+    ...(extra?.modelUsed ? { modelUsed: extra.modelUsed } : {}),
+    ...(typeof extra?.retries === 'number' ? { retries: extra.retries } : {}),
+    ...(extra?.details ? { details: extra.details.slice(0, 260) } : {}),
+  };
+  runtime.auditEvents = [entry, ...runtime.auditEvents].slice(0, 150);
+  saveRuntimeCache(runtime);
+}
+
+function bumpDailyMetric(
+  runtime: UserBotRuntime,
+  field: 'received' | 'answered' | 'gifs' | 'games' | 'errors',
+  latencyMs?: number
+): void {
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const prev = runtime.dailyMetrics[dateKey] ?? {
+    received: 0,
+    answered: 0,
+    gifs: 0,
+    games: 0,
+    errors: 0,
+    totalLatencyMs: 0,
+    latencyCount: 0,
+  };
+  prev[field] += 1;
+  if (typeof latencyMs === 'number' && latencyMs > 0) {
+    prev.totalLatencyMs += latencyMs;
+    prev.latencyCount += 1;
+  }
+  runtime.dailyMetrics[dateKey] = prev;
+  const keys = Object.keys(runtime.dailyMetrics).sort();
+  if (keys.length > 30) {
+    delete runtime.dailyMetrics[keys[0]];
+  }
+}
+
+function isWithinQuietHours(config: BotConfig): boolean {
+  if (!config.quietHoursEnabled) return false;
+  const startStr = (config.quietHoursStart || '23:00').trim();
+  const endStr = (config.quietHoursEnd || '07:00').trim();
+  const parseMin = (s: string) => {
+    const [hh, mm] = s.split(':').map((n) => Number(n));
+    if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+    return ((hh % 24) * 60) + (mm % 60);
+  };
+  const sMin = parseMin(startStr);
+  const eMin = parseMin(endStr);
+  if (sMin === null || eMin === null || sMin === eMin) return false;
+  const offsetMin = typeof config.quietHoursTimezoneOffset === 'number' ? config.quietHoursTimezoneOffset : 0;
+  const nowShifted = new Date(Date.now() + offsetMin * 60000);
+  const curMin = nowShifted.getUTCHours() * 60 + nowShifted.getUTCMinutes();
+  if (sMin < eMin) {
+    return curMin >= sMin && curMin < eMin;
+  }
+  // Overnight span (e.g. 23:00 to 07:00)
+  return curMin >= sMin || curMin < eMin;
+}
+
 function recordRuntimeError(runtime: UserBotRuntime, source: string, message: string): void {
   const cleanMsg = formatReadableAiError(message);
   const now = Date.now();
@@ -800,6 +999,8 @@ function recordRuntimeError(runtime: UserBotRuntime, source: string, message: st
     message: cleanMsg.slice(0, 400),
   };
   runtime.recentErrors = [item, ...runtime.recentErrors].slice(0, 30);
+  bumpDailyMetric(runtime, 'errors');
+  recordAuditEvent(runtime, 'api_error', source, cleanMsg, { details: String(message).slice(0, 220) });
   saveRuntimeCache(runtime);
 }
 
@@ -855,6 +1056,12 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       groupMetadataCache: new Map(),
       chatQueues: new Map(),
       cacheSaveTimer: null,
+      scheduledTasks: [],
+      auditEvents: [],
+      commandUsage: {},
+      dailyMetrics: {},
+      processedMessageIds: new Map(),
+      greetedChats: new Map(),
     };
     userRuntimes.set(uid, rt);
   }
@@ -1327,13 +1534,27 @@ function buildMenuText(runtime: UserBotRuntime): string {
   const disabledCmds = new Set(adv.disabledCommands ?? []);
   const disabledReacts = new Set(adv.disabledReactions ?? []);
 
+  const aliasesByTarget = new Map<string, string[]>();
+  for (const [aliasName, targetCmd] of Object.entries(adv.commandAliases ?? {})) {
+    const t = targetCmd.toLowerCase();
+    const list = aliasesByTarget.get(t) ?? [];
+    list.push(aliasName);
+    aliasesByTarget.set(t, list);
+  }
+
   const grouped = new Map<string, string[]>();
   let activeCount = 0;
   for (const item of MENU_COMMANDS) {
     if (disabledCmds.has(item.command)) continue;
     if (item.isReaction && (config.reactionsEnabled === false || disabledReacts.has(item.command))) continue;
     const list = grouped.get(item.category) ?? [];
-    list.push(`${item.isReaction ? rp : p}${item.command}`);
+    const cmdPrefix = item.isReaction ? rp : p;
+    const aliases = aliasesByTarget.get(item.command.toLowerCase());
+    list.push(
+      aliases && aliases.length > 0
+        ? `${cmdPrefix}${item.command} (${aliases.map((a) => `${cmdPrefix}${a}`).join('/')})`
+        : `${cmdPrefix}${item.command}`
+    );
     grouped.set(item.category, list);
     activeCount += 1;
   }
@@ -1354,6 +1575,7 @@ function buildMenuText(runtime: UserBotRuntime): string {
   }
 
   lines.push(`Tip: Use *${p}mode public|private* or control everything live in the web dashboard.`);
+  lines.push(`⚡ *${botTitle}* · Created by *${BOT_CREATOR_NAME}*`);
   return lines.join('\n').trim();
 }
 
@@ -1619,6 +1841,7 @@ const OWNER_ONLY_COMMANDS = new Set([
   'dm',
   'sendgroup',
   'replygroup',
+  'schedule',
   'say',
   'poststatus',
   'statuspost',
@@ -1635,6 +1858,8 @@ const OWNER_ONLY_COMMANDS = new Set([
   'markunread',
   'block',
   'unblock',
+  'whitelist',
+  'blacklist',
   'setbio',
   'setname',
   'mode',
@@ -1657,6 +1882,7 @@ const OWNER_ONLY_COMMANDS = new Set([
   'demote',
   'groupname',
   'groupdesc',
+  'setrules',
   'creategroup',
   'join',
   'leave',
@@ -1666,6 +1892,342 @@ const OWNER_ONLY_COMMANDS = new Set([
   'confirmcall',
   'cancelcall',
 ]);
+
+function splitTtsChunks(text: string, maxLen = 175): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+  const chunks: string[] = [];
+  let cursor = 0;
+  while (cursor < clean.length && chunks.length < 5) {
+    let end = Math.min(clean.length, cursor + maxLen);
+    if (end < clean.length) {
+      const punct = Math.max(
+        clean.lastIndexOf('. ', end),
+        clean.lastIndexOf('? ', end),
+        clean.lastIndexOf('! ', end),
+        clean.lastIndexOf(', ', end)
+      );
+      if (punct > cursor + 40) {
+        end = punct + 1;
+      } else {
+        const sp = clean.lastIndexOf(' ', end);
+        if (sp > cursor + 40) end = sp;
+      }
+    }
+    chunks.push(clean.slice(cursor, end).trim());
+    cursor = end;
+  }
+  return chunks.filter(Boolean);
+}
+
+async function synthesizeSpeechBuffer(
+  text: string,
+  lang = 'en'
+): Promise<{ buffer: Buffer; mimetype: string }> {
+  const safeLang = /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(lang.trim()) ? lang.trim() : 'en';
+  const chunks = splitTtsChunks(text, 175);
+  if (chunks.length === 0) throw new Error('No text provided for speech synthesis.');
+
+  const mp3Buffers: Buffer[] = [];
+  for (const part of chunks) {
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(safeLang)}&client=tw-ob&q=${encodeURIComponent(part)}`;
+    const audioRes = await fetch(ttsUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!audioRes.ok) throw new Error(`TTS service error (${audioRes.status})`);
+    const buf = Buffer.from(await audioRes.arrayBuffer());
+    if (buf.length > 80) mp3Buffers.push(buf);
+  }
+  if (mp3Buffers.length === 0) throw new Error('Empty audio response from TTS.');
+
+  // Convert concatenated MP3 into native WhatsApp OGG Opus voice note via FFmpeg
+  const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const partPaths: string[] = [];
+  const concatListPath = path.join(os.tmpdir(), `xcorp_tts_${id}.txt`);
+  const tmpOut = path.join(os.tmpdir(), `xcorp_tts_${id}.ogg`);
+
+  try {
+    for (let i = 0; i < mp3Buffers.length; i++) {
+      const p = path.join(os.tmpdir(), `xcorp_tts_${id}_${i}.mp3`);
+      await fs.promises.writeFile(p, mp3Buffers[i]);
+      partPaths.push(p);
+    }
+    const concatBody = partPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n');
+    await fs.promises.writeFile(concatListPath, concatBody);
+
+    const oggBuf = await new Promise<Buffer | null>((resolve) => {
+      execFile(
+        'ffmpeg',
+        [
+          '-y',
+          '-f',
+          'concat',
+          '-safe',
+          '0',
+          '-i',
+          concatListPath,
+          '-c:a',
+          'libopus',
+          '-b:a',
+          '48k',
+          '-vbr',
+          'on',
+          '-ar',
+          '48000',
+          '-ac',
+          '1',
+          tmpOut,
+        ],
+        { timeout: 12000 },
+        async (err) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const out = await fs.promises.readFile(tmpOut).catch(() => null);
+          resolve(out && out.length > 100 ? out : null);
+        }
+      );
+    });
+    if (oggBuf) {
+      return { buffer: oggBuf, mimetype: 'audio/ogg; codecs=opus' };
+    }
+  } finally {
+    for (const p of partPaths) fs.promises.unlink(p).catch(() => {});
+    fs.promises.unlink(concatListPath).catch(() => {});
+    fs.promises.unlink(tmpOut).catch(() => {});
+  }
+
+  return { buffer: Buffer.concat(mp3Buffers), mimetype: 'audio/mpeg' };
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function createTextStickerWebp(rawText: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const clean = rawText.trim().slice(0, 120);
+    if (!clean) {
+      reject(new Error('Provide text for the sticker.'));
+      return;
+    }
+
+    const words = clean.split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const w of words) {
+      if ((current + ' ' + w).trim().length > 14 && current) {
+        lines.push(current.trim());
+        current = w;
+      } else {
+        current = `${current} ${w}`.trim();
+      }
+    }
+    if (current) lines.push(current.trim());
+    const displayLines = lines.slice(0, 5);
+    const fontSize = displayLines.length <= 2 ? 56 : displayLines.length === 3 ? 46 : 38;
+    const lineHeight = Math.round(fontSize * 1.28);
+    const startY = Math.round(256 - ((displayLines.length - 1) * lineHeight) / 2);
+
+    const textElements = displayLines
+      .map(
+        (line, idx) =>
+          `<text x="256" y="${startY + idx * lineHeight}" text-anchor="middle" dominant-baseline="middle" fill="#ecfdf5" font-family="Noto Sans, DejaVu Sans, Arial, sans-serif" font-weight="800" font-size="${fontSize}">${escapeXml(line)}</text>`
+      )
+      .join('');
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#064e3b"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="56" fill="url(#bg)" stroke="#34d399" stroke-width="10"/>
+  ${textElements}
+</svg>`;
+
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const tmpSvg = path.join(os.tmpdir(), `xcorp_ttp_${id}.svg`);
+    const tmpOut = path.join(os.tmpdir(), `xcorp_ttp_${id}.webp`);
+
+    fs.promises
+      .writeFile(tmpSvg, svg, 'utf-8')
+      .then(() => {
+        execFile(
+          'ffmpeg',
+          [
+            '-y',
+            '-i',
+            tmpSvg,
+            '-vcodec',
+            'libwebp',
+            '-vf',
+            'scale=512:512',
+            tmpOut,
+          ],
+          { timeout: 10000 },
+          async (err) => {
+            try {
+              if (!err) {
+                const webp = await fs.promises.readFile(tmpOut);
+                if (webp.length > 0) {
+                  resolve(webp);
+                  return;
+                }
+              }
+              // Fallback: FFmpeg drawtext without SVG librsvg
+              const safeTxt = displayLines.join(' ').replace(/[':\\]/g, '');
+              execFile(
+                'ffmpeg',
+                [
+                  '-y',
+                  '-f',
+                  'lavfi',
+                  '-i',
+                  'color=c=0x064e3b:s=512x512:d=1',
+                  '-vcodec',
+                  'libwebp',
+                  '-vf',
+                  `drawtext=text='${safeTxt}':fontcolor=white:fontsize=44:x=(w-text_w)/2:y=(h-text_h)/2`,
+                  '-frames:v',
+                  '1',
+                  tmpOut,
+                ],
+                { timeout: 10000 },
+                async (drawErr, _so, drawStderr) => {
+                  try {
+                    if (drawErr) {
+                      reject(new Error(drawStderr || drawErr.message));
+                      return;
+                    }
+                    const webp = await fs.promises.readFile(tmpOut);
+                    resolve(webp);
+                  } catch (readErr) {
+                    reject(readErr);
+                  } finally {
+                    fs.promises.unlink(tmpSvg).catch(() => {});
+                    fs.promises.unlink(tmpOut).catch(() => {});
+                  }
+                }
+              );
+            } catch (e) {
+              fs.promises.unlink(tmpSvg).catch(() => {});
+              fs.promises.unlink(tmpOut).catch(() => {});
+              reject(e);
+            }
+          }
+        );
+      })
+      .catch(reject);
+  });
+}
+
+async function searchWikimediaImages(
+  query: string
+): Promise<{ buffer: Buffer; title: string; sourceUrl: string; mimeType: string } | null> {
+  const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1024&format=json&origin=*`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'XCorpAI-WhatsAppBot/2.0' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    query?: {
+      pages?: Record<
+        string,
+        {
+          title?: string;
+          imageinfo?: Array<{ url?: string; thumburl?: string; mime?: string; size?: number }>;
+        }
+      >;
+    };
+  };
+  const pages = Object.values(data.query?.pages ?? {});
+  for (const page of pages) {
+    const info = page.imageinfo?.[0];
+    const mime = (info?.mime || '').toLowerCase();
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) continue;
+    const downloadUrl = info?.thumburl || info?.url;
+    if (!downloadUrl) continue;
+    try {
+      const imgRes = await fetch(downloadUrl, {
+        headers: { 'User-Agent': 'XCorpAI-WhatsAppBot/2.0' },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!imgRes.ok) continue;
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      if (buf.length > 500 && buf.length <= 8 * 1024 * 1024) {
+        return {
+          buffer: buf,
+          title: (page.title || query).replace(/^File:/i, '').replace(/\.[^.]+$/, ''),
+          sourceUrl: info?.url || downloadUrl,
+          mimeType: mime,
+        };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+async function probeMediaBufferInfo(
+  buf: Buffer,
+  mimeType: string,
+  mediaType: VaultMediaType,
+  fileNameHint?: string
+): Promise<string> {
+  const sizeKb = (buf.length / 1024).toFixed(1);
+  const ext = extensionForMime(mimeType, mediaType).replace(/^\./, '') || 'bin';
+  const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const tmpFile = path.join(os.tmpdir(), `xcorp_info_${id}.${ext}`);
+  try {
+    await fs.promises.writeFile(tmpFile, buf);
+    const probeJson = await new Promise<string | null>((resolve) => {
+      execFile(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration,bit_rate:stream=codec_name,codec_type,width,height,sample_rate', '-of', 'json', tmpFile],
+        { timeout: 4000 },
+        (err, stdout) => resolve(err || !stdout ? null : stdout)
+      );
+    });
+    const lines = [
+      `🔎 *Media Info*`,
+      fileNameHint ? `• Name: *${fileNameHint}*` : null,
+      `• Type: *${mediaType.toUpperCase()}* (${mimeType})`,
+      `• Size: *${sizeKb} KB* (${buf.length.toLocaleString()} bytes)`,
+    ].filter(Boolean) as string[];
+
+    if (probeJson) {
+      const parsed = JSON.parse(probeJson) as {
+        format?: { duration?: string; bit_rate?: string };
+        streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number; sample_rate?: string }>;
+      };
+      if (parsed.format?.duration && Number(parsed.format.duration) > 0) {
+        lines.push(`• Duration: *${Number(parsed.format.duration).toFixed(2)}s*`);
+      }
+      for (const s of parsed.streams ?? []) {
+        if (s.codec_type === 'video' && s.width && s.height) {
+          lines.push(`• Video: *${s.width}×${s.height}* (${s.codec_name || 'unknown'})`);
+        } else if (s.codec_type === 'audio') {
+          lines.push(`• Audio: *${s.codec_name || 'unknown'}*${s.sample_rate ? ` (${s.sample_rate} Hz)` : ''}`);
+        }
+      }
+    }
+    return lines.join('\n');
+  } finally {
+    fs.promises.unlink(tmpFile).catch(() => {});
+  }
+}
 
 const WMO_WEATHER_LABELS: Record<number, string> = {
   0: '☀️ Clear sky',
@@ -1866,6 +2428,7 @@ async function sendGifOrTextOnWhatsApp(
         ctx.fallbackJid
       );
       runtime.stats.totalReactionGifsSent += 1;
+      bumpDailyMetric(runtime, 'gifs');
       saveRuntimeCache(runtime);
       return true;
     }
@@ -2969,34 +3532,100 @@ async function inspectAndReadChatMediaAction(
           ? 'Read this document thoroughly, extract its key contents/text, and summarize it clearly.'
           : 'Describe clearly what is shown or spoken in this media and read any visible text accurately.');
 
-  try {
-    // Plain-text / JSON / CSV / XML / Code documents
-    const isPlainTextDoc =
-      cleanMime.startsWith('text/') ||
-      ['application/json', 'application/xml', 'application/javascript', 'application/csv'].includes(cleanMime) ||
-      /\.(txt|md|csv|json|xml|log|js|ts|py|html|css)$/i.test(fileNameHint);
+  const auditCallback = (ev: { category: AuditCategory; summary: string; modelUsed?: string; retries?: number; details?: string }) =>
+    recordAuditEvent(runtime, ev.category, 'media-inspect', ev.summary, {
+      modelUsed: ev.modelUsed,
+      retries: ev.retries,
+      details: ev.details,
+    });
 
-    let contentsPayload: any;
-    if (isPlainTextDoc) {
-      const docText = buffer.toString('utf-8').slice(0, 60000);
-      contentsPayload = `${question}\n\nDocument (${fileNameHint || cleanMime}):\n${docText}`;
-    } else {
-      contentsPayload = {
-        parts: [
-          { inlineData: { mimeType: cleanMime || 'application/octet-stream', data: buffer.toString('base64') } },
-          { text: question },
-        ],
-      };
+  try {
+    if (mediaType === 'document') {
+      const extracted = extractDocumentContent(buffer, cleanMime, fileNameHint);
+      if (!extracted.supported) {
+        return {
+          ok: false,
+          summary: extracted.note || `Unsupported document format (${cleanMime}).`,
+        };
+      }
+
+      if (extracted.kind !== 'pdf' && extracted.text) {
+        const chunks = extracted.chunks.length > 0 ? extracted.chunks : [extracted.text.slice(0, 12000)];
+        if (chunks.length === 1) {
+          const resp = await callGeminiWithResilience({
+            primaryModel: 'gemini-3.5-flash-lite',
+            fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+            contents: `${question}\n\nDocument (${fileNameHint || extracted.kind}, ${extracted.wordCount} words):\n${chunks[0]}`,
+            systemInstruction:
+              `You are X-Corp AI (created by ${BOT_CREATOR_NAME}) analyzing extracted document text for the WhatsApp account owner. Answer accurately based strictly on the document and never invent unsupported details.`,
+            thinkingLevel: ThinkingLevel.MEDIUM,
+            temperature: 0.2,
+            contextTag: 'doc-inspect',
+            timeoutMs: 28000,
+            onAudit: auditCallback,
+          });
+          const out = resp.text.trim();
+          if (!out) return { ok: false, summary: 'Could not summarize that document.' };
+          return {
+            ok: true,
+            summary: `${senderLabel ? `[From ${senderLabel}] ` : ''}${out}`,
+          };
+        }
+
+        // Multi-chunk synthesis for larger documents
+        const partSummaries: string[] = [];
+        for (let i = 0; i < Math.min(chunks.length, 4); i++) {
+          const partial = await callGeminiWithResilience({
+            primaryModel: 'gemini-3.5-flash-lite',
+            fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+            contents: `Section ${i + 1}/${Math.min(chunks.length, 4)} of "${fileNameHint || extracted.kind}". Extract key points relevant to: "${question}"\n\n${chunks[i]}`,
+            systemInstruction: 'Extract concise bullet points strictly grounded in this document section.',
+            thinkingLevel: ThinkingLevel.MEDIUM,
+            temperature: 0.2,
+            contextTag: 'doc-chunk',
+            timeoutMs: 24000,
+            onAudit: auditCallback,
+          });
+          if (partial.text.trim()) partSummaries.push(partial.text.trim());
+        }
+        const merged = await callGeminiWithResilience({
+          primaryModel: 'gemini-3.5-flash-lite',
+          fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+          contents: `${question}\n\nCombine these extracted section notes into a cohesive WhatsApp-friendly answer:\n\n${partSummaries.join('\n\n---\n\n')}`,
+          systemInstruction: 'Synthesize these section notes cleanly without inventing details.',
+          thinkingLevel: ThinkingLevel.MEDIUM,
+          temperature: 0.2,
+          contextTag: 'doc-merge',
+          timeoutMs: 24000,
+          onAudit: auditCallback,
+        });
+        const out = merged.text.trim();
+        if (!out) return { ok: false, summary: 'Could not summarize multi-part document.' };
+        return {
+          ok: true,
+          summary: `${senderLabel ? `[From ${senderLabel}] ` : ''}${out}`,
+        };
+      }
     }
+
+    const contentsPayload = {
+      parts: [
+        { inlineData: { mimeType: cleanMime || 'application/octet-stream', data: buffer.toString('base64') } },
+        { text: question },
+      ],
+    };
 
     const resp = await callGeminiWithResilience({
       primaryModel: 'gemini-3.5-flash-lite',
       fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
       contents: contentsPayload,
       systemInstruction:
-        'You are inspecting WhatsApp media (sticker, photo, voice note, video, or document) for the account owner. Be accurate, thorough, and concise.',
+        `You are X-Corp AI (created by ${BOT_CREATOR_NAME}) inspecting WhatsApp media (sticker, photo, voice note, video, or PDF document) for the account owner. Be strictly accurate, read text verbatim where present, and never guess unclear details.`,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+      temperature: 0.2,
       contextTag: 'media-inspect',
-      timeoutMs: 25000,
+      timeoutMs: 28000,
+      onAudit: auditCallback,
     });
     const out = resp.text.trim();
     if (!out) return { ok: false, summary: 'Could not extract readable content from that media.' };
@@ -3022,30 +3651,42 @@ async function runLiveWebSearchAction(queryOrUrl: string): Promise<{ ok: boolean
 
   const hasUrl = /https?:\/\/\S+/i.test(clean);
   const searchTools = hasUrl ? [{ urlContext: {} }] : [{ googleSearch: {} }];
+  const nowDate = new Date().toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
 
   try {
     let resp: GeminiResilientResult;
     try {
       resp = await callGeminiWithResilience({
         primaryModel: 'gemini-3.5-flash-lite',
-        fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+        fallbackModels: [],
         contents: clean,
         tools: searchTools,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        temperature: 0.2,
+        maxRetriesPerModel: 0,
+        fastFailOnToolError: true,
         systemInstruction:
-          'Provide accurate, up-to-date answers based on live Google Search or webpage context. Format cleanly for WhatsApp reading.',
+          `${BOT_IDENTITY_DIRECTIVE}\nToday is ${nowDate}. Provide accurate, verified answers based strictly on live Google Search or webpage context. Never fabricate dates, scores, prices, or links. Format cleanly for WhatsApp reading.`,
         contextTag: 'web-search',
         timeoutMs: 22000,
       });
     } catch {
-      // If search grounding hits quota rate-limit or error, gracefully answer using core generative intelligence
+      // If search grounding hits quota rate-limit or error, gracefully answer using reasoned generative intelligence
       resp = await callGeminiWithResilience({
         primaryModel: 'gemini-3.5-flash-lite',
         fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
         contents: clean,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        temperature: 0.2,
         systemInstruction:
-          'Provide accurate, up-to-date knowledge and helpful explanations. Format cleanly for WhatsApp reading.',
+          `${BOT_IDENTITY_DIRECTIVE}\nToday is ${nowDate}. Answer accurately using verified knowledge only. If the question requires live real-time prices, breaking news, or post-cutoff data you cannot confirm without live web search, say so clearly instead of guessing. Format cleanly for WhatsApp reading.`,
         contextTag: 'web-search-knowledge',
-        timeoutMs: 20000,
+        timeoutMs: 25000,
       });
     }
 
@@ -4188,9 +4829,23 @@ async function runOwnerAssistantChat(
     .map((c) => `${c.name}${c.phone ? ` (+${c.phone})` : ''}`)
     .join(', ');
 
+  const nowDate = new Date().toLocaleString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
   const systemInstruction = [
-    `You are ${runtime.config.botName}, the owner's personal WhatsApp AI assistant with full control over their WhatsApp account.`,
+    `You are ${runtime.config.botName} (X-Corp AI), created and developed by ${BOT_CREATOR_NAME}. You are the owner's personal WhatsApp AI assistant with full control over their WhatsApp account.`,
+    BOT_IDENTITY_DIRECTIVE,
+    `Current date & time: ${nowDate} (${new Date().toISOString()}).`,
     'You are chatting DIRECTLY with the account owner (NOT replying to an external contact).',
+    'ACCURACY & REASONING:',
+    '- Think through math, dates, logic, technical questions, and tool arguments carefully step-by-step before replying.',
+    '- Never guess or fabricate facts, numbers, message histories, or tool results. If live info is needed and web_search cannot retrieve it, clearly tell the owner instead of guessing.',
     'CAPABILITIES — You CAN do almost everything on WhatsApp and live web search:',
     '- Send messages, voice notes (as_voice_note=true), polls, locations, contact cards (vCards), and moving animated reaction GIFs to DMs or Groups.',
     '- Delete/unsend sent messages (delete_whatsapp_message), edit sent messages (edit_whatsapp_message), react with emojis (react_whatsapp_message), forward messages/media (forward_whatsapp_message), and archive/pin/mute/mark-unread chats (manage_whatsapp_chat).',
@@ -4225,8 +4880,11 @@ async function runOwnerAssistantChat(
         contents,
         systemInstruction,
         tools: [{ functionDeclarations: OWNER_ASSISTANT_TOOLS }],
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        temperature: 0.25,
         contextTag: 'owner-assistant',
-        timeoutMs: 25000,
+        timeoutMs: 28000,
+        onAudit: (ev) => recordAuditEvent(runtime, ev.category, 'owner-assistant', ev.summary, ev),
       });
 
       modelUsedOverall = respResult.modelUsed;
@@ -4746,22 +5404,36 @@ async function runOwnerAssistantChat(
 const REACTION_COMMAND_SET = new Set([
   'hug', 'pat', 'poke', 'dance', 'cry', 'wave', 'highfive', 'facepalm',
   'happy', 'sad', 'laugh', 'shy', 'clap', 'smile', 'wink', 'slap',
-  'cheer', 'salute', 'kiss', 'cuddle', 'blush', 'punch', 'shrug', 'gif',
+  'cheer', 'salute', 'kiss', 'cuddle', 'blush', 'punch', 'shrug', 'bye', 'thumbsup', 'gif',
 ]);
+
+function participantMatchesAnyJid(
+  participant: { id?: string; lid?: string; phoneNumber?: string },
+  candidateJids: string[]
+): boolean {
+  const normalizedCandidates = candidateJids.filter(Boolean).map((j) => jidNormalizedUser(j));
+  if (normalizedCandidates.length === 0) return false;
+  const pJids = [participant.id, participant.lid, participant.phoneNumber]
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .map((j) => jidNormalizedUser(j));
+  return pJids.some((pj) => normalizedCandidates.includes(pj));
+}
 
 async function checkSenderIsGroupAdmin(
   runtime: UserBotRuntime,
   sock: WASocket | null | undefined,
   groupJid: string,
-  senderJid: string
+  senderJids: string | string[]
 ): Promise<boolean> {
-  if (!sock || !groupJid.endsWith('@g.us') || !senderJid) return false;
+  const candidates = Array.isArray(senderJids) ? senderJids : [senderJids];
+  if (!sock || !groupJid.endsWith('@g.us') || candidates.every((c) => !c)) return false;
   try {
     const meta = await getCachedGroupMetadata(runtime, sock, groupJid);
-    const norm = jidNormalizedUser(senderJid);
     return Boolean(
       meta?.participants?.some(
-        (p) => (p.admin === 'admin' || p.admin === 'superadmin') && jidNormalizedUser(p.id) === norm
+        (p) =>
+          (p.admin === 'admin' || p.admin === 'superadmin') &&
+          participantMatchesAnyJid(p as { id?: string; lid?: string; phoneNumber?: string }, candidates)
       )
     );
   } catch {
@@ -4797,7 +5469,7 @@ async function runMenuCommand(
   if (!withoutPrefix) return { matched: false };
 
   const spaceIdx = withoutPrefix.indexOf(' ');
-  const cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
+  const rawCmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
   const arg = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
 
   const botMode = runtime.config.botMode || 'public';
@@ -4805,8 +5477,9 @@ async function runMenuCommand(
     return { matched: false };
   }
 
-  // Disabled commands / reactions enforcement
+  // Disabled commands / reactions & custom aliases enforcement
   const adv = runtime.advancedConfig;
+  const cmd = (adv.commandAliases?.[rawCmd] || rawCmd).toLowerCase();
   if (adv.disabledCommands?.includes(cmd)) {
     return {
       matched: true,
@@ -4844,8 +5517,9 @@ async function runMenuCommand(
   }
   if (configuredPerm === 'admin' && !ctx?.isOwnerSender) {
     const senderJid = ctx?.rawMsg?.key?.participant || ctx?.remoteJid || '';
+    const senderAlt = (ctx?.rawMsg?.key as { participantAlt?: string } | undefined)?.participantAlt || '';
     const isAdmin = ctx?.remoteJid?.endsWith('@g.us')
-      ? await checkSenderIsGroupAdmin(runtime, ctx?.sock, ctx.remoteJid, senderJid)
+      ? await checkSenderIsGroupAdmin(runtime, ctx?.sock, ctx.remoteJid, [senderJid, senderAlt])
       : false;
     if (!isAdmin) {
       return {
@@ -4855,6 +5529,10 @@ async function runMenuCommand(
       };
     }
   }
+
+  // Track per-command execution count
+  runtime.commandUsage[cmd] = (runtime.commandUsage[cmd] || 0) + 1;
+  saveRuntimeCache(runtime);
 
   // Call preparation commands (.call, .video, .confirmcall, .cancelcall)
   if (cmd === 'call' || cmd === 'video' || cmd === 'confirmcall' || cmd === 'cancelcall') {
@@ -5188,6 +5866,7 @@ async function runMenuCommand(
       matched: true,
       reply: [
         `⚡ *${runtime.config.botName} is Active*`,
+        `• Created by: *${BOT_CREATOR_NAME}*`,
         `• Bot: ${num}`,
         `• Mode: *${(runtime.config.botMode || 'public').toUpperCase()}*`,
         `• Prefix: *${prefix}*`,
@@ -5199,13 +5878,27 @@ async function runMenuCommand(
       reason: 'Command: alive',
     };
   }
+  if (cmd === 'creator' || cmd === 'about' || cmd === 'dev' || cmd === 'developer') {
+    return {
+      matched: true,
+      reply: [
+        `⚡ *${runtime.config.botName} (X-Corp AI)*`,
+        `• Created by: *${BOT_CREATOR_NAME}*`,
+        `• Engine: Multi-Model Gemini AI + Giphy + Baileys WhatsApp`,
+        `• Mode: *${(runtime.config.botMode || 'public').toUpperCase()}* | Commands: *${MENU_COMMANDS.length}*`,
+        `Type *${prefix}menu* to explore all AI, media, automation & game commands.`,
+      ].join('\n'),
+      reason: `Command: ${cmd}`,
+    };
+  }
   if (cmd === 'owner') {
     const num = runtime.phoneNumber ? `+${runtime.phoneNumber.replace(/^\+/, '')}` : 'Linked Account';
     return {
       matched: true,
       reply: [
-        `👑 *Bot Owner Info*`,
+        `👑 *Bot Owner & Creator Info*`,
         `• Bot Name: *${runtime.config.botName}*`,
+        `• Created by: *${BOT_CREATOR_NAME}*`,
         `• Linked Number: ${num}`,
         `• Account Name: ${runtime.accountName || 'Owner'}`,
         `• Access Mode: *${(runtime.config.botMode || 'public').toUpperCase()}*`,
@@ -5351,6 +6044,7 @@ async function runMenuCommand(
       matched: true,
       reply: [
         `*${runtime.config.botName} Status*`,
+        `• Created by: *${BOT_CREATOR_NAME}*`,
         `• Mode: *${(runtime.config.botMode || 'public').toUpperCase()}*`,
         `• Prefix: *${prefix}*`,
         `• Uptime: *${formatUptime(Date.now() - SERVER_STARTED_AT)}*`,
@@ -5620,41 +6314,247 @@ async function runMenuCommand(
     }
   }
 
-  // Text-to-Speech voice note (!tts)
-  if (cmd === 'tts') {
+  // Text-to-Speech voice note (!tts / !speak)
+  if (cmd === 'tts' || cmd === 'speak') {
     const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
     const quotedText = ctxInfo?.quotedMessage ? extractWhatsAppText({ message: ctxInfo.quotedMessage }).trim() : '';
     const ttsText = (arg || quotedText).trim();
     if (!ttsText) {
-      return { matched: true, reply: `Usage: *${prefix}tts Hello everyone!* (or reply to a text message with *${prefix}tts*)`, reason: 'Command: tts hint' };
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}${cmd} Hello everyone!* (or reply to a text message with *${prefix}${cmd}*)`,
+        reason: `Command: ${cmd} hint`,
+      };
     }
     if (!ctx?.sock || !ctx.remoteJid) {
-      return { matched: true, reply: `🔊 TTS ready: "${ttsText.slice(0, 120)}"`, reason: 'Command: tts' };
+      return { matched: true, reply: `🔊 TTS ready (${runtime.config.ttsLanguage || 'en'}): "${ttsText.slice(0, 120)}"`, reason: `Command: ${cmd}` };
     }
     try {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en&client=tw-ob&q=${encodeURIComponent(ttsText.slice(0, 200))}`;
-      const audioRes = await fetch(ttsUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      });
-      if (!audioRes.ok) throw new Error(`TTS service error (${audioRes.status})`);
-      const audioBuf = Buffer.from(await audioRes.arrayBuffer());
-      if (audioBuf.length < 100) throw new Error('Empty audio response');
+      ctx.onWillReply?.();
+      const synth = await synthesizeSpeechBuffer(ttsText, runtime.config.ttsLanguage || 'en');
       await sendMediaOrTextToJid(
         runtime,
         ctx.sock,
         ctx.remoteJid,
-        { audio: audioBuf, mimetype: 'audio/mpeg', ptt: true },
+        { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
         ctx.rawMsg
       );
       return {
         matched: true,
         reply: `Sent voice note for "${ttsText.slice(0, 50)}"`,
         alreadySentOnWhatsApp: true,
-        reason: 'Command: tts',
+        reason: `Command: ${cmd}`,
       };
     } catch (err) {
       return { matched: true, error: err instanceof Error ? err.message : 'Failed to generate voice audio.' };
     }
+  }
+
+  // Text-to-Sticker (!ttp <text>)
+  if (cmd === 'ttp' || cmd === 'textsticker') {
+    const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
+    const quotedText = ctxInfo?.quotedMessage ? extractWhatsAppText({ message: ctxInfo.quotedMessage }).trim() : '';
+    const stkText = (arg || quotedText).trim();
+    if (!stkText) {
+      return { matched: true, reply: `Usage: *${prefix}ttp Hello Boss!* (or reply to a text message)`, reason: 'Command: ttp hint' };
+    }
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: `🎨 Text sticker generated for "${stkText.slice(0, 40)}"`, reason: 'Command: ttp' };
+    }
+    try {
+      ctx.onWillReply?.();
+      const webpBuf = await createTextStickerWebp(stkText);
+      await sendMediaOrTextToJid(runtime, ctx.sock, ctx.remoteJid, { sticker: webpBuf }, ctx.rawMsg);
+      return {
+        matched: true,
+        reply: `Sent text sticker for "${stkText.slice(0, 40)}"`,
+        alreadySentOnWhatsApp: true,
+        reason: 'Command: ttp',
+      };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Failed to generate text sticker.' };
+    }
+  }
+
+  // Image Search (!img <query>)
+  if (cmd === 'img' || cmd === 'image') {
+    if (!arg) {
+      return { matched: true, reply: `Usage: *${prefix}img Golden Gate Bridge*`, reason: 'Command: img hint' };
+    }
+    try {
+      ctx?.onWillReply?.();
+      const found = await searchWikimediaImages(arg);
+      if (!found) {
+        return { matched: true, reply: `🖼️ No safe image match found for "${arg}". Try another search term.`, reason: 'Command: img (no match)' };
+      }
+      if (ctx?.sock && ctx.remoteJid) {
+        await sendMediaOrTextToJid(
+          runtime,
+          ctx.sock,
+          ctx.remoteJid,
+          { image: found.buffer, caption: `🖼️ *${found.title}*\nQuery: ${arg}` },
+          ctx.rawMsg
+        );
+        return { matched: true, reply: `Sent image for "${arg}"`, alreadySentOnWhatsApp: true, reason: 'Command: img' };
+      }
+      return { matched: true, reply: `🖼️ Found image *${found.title}* (${found.sourceUrl})`, reason: 'Command: img' };
+    } catch (err) {
+      return { matched: true, error: err instanceof Error ? err.message : 'Image search failed.' };
+    }
+  }
+
+  // Media File Inspection (!mediainfo)
+  if (cmd === 'mediainfo' || cmd === 'minfo') {
+    if (!ctx?.sock || !ctx.remoteJid) {
+      return { matched: true, reply: `Reply to any photo, audio, video, sticker, or document with *${prefix}mediainfo*.`, reason: 'Command: mediainfo hint' };
+    }
+    const ctxInfo = extractContextInfo(ctx.rawMsg?.message);
+    const quotedId = ctxInfo?.stanzaId;
+    const archived = quotedId ? runtime.messageArchive.get(quotedId) : undefined;
+    let buf: Buffer | null = null;
+    let mimeType = archived?.mimeType || 'application/octet-stream';
+    let mediaType: VaultMediaType = archived?.mediaType || 'document';
+    let fileNameHint: string | undefined;
+
+    const ownDesc = detectMediaDescriptor(ctx.rawMsg?.message);
+    if (ownDesc.mediaType !== 'text') {
+      buf = await downloadBaileysBuffer(ctx.sock, ctx.rawMsg!);
+      mimeType = ownDesc.mimeType;
+      mediaType = ownDesc.mediaType;
+      fileNameHint = unwrapMessageContent(ctx.rawMsg?.message)?.documentMessage?.fileName ?? undefined;
+    }
+    if (!buf && archived?.mediaId) {
+      const stored = readMediaBuffer(runtime.uid, archived.mediaId);
+      if (stored) {
+        buf = stored.buffer;
+        mimeType = stored.mimeType;
+        mediaType = stored.mediaType;
+      }
+    }
+    if (!buf && ctxInfo?.quotedMessage) {
+      const qDesc = detectMediaDescriptor(ctxInfo.quotedMessage);
+      if (qDesc.mediaType !== 'text') {
+        buf = await downloadBaileysBuffer(ctx.sock, {
+          key: { remoteJid: ctx.remoteJid, id: quotedId || makeId('mi') },
+          message: ctxInfo.quotedMessage,
+        } as WAMessage);
+        mimeType = qDesc.mimeType;
+        mediaType = qDesc.mediaType;
+        fileNameHint = unwrapMessageContent(ctxInfo.quotedMessage)?.documentMessage?.fileName ?? undefined;
+      }
+    }
+    if (!buf) {
+      return { matched: true, reply: `Reply to an image, audio, video, sticker, or document with *${prefix}mediainfo*.`, reason: 'Command: mediainfo (no media)' };
+    }
+    const infoReport = await probeMediaBufferInfo(buf, mimeType, mediaType, fileNameHint);
+    return { matched: true, reply: infoReport, reason: 'Command: mediainfo' };
+  }
+
+  // Persisted Scheduled Message (!schedule 30m John | Hello!)
+  if (cmd === 'schedule') {
+    const sep = arg.indexOf('|');
+    if (sep === -1) {
+      return {
+        matched: true,
+        reply: `Usage: *${prefix}schedule 30m John | Good morning!* or *${prefix}schedule 2026-12-25 09:00 Family | Merry Christmas!*`,
+        reason: 'Command: schedule hint',
+      };
+    }
+    const left = arg.slice(0, sep).trim();
+    const msgBody = arg.slice(sep + 1).trim();
+    let sendAtMs: number | null = null;
+    let targetQuery = '';
+
+    const relMatch = left.match(/^(\d+)\s*(m|min|mins|h|hr|hrs|d|day|days)\s+(.+)$/i);
+    if (relMatch) {
+      const amt = Number(relMatch[1]);
+      const unit = relMatch[2].toLowerCase();
+      const mult = unit.startsWith('d') ? 86400000 : unit.startsWith('h') ? 3600000 : 60000;
+      sendAtMs = Date.now() + Math.max(60000, amt * mult);
+      targetQuery = relMatch[3].trim();
+    } else {
+      const isoMatch = left.match(/^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2})?)\s+(.+)$/);
+      if (isoMatch) {
+        const parsed = Date.parse(isoMatch[1]);
+        if (Number.isFinite(parsed)) {
+          sendAtMs = parsed;
+          targetQuery = isoMatch[2].trim();
+        }
+      }
+    }
+    if (!sendAtMs || !targetQuery || !msgBody) {
+      return {
+        matched: true,
+        reply: `Could not parse schedule time. Example: *${prefix}schedule 45m Mary | Don't forget our call!*`,
+        reason: 'Command: schedule hint',
+      };
+    }
+    const resolvedTarget =
+      targetQuery.toLowerCase() === 'here' || targetQuery.toLowerCase() === 'me'
+        ? ctx?.remoteJid || targetQuery
+        : targetQuery;
+    const task: ScheduledTask = {
+      id: makeId('sch'),
+      targetJid: resolvedTarget,
+      targetLabel: targetQuery,
+      message: msgBody,
+      sendAt: new Date(sendAtMs).toISOString(),
+      repeat: 'none',
+      enabled: true,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    runtime.scheduledTasks = [...runtime.scheduledTasks, task].slice(-100);
+    recordAuditEvent(runtime, 'admin', 'command:schedule', `Scheduled message to ${targetQuery} for ${task.sendAt}`);
+    saveRuntimeCache(runtime);
+    return {
+      matched: true,
+      reply: `🗓️ *Scheduled Message Saved*\n• Target: *${targetQuery}*\n• Time: *${new Date(sendAtMs).toLocaleString()}*\n• Message: "${msgBody.slice(0, 120)}"`,
+      reason: 'Command: schedule',
+    };
+  }
+
+  // Whitelist / Blacklist Contacts from Auto-Reply (!whitelist / !blacklist)
+  if (cmd === 'whitelist' || cmd === 'blacklist') {
+    const query = arg.trim();
+    const targetDigits = normalizePhone(query) || (!ctx?.remoteJid?.endsWith('@g.us') ? normalizePhone(ctx?.remoteJid?.split('@')[0]) : '');
+    const targetName = query && !/^\+?\d+$/.test(query) ? query : senderName;
+    if (!targetDigits && !query) {
+      return { matched: true, reply: `Usage: *${prefix}${cmd} 2348012345678* or *${prefix}${cmd} John*`, reason: `Command: ${cmd} hint` };
+    }
+    const isBlock = cmd === 'blacklist';
+    const idx = runtime.contacts.findIndex(
+      (c) =>
+        (targetDigits && normalizePhone(c.phone) === targetDigits) ||
+        (targetName && c.name.toLowerCase() === targetName.toLowerCase())
+    );
+    if (idx !== -1) {
+      runtime.contacts[idx] = {
+        ...runtime.contacts[idx],
+        enabled: !isBlock,
+        blocked: isBlock,
+      };
+    } else {
+      runtime.contacts.push({
+        id: makeId('ct'),
+        name: targetName || `+${targetDigits}`,
+        phone: targetDigits || undefined,
+        relationship: isBlock ? 'Excluded' : 'Whitelisted',
+        customInstruction: '',
+        enabled: !isBlock,
+        blocked: isBlock,
+        messageCount: 0,
+      });
+    }
+    recordAuditEvent(runtime, 'admin', `command:${cmd}`, `${isBlock ? 'Blacklisted' : 'Whitelisted'} ${targetName || targetDigits}`);
+    saveRuntimeCache(runtime);
+    return {
+      matched: true,
+      reply: isBlock
+        ? `🚫 *${targetName || targetDigits}* added to Auto-Reply Blacklist.`
+        : `✅ *${targetName || targetDigits}* added to Auto-Reply Whitelist.`,
+      reason: `Command: ${cmd}`,
+    };
   }
 
   // Group & Shield commands
@@ -5671,6 +6571,9 @@ async function runMenuCommand(
     'unlock',
     'groupname',
     'groupdesc',
+    'setrules',
+    'rules',
+    'groupsummary',
     'promote',
     'demote',
     'kick',
@@ -5701,6 +6604,92 @@ async function runMenuCommand(
         reply: `🛡️ Group Anti-Link is now *${enable ? 'ON' : 'OFF'}*. WhatsApp group invite links posted by non-admins will be ${enable ? 'removed automatically' : 'allowed'}.`,
         reason: `Command: antilink ${enable}`,
       };
+    }
+
+    if (cmd === 'setrules') {
+      if (!arg) {
+        return { matched: true, reply: `Usage: *${prefix}setrules 1. Be respectful. 2. No spam links.*`, reason: 'Command: setrules hint' };
+      }
+      const existing = runtime.groupConfigs.get(groupJid);
+      const subject = existing?.subject || (await getCachedGroupMetadata(runtime, sock, groupJid))?.subject || groupJid;
+      runtime.groupConfigs.set(groupJid, {
+        id: existing?.id || groupJid.replace(/[^a-zA-Z0-9_-]/g, '_'),
+        groupJid,
+        subject,
+        status: existing?.status ?? 'allowed',
+        replyTrigger: existing?.replyTrigger ?? 'mention',
+        customInstruction: existing?.customInstruction ?? '',
+        enabled: existing?.enabled ?? true,
+        welcomeEnabled: existing?.welcomeEnabled ?? false,
+        welcomeMessage: existing?.welcomeMessage ?? 'Welcome {{user}} to {{group}}!',
+        goodbyeEnabled: existing?.goodbyeEnabled ?? false,
+        goodbyeMessage: existing?.goodbyeMessage ?? 'Goodbye {{user}}, we will miss you in {{group}}.',
+        antiLinkEnabled: existing?.antiLinkEnabled ?? false,
+        antiSpamEnabled: existing?.antiSpamEnabled ?? false,
+        personality: existing?.personality ?? '',
+        language: existing?.language ?? '',
+        groupRules: arg,
+        messageCount: existing?.messageCount ?? 0,
+        replyCount: existing?.replyCount ?? 0,
+        lastActiveAt: new Date().toISOString(),
+      });
+      recordAuditEvent(runtime, 'admin', 'command:setrules', `Updated group rules for ${subject}`);
+      saveRuntimeCache(runtime);
+      return {
+        matched: true,
+        reply: `📜 *Group Rules Updated for ${subject}:*\n${arg}`,
+        reason: 'Command: setrules',
+      };
+    }
+
+    if (cmd === 'rules') {
+      const existing = runtime.groupConfigs.get(groupJid);
+      const savedRules = existing?.groupRules?.trim();
+      if (savedRules) {
+        return {
+          matched: true,
+          reply: `📜 *Group Rules (${existing?.subject || 'Group'}):*\n${savedRules}`,
+          reason: 'Command: rules',
+        };
+      }
+      const meta = await getCachedGroupMetadata(runtime, sock, groupJid);
+      if (meta?.desc?.trim()) {
+        return {
+          matched: true,
+          reply: `📜 *Group Description / Rules (${meta.subject}):*\n${meta.desc.trim().slice(0, 800)}`,
+          reason: 'Command: rules',
+        };
+      }
+      return {
+        matched: true,
+        reply: `📜 No rules configured yet for this group. Admins/owner can set them with *${prefix}setrules ...*.`,
+        reason: 'Command: rules',
+      };
+    }
+
+    if (cmd === 'groupsummary') {
+      const archived = Array.from(runtime.messageArchive.values())
+        .filter((m) => m.remoteJid === groupJid && (m.textContent || m.caption))
+        .slice(-25);
+      if (archived.length === 0) {
+        return { matched: true, reply: '📭 No recent archived messages in this group yet to summarize.', reason: 'Command: groupsummary' };
+      }
+      const transcript = archived
+        .map((m) => `${m.senderName}: ${(m.textContent || m.caption || '').slice(0, 180)}`)
+        .join('\n');
+      if (!process.env.GEMINI_API_KEY) {
+        return { matched: true, reply: `📋 *Recent Group Messages (${archived.length}):*\n${transcript.slice(0, 1200)}`, reason: 'Command: groupsummary' };
+      }
+      ctx?.onWillReply?.();
+      const resp = await callGeminiWithResilience({
+        primaryModel: 'gemini-3.5-flash-lite',
+        fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
+        contents: `Summarize this recent WhatsApp group discussion into 3-5 clear bullet points (key topics, questions, and decisions):\n\n${transcript}`,
+        contextTag: 'cmd:groupsummary',
+        timeoutMs: 22000,
+        onAudit: (ev) => recordAuditEvent(runtime, ev.category, 'cmd:groupsummary', ev.summary, ev),
+      });
+      return { matched: true, reply: `📋 *Group Summary (${archived.length} messages):*\n${resp.text.trim()}`, reason: 'Command: groupsummary' };
     }
 
     try {
@@ -6182,6 +7171,7 @@ async function runMenuCommand(
     if (funRes.matched) {
       if (funRes.gameStarted) {
         runtime.stats.totalGamesPlayed += 1;
+        bumpDailyMetric(runtime, 'games');
         saveRuntimeCache(runtime);
       }
       if (funRes.gifTag && ctx?.sock && ctx.remoteJid && funRes.reply) {
@@ -6218,6 +7208,8 @@ async function runMenuCommand(
     facepalm: '🤦 facepalms at',
     shrug: '🤷 shrugs at',
     clap: '👏 claps proudly for',
+    bye: '👋 waves goodbye to',
+    thumbsup: '👍 gives a big thumbs up to',
   };
 
   if (REACTION_VERBS[cmd]) {
@@ -6265,6 +7257,7 @@ async function runMenuCommand(
     const bot = choices[Math.floor(Math.random() * choices.length)];
     let outcome = "It's a tie!";
     let gifTag = 'shrug';
+    let rpsResult: 'win' | 'loss' | 'tie' = 'tie';
     if (
       (player === 'rock' && bot === 'scissors') ||
       (player === 'paper' && bot === 'rock') ||
@@ -6272,10 +7265,20 @@ async function runMenuCommand(
     ) {
       outcome = 'You win!';
       gifTag = 'celebrate';
+      rpsResult = 'win';
     } else if (player !== bot) {
       outcome = 'Bot wins!';
       gifTag = 'smug';
+      rpsResult = 'loss';
     }
+    recordPlayerGameScore(
+      runtime.uid,
+      senderId,
+      senderName,
+      rpsResult === 'win' ? 10 : rpsResult === 'tie' ? 3 : 0,
+      rpsResult === 'win'
+    );
+    bumpDailyMetric(runtime, 'games');
     const emoji: Record<string, string> = { rock: '🪨', paper: '📄', scissors: '✂️' };
     const text = `${emoji[player]} vs ${emoji[bot]} — *${outcome}*`;
     if (ctx?.sock && ctx.remoteJid) {
@@ -6573,15 +7576,15 @@ async function runMenuCommand(
     };
   }
 
-  // Multimodal Analyze / Read command (!analyze, !read, !transcribe)
-  if (cmd === 'analyze' || cmd === 'read' || cmd === 'describe' || cmd === 'transcribe') {
+  // Multimodal Analyze / Read / Extract command (!analyze, !read, !extract, !transcribe)
+  if (cmd === 'analyze' || cmd === 'read' || cmd === 'describe' || cmd === 'transcribe' || cmd === 'extract') {
     ctx?.onWillReply?.();
     const res = await inspectAndReadChatMediaAction(runtime, ctx?.sock, {
       prompt:
         arg ||
         (cmd === 'transcribe'
           ? 'Transcribe this audio/voice note word-for-word, then give a brief summary.'
-          : cmd === 'read'
+          : cmd === 'read' || cmd === 'extract'
             ? 'Read and extract all visible text or document contents accurately, then summarize clearly.'
             : undefined),
       ctx,
@@ -6589,7 +7592,7 @@ async function runMenuCommand(
     if (!res.ok) {
       return {
         matched: true,
-        reply: `${res.summary} (Reply to any image, sticker, voice note, video, or document with *${prefix}${cmd}*.)`,
+        reply: `${res.summary} (Reply to any image, sticker, voice note, video, or PDF/Word/Excel/PPTX document with *${prefix}${cmd}*.)`,
         reason: `Command: ${cmd}`,
       };
     }
@@ -6613,6 +7616,8 @@ async function runMenuCommand(
     'translate',
     'summarize',
     'define',
+    'explain',
+    'rewrite',
     'ai',
     'ask',
     'gemini',
@@ -6632,6 +7637,19 @@ async function runMenuCommand(
     'advice',
     'pickup',
     'trivia',
+  ]);
+
+  const FACTUAL_ANALYTICAL_COMMANDS = new Set([
+    'translate',
+    'summarize',
+    'define',
+    'explain',
+    'rewrite',
+    'ai',
+    'ask',
+    'gemini',
+    'claude',
+    'aio',
   ]);
 
   if (aiCommands.has(cmd)) {
@@ -6663,19 +7681,20 @@ async function runMenuCommand(
       : '';
 
     const variationSeed = makeId('var');
+    const isFactualCmd = FACTUAL_ANALYTICAL_COMMANDS.has(cmd);
     let prompt = '';
     if (cmd === 'joke') {
       prompt = `Tell one completely fresh, clever, clean joke suitable for WhatsApp (theme seed: ${variationSeed}). Output only the joke.`;
     } else if (cmd === 'dadjoke') {
       prompt = `Tell one classic, groan-worthy, wholesome dad joke (variation: ${variationSeed}). Output only the joke.`;
     } else if (cmd === 'fact') {
-      prompt = `Share one surprising, lesser-known, accurate fun fact in 1-2 sentences (variation: ${variationSeed}).`;
+      prompt = `Share one surprising, lesser-known, 100% factually verified fun fact in 1-2 sentences (variation: ${variationSeed}).`;
     } else if (cmd === 'quote') {
-      prompt = `Share one memorable, thoughtful quote (with author if real) that feels fresh and inspiring (variation: ${variationSeed}).`;
+      prompt = `Share one memorable, thoughtful quote (with exact real author) that feels fresh and inspiring (variation: ${variationSeed}).`;
     } else if (cmd === 'motivation') {
       prompt = `Write one punchy, grounded motivational boost for someone working hard today in 1-2 sentences (variation: ${variationSeed}).`;
     } else if (cmd === 'riddle') {
-      prompt = `Write one clever original brain-teaser riddle and put the answer after two blank lines (variation: ${variationSeed}).`;
+      prompt = `Write one clever brain-teaser riddle with an airtight logical answer, and put the answer after two blank lines (variation: ${variationSeed}).`;
     } else if (cmd === 'roast') {
       const target = arg || senderName;
       prompt = `Write a short, lighthearted, friendly roast for "${target}" in 1-2 sentences. Keep it playful and kind-hearted (variation: ${variationSeed}).`;
@@ -6689,12 +7708,13 @@ async function runMenuCommand(
     } else if (cmd === 'story') {
       prompt = `Write an engaging 3-4 sentence micro-story${arg ? ` about "${arg}"` : ''} with a clever twist (variation: ${variationSeed}).`;
     } else if (cmd === 'trivia') {
-      prompt = `Write one fun multiple-choice or quick trivia question and include the answer below after a blank line (variation: ${variationSeed}).`;
+      prompt = `Write one accurate multiple-choice or quick trivia question and include the verified correct answer below after a blank line (variation: ${variationSeed}).`;
     } else if (cmd === 'define') {
-      if (!arg) {
+      const targetWord = arg || quotedText;
+      if (!targetWord) {
         return { matched: true, reply: `Usage: *${prefix}define serendipity*`, reason: 'Command: define hint' };
       }
-      prompt = `Define "${arg}" simply: part of speech, clear 1-sentence meaning, and 1 natural example sentence.`;
+      prompt = `Define "${targetWord}" accurately: part of speech, clear 1-2 sentence definition, and 1 natural example sentence.`;
     } else if (cmd === 'translate') {
       const words = arg.split(/\s+/).filter(Boolean);
       const targetLang = words[0];
@@ -6706,13 +7726,16 @@ async function runMenuCommand(
           reason: 'Command: translate hint',
         };
       }
-      prompt = `Translate the following text naturally into ${targetLang}. Output the translation cleanly:\n\n${bodyText}`;
+      prompt = `Translate the following text accurately and naturally into ${targetLang}. Preserve the exact meaning without adding commentary:\n\n${bodyText}`;
     } else if (cmd === 'summarize') {
       const recentChat = (runtime.memory[ctx?.threadKey ?? senderName] ?? [])
         .slice(-12)
         .map((m) => `${m.role === 'contact' ? senderName : 'You'}: ${m.text}`)
         .join('\n');
-      const sourceText = arg || quotedText || recentChat;
+      const sourceText =
+        arg && quotedText
+          ? `Instruction: ${arg}\n\nQuoted text:\n${quotedText}`
+          : arg || quotedText || recentChat;
       if (!sourceText) {
         return {
           matched: true,
@@ -6720,9 +7743,36 @@ async function runMenuCommand(
           reason: 'Command: summarize hint',
         };
       }
-      prompt = `Summarize this concisely in 2-4 bullet points for WhatsApp:\n\n${sourceText}`;
+      prompt = `Summarize this accurately in 2-5 concise bullet points for WhatsApp without omitting key facts:\n\n${sourceText}`;
+    } else if (cmd === 'rewrite') {
+      const targetText =
+        arg && quotedText ? `Instruction: ${arg}\n\nOriginal text:\n${quotedText}` : arg || quotedText;
+      if (!targetText) {
+        return {
+          matched: true,
+          reply: `Usage: *${prefix}rewrite <text>* or reply to a message with *${prefix}rewrite make it polite*`,
+          reason: 'Command: rewrite hint',
+        };
+      }
+      prompt = `Rewrite/polish this message cleanly so it sounds natural, clear, and well-written while preserving the exact intent. Output the improved text:\n\n${targetText}`;
+    } else if (cmd === 'explain') {
+      const topic =
+        arg && quotedText
+          ? `Quoted message:\n"""\n${quotedText}\n"""\n\nExplain request: ${arg}`
+          : arg || quotedText;
+      if (!topic) {
+        return {
+          matched: true,
+          reply: `Usage: *${prefix}explain <topic>* (or reply to any message with *${prefix}explain*)`,
+          reason: 'Command: explain hint',
+        };
+      }
+      prompt = `Explain the following clearly, accurately, and step-by-step in plain language suitable for WhatsApp:\n\n${topic}`;
     } else {
-      const question = arg || quotedText;
+      const question =
+        arg && quotedText
+          ? `Quoted message:\n"""\n${quotedText}\n"""\n\nQuestion: ${arg}`
+          : arg || quotedText;
       if (!question) {
         return {
           matched: true,
@@ -6733,13 +7783,31 @@ async function runMenuCommand(
       prompt = question;
     }
 
-    const antiRepeat = getRecentRepliesHint(runtime, `cmd:${cmd}`);
-    const systemInstruction = [
-      'You are a witty, helpful WhatsApp bot responding to a menu command. Keep answers concise, natural, and plain-formatted for WhatsApp.',
-      antiRepeat,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const antiRepeat = isFactualCmd ? '' : getRecentRepliesHint(runtime, `cmd:${cmd}`);
+    const nowDate = new Date().toLocaleDateString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    const systemInstruction = isFactualCmd
+      ? [
+          `You are ${runtime.config.botName || 'X-Corp AI'} (X-Corp AI), created by ${BOT_CREATOR_NAME}.`,
+          BOT_IDENTITY_DIRECTIVE,
+          `Today's date: ${nowDate} (${new Date().toISOString().slice(0, 10)}).`,
+          'ACCURACY RULES (MANDATORY):',
+          '- Think carefully and double-check all math, logic, dates, grammar, and factual claims before answering.',
+          '- Give direct, clear, accurate answers formatted cleanly for WhatsApp (no bloated filler or "witty" guesses).',
+          '- Never fabricate facts, statistics, quotes, URLs, or live real-time data. If a question asks for live scores, real-time prices, or post-cutoff current events that require live web lookup, state honestly that you cannot confirm live data without web search and recommend using !search, !weather, !crypto, or !currency.',
+        ].join('\n\n')
+      : [
+          `You are ${runtime.config.botName || 'X-Corp AI'} (X-Corp AI), created by ${BOT_CREATOR_NAME}.`,
+          BOT_IDENTITY_DIRECTIVE,
+          'Keep answers concise, engaging, accurate, and plain-formatted for WhatsApp.',
+          antiRepeat,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
 
     ctx?.onWillReply?.();
     try {
@@ -6748,8 +7816,11 @@ async function runMenuCommand(
         fallbackModels: ['gemini-4-hydrogen', 'gemini-3.5-flash'],
         contents: prompt,
         systemInstruction,
+        thinkingLevel: isFactualCmd ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+        temperature: isFactualCmd ? 0.25 : 0.75,
         contextTag: `cmd:${cmd}`,
-        timeoutMs: 20000,
+        timeoutMs: 28000,
+        onAudit: (ev) => recordAuditEvent(runtime, ev.category, `cmd:${cmd}`, ev.summary, ev),
       });
       const text = resp.text.trim();
       if (!text) throw new Error('Empty AI response.');
@@ -6929,7 +8000,7 @@ async function generateAutoReplyForRuntime(
       skipped: false,
       reason: assistantRes.reason || assistantRes.error || 'Owner Assistant',
       engine: 'gemini-3.5-flash-lite',
-      status: 'replied',
+      status: assistantRes.error ? 'error' : 'replied',
       latencyMs,
       error: assistantRes.error,
     };
@@ -6959,6 +8030,17 @@ async function generateAutoReplyForRuntime(
         latencyMs: Date.now() - startMs,
       };
     }
+  }
+
+  if (isWithinQuietHours(runtime.config)) {
+    return {
+      reply: null,
+      skipped: true,
+      reason: `Quiet Hours active (${runtime.config.quietHoursStart || '23:00'}–${runtime.config.quietHoursEnd || '07:00'})`,
+      engine: 'policy',
+      status: 'skipped',
+      latencyMs: Date.now() - startMs,
+    };
   }
 
   // 3. Group & Private chat rules
@@ -7147,8 +8229,12 @@ async function generateAutoReplyForRuntime(
 
   params.ctx?.onWillReply?.();
 
-  const selectedModel: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' =
-    runtime.config.aiModel === 'gemini-4-hydrogen' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+  const selectedModel: 'gemini-3.5-flash-lite' | 'gemini-3.5-flash' | 'gemini-4-hydrogen' =
+    runtime.config.aiModel === 'gemini-4-hydrogen'
+      ? 'gemini-4-hydrogen'
+      : runtime.config.aiModel === 'gemini-3.5-flash'
+        ? 'gemini-3.5-flash'
+        : 'gemini-3.5-flash-lite';
 
   try {
     const hintMatches = activeRules.filter((r) => r.mode === 'ai_hint' && matchesRule(cleanMsg, r));
@@ -7161,14 +8247,33 @@ async function generateAutoReplyForRuntime(
       TONE_DESCRIPTIONS[runtime.config.tone] ??
       TONE_DESCRIPTIONS.casual;
 
+    const replyCtxInfo = extractContextInfo(params.ctx?.rawMsg?.message);
+    const quotedText = replyCtxInfo?.quotedMessage
+      ? extractWhatsAppText({ message: replyCtxInfo.quotedMessage }).trim()
+      : '';
+    const quotedMediaDesc =
+      !quotedText && replyCtxInfo?.quotedMessage
+        ? detectMediaDescriptor(replyCtxInfo.quotedMessage)
+        : null;
+    const quotedContextLine = quotedText
+      ? quotedText.slice(0, 400)
+      : quotedMediaDesc && quotedMediaDesc.mediaType !== 'text'
+        ? `[${quotedMediaDesc.mediaType}${quotedMediaDesc.caption ? `: ${quotedMediaDesc.caption}` : ''}]`
+        : '';
+
+    const needsDeepReasoning = isAnalyticalOrFactualQuery(`${quotedContextLine} ${cleanMsg}`);
+
     const lengthMode = runtime.config.responseLength || 'balanced';
     const baseMaxWords = matchedContact?.maxWords || runtime.config.maxWords || 45;
-    const effectiveMaxWords =
+    const rawMaxWords =
       lengthMode === 'short'
-        ? Math.min(20, baseMaxWords)
+        ? Math.min(25, baseMaxWords)
         : lengthMode === 'detailed'
-          ? Math.max(110, baseMaxWords)
+          ? Math.max(120, baseMaxWords)
           : baseMaxWords;
+    // Do not chop off factual/analytical answers mid-thought
+    const effectiveMaxWords =
+      needsDeepReasoning && lengthMode !== 'short' ? Math.max(95, rawMaxWords) : rawMaxWords;
 
     const emojiMode = runtime.config.emojiLevel || 'balanced';
     const emojiRule =
@@ -7181,14 +8286,33 @@ async function generateAutoReplyForRuntime(
     const senderLabel = matchedContact?.name ?? params.contactName;
     const threadKey = canonicalThreadKey(params.ctx?.threadKey || cleanPhone || senderLabel);
     const antiRepeat = getRecentRepliesHint(runtime, threadKey);
+    const effectiveLanguage = (
+      (params.isGroup ? groupConfig?.language : matchedContact?.language) ||
+      runtime.config.defaultLanguage ||
+      'auto'
+    ).trim();
+
+    const nowDate = new Date().toLocaleString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
     const systemParts: string[] = [
-      `Assistant identity: ${runtime.config.botName}.`,
+      `Assistant identity: ${runtime.config.botName || 'X-Corp AI'} (X-Corp AI), created by ${BOT_CREATOR_NAME}.`,
+      BOT_IDENTITY_DIRECTIVE,
       runtime.config.systemPrompt,
       `Personality & Language Style: ${personalityGuidance}`,
+      effectiveLanguage && effectiveLanguage !== 'auto'
+        ? `Reply language: ALWAYS write your reply naturally in ${effectiveLanguage}.`
+        : 'Reply language: Match the language of the incoming message naturally (or user context).',
       `Emoji preference: ${emojiRule}`,
-      `Current time: ${new Date().toLocaleString()}`,
-      `Target length: Keep reply concise and under ${effectiveMaxWords} words. Output ONLY the WhatsApp reply text (no quotes or markdown headers).`,
+      `Current date & time: ${nowDate} (${new Date().toISOString().slice(0, 10)})`,
+      'ACCURACY & HONESTY (MANDATORY): Think carefully before replying. Double-check any math, logic, dates, or factual claims silently first. NEVER guess, bluff, or invent unknown private plans, prices, locations, schedules, or promises on behalf of the owner. If you are not sure about a private detail or live external fact not present in Verified Facts or this chat, be honest and say you will check or ask for clarification instead of giving a wrong answer.',
+      `Target length: Keep reply natural and concise (around or under ${effectiveMaxWords} words). Output ONLY the WhatsApp reply text (no quotes or markdown headers).`,
       'CRITICAL ISOLATION: Stay strictly focused on THIS single conversation only. Never mention or carry over topics, names, or promises from any other chat.',
       `Current chat partner: ${senderLabel}${params.isGroup && groupConfig ? ` (in group "${groupConfig.subject}")` : ''}.`,
     ];
@@ -7197,6 +8321,7 @@ async function generateAutoReplyForRuntime(
     if (matchedContact?.relationship) systemParts.push(`Relationship: ${matchedContact.relationship}.`);
     if (matchedContact?.customInstruction) systemParts.push(`Contact instruction: ${matchedContact.customInstruction}`);
     if (groupConfig?.customInstruction) systemParts.push(`Group instruction: ${groupConfig.customInstruction}`);
+    if (groupConfig?.groupRules?.trim()) systemParts.push(`Group rules (enforce or reference when relevant): ${groupConfig.groupRules.trim()}`);
     if (hintMatches.length > 0) {
       systemParts.push(
         'Verified facts:\n' + hintMatches.map((h) => `- ${h.name}: ${h.responseTemplate}`).join('\n')
@@ -7205,26 +8330,40 @@ async function generateAutoReplyForRuntime(
 
     const historyTurns = runtime.config.useConversationMemory
       ? (runtime.memory[threadKey] ?? [])
-          .slice(-8)
-          .map((m) => `${m.role === 'contact' ? senderLabel : 'You'}: ${m.text.slice(0, 260)}`)
+          .filter((m) => !m.text.startsWith('⚠️') && !m.text.startsWith('Hello! I am currently away from my phone'))
+          .slice(-12)
+          .map((m) => `${m.role === 'contact' ? senderLabel : 'You'}: ${m.text.slice(0, 400)}`)
       : [];
+
+    const quotedBlock = quotedContextLine
+      ? `[Replying to earlier message: "${quotedContextLine}"]\n`
+      : '';
 
     const promptContent =
       historyTurns.length > 0
-        ? `Recent chat with ${senderLabel}:\n${historyTurns.join('\n')}\n\nLatest from ${senderLabel}: ${cleanMsg}\n\nReply:`
-        : `Incoming from ${senderLabel}: ${cleanMsg}\n\nReply:`;
+        ? `Recent chat with ${senderLabel}:\n${historyTurns.join('\n')}\n\n${quotedBlock}Latest from ${senderLabel}: ${cleanMsg}\n\nReply:`
+        : `${quotedBlock}Incoming from ${senderLabel}: ${cleanMsg}\n\nReply:`;
 
-    const fallbackModel =
-      selectedModel === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+    const allModels: Array<'gemini-3.5-flash-lite' | 'gemini-3.5-flash' | 'gemini-4-hydrogen'> = [
+      'gemini-3.5-flash-lite',
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash',
+    ];
+    const fallbackModels = allModels.filter((m) => m !== selectedModel);
+
+    const configuredTemp = typeof runtime.config.aiTemperature === 'number' ? runtime.config.aiTemperature : 0.7;
+    const effectiveTemp = needsDeepReasoning ? Math.min(configuredTemp, 0.35) : configuredTemp;
 
     const resp = await callGeminiWithResilience({
       primaryModel: selectedModel,
-      fallbackModels: [fallbackModel, 'gemini-3.5-flash'],
+      fallbackModels,
       contents: promptContent,
       systemInstruction: systemParts.join('\n\n'),
-      temperature: runtime.config.aiTemperature,
+      thinkingLevel: needsDeepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+      temperature: effectiveTemp,
       contextTag: 'auto-reply',
-      timeoutMs: 25000,
+      timeoutMs: 28000,
+      onAudit: (ev) => recordAuditEvent(runtime, ev.category, 'auto-reply', ev.summary, ev),
     });
 
     const generated = resp.text.trim();
@@ -7237,9 +8376,26 @@ async function generateAutoReplyForRuntime(
     }
     if (groupConfig) groupConfig.replyCount = (groupConfig.replyCount || 0) + 1;
 
-    const finalReply = formatFinalReply(generated, { ...runtime.config, maxWords: effectiveMaxWords });
+    let replyText = generated;
+    if (!params.isGroup && runtime.config.autoGreetingEnabled && runtime.config.autoGreetingText?.trim()) {
+      const lastGreet = runtime.greetedChats.get(chatJid) ?? 0;
+      if (Date.now() - lastGreet > 86400000) {
+        runtime.greetedChats.set(chatJid, Date.now());
+        if (runtime.greetedChats.size > 500) {
+          const oldest = runtime.greetedChats.keys().next().value;
+          if (oldest) runtime.greetedChats.delete(oldest);
+        }
+        replyText = `${runtime.config.autoGreetingText.trim()}\n\n${replyText}`;
+      }
+    }
+
+    const finalReply = formatFinalReply(replyText, { ...runtime.config, maxWords: effectiveMaxWords });
     const modelEngine: ActivityLogEntry['engine'] =
-      resp.modelUsed === 'gemini-4-hydrogen' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+      resp.modelUsed === 'gemini-4-hydrogen'
+        ? 'gemini-4-hydrogen'
+        : resp.modelUsed === 'gemini-3.5-flash'
+          ? 'gemini-3.5-flash'
+          : 'gemini-3.5-flash-lite';
 
     const reasonLabel = resp.switchedFallback
       ? `Fallback to ${resp.modelUsed} (${effectivePersonality}, ${resp.retries} retries)`
@@ -7258,7 +8414,17 @@ async function generateAutoReplyForRuntime(
   } catch (err) {
     const readable = formatReadableAiError(err);
     recordRuntimeError(runtime, 'gemini-ai', readable);
-    // Graceful fallback auto-reply so the sender receives an answer rather than dead silence
+    if (params.source === 'app') {
+      return {
+        reply: null,
+        skipped: false,
+        reason: readable,
+        engine: selectedModel,
+        status: 'error',
+        latencyMs: Date.now() - startMs,
+        error: readable,
+      };
+    }
     const fallbackAway = formatFinalReply(
       "Hello! I am currently away from my phone, but I've received your message and will reply as soon as possible.",
       runtime.config
@@ -7266,7 +8432,7 @@ async function generateAutoReplyForRuntime(
     return {
       reply: fallbackAway,
       skipped: false,
-      reason: `Failover auto-reply (${readable})`,
+      reason: `Failover notice (${readable})`,
       engine: selectedModel,
       status: 'replied',
       latencyMs: Date.now() - startMs,
@@ -7307,6 +8473,11 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
         statusPrivacyContacts: runtime.statusPrivacyContacts,
         stats: runtime.stats,
         recentErrors: runtime.recentErrors.slice(0, 30),
+        scheduledTasks: runtime.scheduledTasks.slice(-100),
+        auditEvents: runtime.auditEvents.slice(0, 150),
+        commandUsage: runtime.commandUsage,
+        dailyMetrics: runtime.dailyMetrics,
+        leaderboard: getLeaderboardForUid(runtime.uid, 100),
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
     } catch {
@@ -7334,6 +8505,11 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       statusPrivacyContacts?: string[];
       stats?: UserBotRuntime['stats'];
       recentErrors?: ErrorNotificationItem[];
+      scheduledTasks?: ScheduledTask[];
+      auditEvents?: AuditEventEntry[];
+      commandUsage?: Record<string, number>;
+      dailyMetrics?: UserBotRuntime['dailyMetrics'];
+      leaderboard?: LeaderboardEntry[];
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
     if (parsed.advancedConfig) {
@@ -7346,6 +8522,9 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
           ? parsed.advancedConfig.disabledReactions
           : defAdv.disabledReactions,
         commandPermissions: parsed.advancedConfig.commandPermissions ?? defAdv.commandPermissions,
+        commandAliases: parsed.advancedConfig.commandAliases ?? defAdv.commandAliases,
+        customCommandDescriptions:
+          parsed.advancedConfig.customCommandDescriptions ?? defAdv.customCommandDescriptions,
         capabilityToggles: {
           ...defAdv.capabilityToggles,
           ...(parsed.advancedConfig.capabilityToggles ?? {}),
@@ -7396,7 +8575,30 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       runtime.stats = { ...runtime.stats, ...parsed.stats };
     }
     if (Array.isArray(parsed.recentErrors)) {
-      runtime.recentErrors = parsed.recentErrors.slice(0, 30);
+      runtime.recentErrors = parsed.recentErrors
+        .filter((e) => e && typeof e.message === 'string')
+        .slice(0, 30)
+        .map((e) => ({
+          id: typeof e.id === 'string' ? e.id : makeId('err'),
+          timestamp: typeof e.timestamp === 'string' ? e.timestamp : new Date().toISOString(),
+          source: typeof e.source === 'string' ? e.source : 'system',
+          message: formatReadableAiError(e.message).slice(0, 400),
+        }));
+    }
+    if (Array.isArray(parsed.scheduledTasks)) {
+      runtime.scheduledTasks = parsed.scheduledTasks.slice(-100);
+    }
+    if (Array.isArray(parsed.auditEvents)) {
+      runtime.auditEvents = parsed.auditEvents.slice(0, 150);
+    }
+    if (parsed.commandUsage && typeof parsed.commandUsage === 'object') {
+      runtime.commandUsage = parsed.commandUsage;
+    }
+    if (parsed.dailyMetrics && typeof parsed.dailyMetrics === 'object') {
+      runtime.dailyMetrics = parsed.dailyMetrics;
+    }
+    if (Array.isArray(parsed.leaderboard)) {
+      loadLeaderboardForUid(runtime.uid, parsed.leaderboard);
     }
   } catch {
     // Non-fatal cache read
@@ -7938,9 +9140,11 @@ async function startWhatsAppSocket(
       runtime.phoneNumber = userJid ? userJid.split('@')[0] : runtime.phoneNumber;
       runtime.accountName = sock.user?.name || 'WhatsApp Linked';
       console.log(`[WA:${runtime.uid}] Connected as +${runtime.phoneNumber}`);
+      recordAuditEvent(runtime, 'connection', 'whatsapp', `Linked device connected (+${runtime.phoneNumber || 'unknown'})`);
     } else if (connection === 'close') {
       if (runtime.manualDisconnect) {
         runtime.status = 'disconnected';
+        recordAuditEvent(runtime, 'connection', 'whatsapp', 'WhatsApp disconnected manually');
         return;
       }
       const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output
@@ -7948,6 +9152,7 @@ async function startWhatsAppSocket(
       const loggedOut = statusCode === DisconnectReason.loggedOut;
       if (loggedOut) {
         console.log(`[WA:${runtime.uid}] Logged out from phone.`);
+        recordAuditEvent(runtime, 'connection', 'whatsapp', 'WhatsApp session logged out from phone');
         runtime.status = 'disconnected';
         runtime.pairingCode = null;
         runtime.phoneNumber = null;
@@ -7957,6 +9162,7 @@ async function startWhatsAppSocket(
           fs.rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3 });
         }
       } else {
+        recordAuditEvent(runtime, 'connection', 'whatsapp', `Connection dropped (status ${statusCode ?? 'unknown'}), reconnecting`);
         scheduleReconnect();
       }
     }
@@ -8180,6 +9386,18 @@ async function startWhatsAppSocket(
     const msgId = msg.key.id;
     if (!remoteJid || !msgId) return;
 
+    // Duplicate message ID guard (prevents double-replying on Baileys retries/reconnects)
+    const dupWindowMs = Math.max(5, runtime.config.duplicateWindowSec ?? 20) * 1000;
+    const prevSeenAt = runtime.processedMessageIds.get(msgId);
+    if (prevSeenAt && Date.now() - prevSeenAt < dupWindowMs) {
+      return;
+    }
+    runtime.processedMessageIds.set(msgId, Date.now());
+    if (runtime.processedMessageIds.size > 600) {
+      const oldestKey = runtime.processedMessageIds.keys().next().value;
+      if (oldestKey) runtime.processedMessageIds.delete(oldestKey);
+    }
+
     if (msg.message) {
       runtime.messageCache.set(msgId, msg.message);
       if (runtime.messageCache.size > 400) {
@@ -8225,11 +9443,13 @@ async function startWhatsAppSocket(
       ? 'My Notes (Self)'
       : msg.pushName?.trim() || (rawPhone ? `+${rawPhone}` : remoteJid);
     const senderNorm = msg.key.participant ? jidNormalizedUser(msg.key.participant) : '';
+    const senderAlt = (msg.key as { participantAlt?: string }).participantAlt || '';
+    const senderAltNorm = senderAlt ? jidNormalizedUser(senderAlt) : '';
     const isOwnerSender = Boolean(
       msg.key.fromMe ||
         isSelfChat ||
-        (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid || senderNorm === ownJid)) ||
-        (ownLid && (normalizedRemote === ownLid || normalizedAlt === ownLid || senderNorm === ownLid))
+        (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid || senderNorm === ownJid || senderAltNorm === ownJid)) ||
+        (ownLid && (normalizedRemote === ownLid || normalizedAlt === ownLid || senderNorm === ownLid || senderAltNorm === ownLid))
     );
 
     if (
@@ -8243,6 +9463,7 @@ async function startWhatsAppSocket(
 
     if (!msg.key.fromMe && !isSelfChat) {
       runtime.stats.totalMessagesReceived += 1;
+      bumpDailyMetric(runtime, 'received');
     }
 
     // Save discovered DM contact for contact picker import
@@ -8289,9 +9510,13 @@ async function startWhatsAppSocket(
       runtime.antiSpamWindow.set(spamKey, recentTs);
       if (recentTs.length >= 6) {
         const meta = await getCachedGroupMetadata(runtime, sock, remoteJid);
-        const senderNorm = senderJid ? jidNormalizedUser(senderJid) : '';
         const isAdmin = meta?.participants?.some(
-          (p) => (p.admin === 'admin' || p.admin === 'superadmin') && jidNormalizedUser(p.id) === senderNorm
+          (p) =>
+            (p.admin === 'admin' || p.admin === 'superadmin') &&
+            participantMatchesAnyJid(p as { id?: string; lid?: string; phoneNumber?: string }, [
+              senderJid,
+              senderAlt,
+            ])
         );
         if (!isAdmin) {
           if (recentTs.length === 6) {
@@ -8322,9 +9547,13 @@ async function startWhatsAppSocket(
       try {
         const meta = await getCachedGroupMetadata(runtime, sock, remoteJid);
         const senderJid = msg.key.participant || '';
-        const senderNorm = senderJid ? jidNormalizedUser(senderJid) : '';
         const isAdmin = meta?.participants?.some(
-          (p) => (p.admin === 'admin' || p.admin === 'superadmin') && jidNormalizedUser(p.id) === senderNorm
+          (p) =>
+            (p.admin === 'admin' || p.admin === 'superadmin') &&
+            participantMatchesAnyJid(p as { id?: string; lid?: string; phoneNumber?: string }, [
+              senderJid,
+              senderAlt,
+            ])
         );
         if (!isAdmin) {
           await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
@@ -8381,6 +9610,7 @@ async function startWhatsAppSocket(
     }
 
     let effectiveText = text;
+    let incomingWasVoiceNote = false;
     if (!effectiveText && isSelfChat && msg.message) {
       const selfDesc = detectMediaDescriptor(msg.message);
       if (selfDesc.mediaType === 'audio') {
@@ -8399,6 +9629,37 @@ async function startWhatsAppSocket(
         });
         if (audioRead.ok && audioRead.summary) {
           effectiveText = audioRead.summary.replace(/^\[From [^\]]+\]\s*/i, '').trim();
+        }
+      }
+    } else if (
+      !effectiveText &&
+      !isSelfChat &&
+      !isGroup &&
+      !msg.key.fromMe &&
+      msg.message &&
+      runtime.config.voiceAutoTranscribe !== false &&
+      runtime.config.automationEnabled &&
+      runtime.config.autoReplyPrivateChats
+    ) {
+      const dmDesc = detectMediaDescriptor(msg.message);
+      if (dmDesc.mediaType === 'audio') {
+        const audioRead = await inspectAndReadChatMediaAction(runtime, sock, {
+          prompt: 'Transcribe ONLY the spoken words in this voice note cleanly and verbatim in its spoken language.',
+          ctx: {
+            sock,
+            remoteJid,
+            rawMsg: msg,
+            threadKey: canonicalThreadKey(remoteJid),
+            isOwnerSender: false,
+            isSelfChat: false,
+          },
+        });
+        if (audioRead.ok && audioRead.summary) {
+          const transcript = audioRead.summary.replace(/^\[From [^\]]+\]\s*/i, '').trim();
+          if (transcript) {
+            incomingWasVoiceNote = true;
+            effectiveText = `[Voice note transcript]: "${transcript}"`;
+          }
         }
       }
     }
@@ -8505,6 +9766,7 @@ async function startWhatsAppSocket(
 
           void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
           runtime.stats.totalMessagesAnswered += 1;
+          bumpDailyMetric(runtime, 'answered', result.latencyMs);
 
           if (sent?.key?.id) {
             runtime.sentBotMessageIds.add(sent.key.id);
@@ -8513,6 +9775,20 @@ async function startWhatsAppSocket(
               if (first) runtime.sentBotMessageIds.delete(first);
             }
             recordOutgoingMessageInArchive(runtime, remoteJid, contactName, sent, result.reply, 'text');
+          }
+
+          if (incomingWasVoiceNote && runtime.config.voiceAutoReplyTts && result.reply.length <= 500) {
+            try {
+              const synth = await synthesizeSpeechBuffer(result.reply, runtime.config.ttsLanguage || 'en');
+              const voiceSent = await sock.sendMessage(
+                remoteJid,
+                { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
+                { quoted: msg }
+              );
+              if (voiceSent?.key?.id) runtime.sentBotMessageIds.add(voiceSent.key.id);
+            } catch {
+              // Non-fatal optional voice reply failure
+            }
           }
           console.log(`[WA:${runtime.uid}] Delivered reply to ${remoteJid} in ${Date.now() - new Date(nowIso).getTime()}ms (gen ${result.latencyMs}ms)`);
           replyEntry = {
@@ -8539,10 +9815,13 @@ async function startWhatsAppSocket(
     }
 
     const prevMem = runtime.memory[threadKey] ?? [];
+    const shouldSaveReplyToMemory = Boolean(
+      replyEntry && !result.error && !result.reason?.startsWith('Failover notice')
+    );
     runtime.memory[threadKey] = [
       ...prevMem,
       incomingEntry,
-      ...(replyEntry ? [replyEntry] : []),
+      ...(shouldSaveReplyToMemory && replyEntry ? [replyEntry] : []),
     ].slice(-40);
 
     const logSettings = runtime.advancedConfig.loggingSettings;
@@ -8559,7 +9838,7 @@ async function startWhatsAppSocket(
         source: 'whatsapp-linked',
         contact: contactName,
         phone: isGroup ? undefined : maskPhone(rawPhone),
-        incomingMessage: text,
+        incomingMessage: effectiveText || text || '[Message]',
         reply: replyEntry?.text ?? null,
         status: result.status,
         reason: result.reason,
@@ -8745,7 +10024,42 @@ async function requireFirebaseAuth(
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
+
+  // Per-IP/token API rate limiter (protects /api/* against abusive flooding while preserving fast dashboard polling)
+  const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  let totalBlockedRequests = 0;
+
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    const authPart = (req.headers.authorization || '').slice(-16);
+    const ipPart = req.ip || req.socket.remoteAddress || 'unknown';
+    const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
+    const key = `${ipPart}:${authPart}:${isMutation ? 'w' : 'r'}`;
+    const limit = isMutation ? 80 : 280;
+    const now = Date.now();
+    let bucket = apiRateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + 60000 };
+      apiRateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (apiRateBuckets.size > 2000) {
+      for (const [k, b] of apiRateBuckets.entries()) {
+        if (now >= b.resetAt) apiRateBuckets.delete(k);
+      }
+    }
+    if (bucket.count > limit) {
+      totalBlockedRequests += 1;
+      res.status(429).json({ error: 'Rate limit exceeded. Please slow down briefly.' });
+      return;
+    }
+    next();
+  });
 
   // Large-payload endpoint for photo & video WhatsApp Status uploads (must run before 1mb global JSON limit)
   app.post('/api/wa/status-post', express.json({ limit: '25mb' }), async (req, res) => {
@@ -8855,8 +10169,10 @@ async function startServer(): Promise<void> {
             g.participants?.some(
               (p) =>
                 (p.admin === 'admin' || p.admin === 'superadmin') &&
-                ((ownJid && jidNormalizedUser(p.id) === ownJid) ||
-                  (ownLid && jidNormalizedUser(p.id) === ownLid))
+                participantMatchesAnyJid(p as { id?: string; lid?: string; phoneNumber?: string }, [
+                  ownJid,
+                  ownLid,
+                ])
             )
           );
           const recentMessages = archivedAll
@@ -8983,6 +10299,12 @@ async function startServer(): Promise<void> {
           : runtime.advancedConfig.disabledReactions,
         commandPermissions:
           body.advancedConfig.commandPermissions ?? runtime.advancedConfig.commandPermissions,
+        commandAliases:
+          body.advancedConfig.commandAliases ?? runtime.advancedConfig.commandAliases ?? {},
+        customCommandDescriptions:
+          body.advancedConfig.customCommandDescriptions ??
+          runtime.advancedConfig.customCommandDescriptions ??
+          {},
         capabilityToggles: {
           ...defAdv.capabilityToggles,
           ...(runtime.advancedConfig.capabilityToggles ?? {}),
@@ -9143,6 +10465,220 @@ async function startServer(): Promise<void> {
       advanced: runtime.advancedConfig,
     });
     res.json(audit);
+  });
+
+  app.get('/api/bot/audit', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    if (req.query.format === 'csv') {
+      const esc = (v: string | number | undefined) =>
+        `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const header = ['timestamp', 'category', 'source', 'modelUsed', 'retries', 'summary', 'details'].join(',');
+      const rows = runtime.auditEvents.map((e) =>
+        [e.timestamp, e.category, e.source, e.modelUsed, e.retries, e.summary, e.details].map(esc).join(',')
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="xcorp-audit.csv"');
+      res.send([header, ...rows].join('\n'));
+      return;
+    }
+    res.json({ events: runtime.auditEvents });
+  });
+
+  app.get('/api/bot/analytics', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const dailyMetrics: DailyMetricEntry[] = Object.entries(runtime.dailyMetrics)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-14)
+      .map(([date, m]) => ({
+        date,
+        received: m.received,
+        answered: m.answered,
+        gifs: m.gifs,
+        games: m.games,
+        errors: m.errors,
+        avgLatencyMs: m.latencyCount > 0 ? Math.round(m.totalLatencyMs / m.latencyCount) : 0,
+      }));
+    const topCommands = Object.entries(runtime.commandUsage)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([command, count]) => ({ command, count }));
+    const totalErrors = dailyMetrics.reduce((acc, d) => acc + d.errors, 0);
+    res.json({
+      uptimeSeconds: Math.round((Date.now() - SERVER_STARTED_AT) / 1000),
+      totalReceived: runtime.stats.totalMessagesReceived,
+      totalAnswered: runtime.stats.totalMessagesAnswered,
+      totalGifs: runtime.stats.totalReactionGifsSent,
+      totalGames: runtime.stats.totalGamesPlayed,
+      totalErrors,
+      commandUsage: runtime.commandUsage,
+      topCommands,
+      dailyMetrics,
+      leaderboard: getLeaderboardForUid(uid, 20),
+      rateLimitStats: {
+        blockedRequests: totalBlockedRequests,
+        activeBuckets: apiRateBuckets.size,
+      },
+    });
+  });
+
+  app.get('/api/bot/leaderboard', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    res.json({ leaderboard: getLeaderboardForUid(uid, 30) });
+  });
+
+  app.get('/api/bot/schedules', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    res.json({ tasks: runtime.scheduledTasks });
+  });
+
+  app.post('/api/bot/schedules', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as {
+      targetJid?: unknown;
+      targetLabel?: unknown;
+      message?: unknown;
+      sendAt?: unknown;
+      repeat?: unknown;
+    };
+    const targetJid = typeof body.targetJid === 'string' ? body.targetJid.trim() : '';
+    const targetLabel = typeof body.targetLabel === 'string' && body.targetLabel.trim() ? body.targetLabel.trim() : targetJid;
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const sendAt = typeof body.sendAt === 'string' ? body.sendAt.trim() : '';
+    const repeat = body.repeat === 'daily' || body.repeat === 'weekly' ? body.repeat : 'none';
+    const parsedTime = Date.parse(sendAt);
+    if (!targetJid || !message || !Number.isFinite(parsedTime)) {
+      res.status(400).json({ error: 'Provide recipient, message text, and a valid future send time.' });
+      return;
+    }
+    const task: ScheduledTask = {
+      id: makeId('sch'),
+      targetJid,
+      targetLabel,
+      message: message.slice(0, 1500),
+      sendAt: new Date(parsedTime).toISOString(),
+      repeat,
+      enabled: true,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    runtime.scheduledTasks = [...runtime.scheduledTasks, task].slice(-100);
+    recordAuditEvent(runtime, 'admin', 'dashboard:schedule', `Created scheduled message to ${targetLabel}`);
+    saveRuntimeCache(runtime);
+    res.json({ ok: true, task, tasks: runtime.scheduledTasks });
+  });
+
+  app.patch('/api/bot/schedules/:id', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const taskId = req.params.id;
+    const idx = runtime.scheduledTasks.findIndex((t) => t.id === taskId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Scheduled task not found.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Partial<ScheduledTask>;
+    runtime.scheduledTasks[idx] = {
+      ...runtime.scheduledTasks[idx],
+      ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      ...(typeof body.message === 'string' && body.message.trim() ? { message: body.message.trim().slice(0, 1500) } : {}),
+      ...(typeof body.sendAt === 'string' && Number.isFinite(Date.parse(body.sendAt))
+        ? { sendAt: new Date(body.sendAt).toISOString(), status: 'pending' }
+        : {}),
+    };
+    saveRuntimeCache(runtime);
+    res.json({ ok: true, task: runtime.scheduledTasks[idx], tasks: runtime.scheduledTasks });
+  });
+
+  app.delete('/api/bot/schedules/:id', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    runtime.scheduledTasks = runtime.scheduledTasks.filter((t) => t.id !== req.params.id);
+    saveRuntimeCache(runtime);
+    res.json({ ok: true, tasks: runtime.scheduledTasks });
+  });
+
+  app.get('/api/bot/backup', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    res.json({
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      botName: runtime.config.botName,
+      config: runtime.config,
+      advancedConfig: runtime.advancedConfig,
+      contacts: runtime.contacts,
+      groupConfigs: Array.from(runtime.groupConfigs.values()),
+      rules: runtime.rules,
+      scheduledTasks: runtime.scheduledTasks,
+      leaderboard: getLeaderboardForUid(uid, 100),
+    });
+  });
+
+  app.post('/api/bot/restore', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as {
+      config?: Partial<BotConfig>;
+      advancedConfig?: Partial<BotAdvancedConfig>;
+      contacts?: ApprovedContact[];
+      groupConfigs?: GroupConfig[];
+      rules?: ReplyRule[];
+      scheduledTasks?: ScheduledTask[];
+      leaderboard?: LeaderboardEntry[];
+    };
+    if (!body || typeof body !== 'object' || (!body.config && !body.rules && !body.contacts && !body.groupConfigs)) {
+      res.status(400).json({ error: 'Invalid X-Corp AI backup file.' });
+      return;
+    }
+    if (body.config && typeof body.config === 'object') {
+      runtime.config = { ...defaultRuntimeConfig(), ...runtime.config, ...body.config };
+    }
+    if (body.advancedConfig && typeof body.advancedConfig === 'object') {
+      const defAdv = defaultAdvancedRuntimeConfig();
+      runtime.advancedConfig = {
+        ...defAdv,
+        ...body.advancedConfig,
+        capabilityToggles: { ...defAdv.capabilityToggles, ...(body.advancedConfig.capabilityToggles ?? {}) },
+        loggingSettings: { ...defAdv.loggingSettings, ...(body.advancedConfig.loggingSettings ?? {}) },
+        privacySettings: { ...defAdv.privacySettings, ...(body.advancedConfig.privacySettings ?? {}) },
+      };
+    }
+    if (Array.isArray(body.contacts)) runtime.contacts = body.contacts.slice(0, 500);
+    if (Array.isArray(body.groupConfigs)) {
+      const map = new Map<string, GroupConfig>();
+      for (const g of body.groupConfigs.slice(0, 200)) {
+        if (g?.groupJid) map.set(g.groupJid, g);
+      }
+      runtime.groupConfigs = map;
+    }
+    if (Array.isArray(body.rules)) runtime.rules = body.rules.slice(0, 200);
+    if (Array.isArray(body.scheduledTasks)) runtime.scheduledTasks = body.scheduledTasks.slice(-100);
+    if (Array.isArray(body.leaderboard)) loadLeaderboardForUid(uid, body.leaderboard);
+
+    recordAuditEvent(runtime, 'admin', 'dashboard:restore', 'Restored X-Corp AI configuration from JSON backup');
+    saveRuntimeCache(runtime);
+    res.json({
+      ok: true,
+      config: runtime.config,
+      advancedConfig: runtime.advancedConfig,
+      contacts: runtime.contacts,
+      groupConfigs: Array.from(runtime.groupConfigs.values()),
+      rules: runtime.rules,
+      scheduledTasks: runtime.scheduledTasks,
+    });
   });
 
   app.post('/api/wa/profile', async (req, res) => {
@@ -9517,6 +11053,56 @@ async function startServer(): Promise<void> {
 
     resumeRegisteredSessions();
     setInterval(resumeRegisteredSessions, 30000);
+
+    // Persisted Scheduled Messages runner (checks every 15 seconds)
+    setInterval(async () => {
+      const now = Date.now();
+      for (const runtime of userRuntimes.values()) {
+        if (!runtime.sock || runtime.status !== 'connected' || runtime.scheduledTasks.length === 0) continue;
+        let dirty = false;
+        for (const task of runtime.scheduledTasks) {
+          if (!task.enabled || task.status !== 'pending') continue;
+          const dueAt = Date.parse(task.sendAt);
+          if (!Number.isFinite(dueAt) || dueAt > now) continue;
+          try {
+            const preferGroup = task.targetJid.endsWith('@g.us');
+            const sendRes = await sendWhatsAppMessageAction(
+              runtime,
+              runtime.sock,
+              task.targetJid,
+              task.message,
+              { preferGroup }
+            );
+            task.lastRunAt = new Date().toISOString();
+            if (sendRes.ok) {
+              if (task.repeat === 'daily') {
+                task.sendAt = new Date(dueAt + 86400000).toISOString();
+                task.status = 'pending';
+              } else if (task.repeat === 'weekly') {
+                task.sendAt = new Date(dueAt + 7 * 86400000).toISOString();
+                task.status = 'pending';
+              } else {
+                task.status = 'sent';
+                task.enabled = false;
+              }
+              task.lastError = undefined;
+              recordAuditEvent(runtime, 'automation', 'scheduler', `Sent scheduled message to ${task.targetLabel}`);
+            } else {
+              task.status = 'failed';
+              task.lastError = sendRes.summary;
+              recordRuntimeError(runtime, 'scheduler', sendRes.summary);
+            }
+            dirty = true;
+          } catch (err) {
+            task.status = 'failed';
+            task.lastError = err instanceof Error ? err.message : 'Scheduled delivery failed';
+            dirty = true;
+          }
+        }
+        if (dirty) saveRuntimeCache(runtime);
+      }
+    }, 15000);
+
     prewarmReactionGifs();
   });
 }

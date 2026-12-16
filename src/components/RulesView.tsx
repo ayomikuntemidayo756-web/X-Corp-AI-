@@ -18,6 +18,8 @@ import {
   Ban,
   RefreshCw,
   MessageSquare,
+  Clock,
+  Send,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { readApiJson } from '../lib/api';
@@ -32,8 +34,23 @@ import type {
   PersonalityStyle,
   ReplyRule,
   ResponseLength,
+  ScheduledTask,
   WhatsAppGroupInfo,
 } from '../types/bot';
+
+const LANGUAGE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: 'Global / Auto-Detect' },
+  { value: 'English', label: 'English' },
+  { value: 'Nigerian Pidgin', label: 'Nigerian Pidgin' },
+  { value: 'Yoruba', label: 'Yoruba' },
+  { value: 'Igbo', label: 'Igbo' },
+  { value: 'Hausa', label: 'Hausa' },
+  { value: 'French', label: 'French' },
+  { value: 'Spanish', label: 'Spanish' },
+  { value: 'Portuguese', label: 'Portuguese' },
+  { value: 'Arabic', label: 'Arabic' },
+  { value: 'German', label: 'German' },
+];
 
 interface ImportCandidate {
   key: string;
@@ -133,6 +150,7 @@ interface RulesViewProps {
     customInstruction: string;
     blocked?: boolean;
     personality?: PersonalityStyle | '';
+    language?: string;
     replyDelayMs?: number;
     maxWords?: number;
   }) => Promise<void>;
@@ -142,9 +160,19 @@ interface RulesViewProps {
   onUpsertGroupConfig: (group: Omit<GroupConfig, 'id'> & { id?: string }) => Promise<void>;
   onUpdateGroupConfig: (id: string, patch: Partial<GroupConfig>) => Promise<void>;
   onDeleteGroupConfig: (id: string) => Promise<void>;
+  onFetchSchedules?: () => Promise<ScheduledTask[]>;
+  onCreateSchedule?: (payload: {
+    targetJid: string;
+    targetLabel: string;
+    message: string;
+    sendAt: string;
+    repeat: 'none' | 'daily' | 'weekly';
+  }) => Promise<ScheduledTask[]>;
+  onToggleSchedule?: (id: string, enabled: boolean) => Promise<ScheduledTask[]>;
+  onDeleteSchedule?: (id: string) => Promise<ScheduledTask[]>;
 }
 
-type SubTab = 'contacts' | 'groups' | 'persona' | 'rules';
+type SubTab = 'contacts' | 'groups' | 'persona' | 'rules' | 'schedules';
 
 export default function RulesView({
   config,
@@ -163,6 +191,10 @@ export default function RulesView({
   onUpsertGroupConfig,
   onUpdateGroupConfig,
   onDeleteGroupConfig,
+  onFetchSchedules,
+  onCreateSchedule,
+  onToggleSchedule,
+  onDeleteSchedule,
 }: RulesViewProps) {
   const [subTab, setSubTab] = useState<SubTab>('contacts');
 
@@ -182,6 +214,7 @@ export default function RulesView({
   const [contactNote, setContactNote] = useState('');
   const [contactBlocked, setContactBlocked] = useState(false);
   const [contactPersonality, setContactPersonality] = useState<PersonalityStyle | ''>('');
+  const [contactLanguage, setContactLanguage] = useState('');
   const [contactSearch, setContactSearch] = useState('');
   const [contactFilterMode, setContactFilterMode] = useState<'all' | 'approved' | 'excluded'>('all');
   const [contactError, setContactError] = useState<string | null>(null);
@@ -204,16 +237,39 @@ export default function RulesView({
   const [importingSelected, setImportingSelected] = useState(false);
   const vcfInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Persona state
+  // Persona, Quiet Hours & Greeting state
   const [botName, setBotName] = useState(config.botName);
   const [systemPrompt, setSystemPrompt] = useState(config.systemPrompt);
   const [maxWords, setMaxWords] = useState(config.maxWords);
   const [autoTagText, setAutoTagText] = useState(config.autoTagText);
   const [replyDelayMs, setReplyDelayMs] = useState(config.replyDelayMs ?? 600);
   const [aiTemperature, setAiTemperature] = useState(config.aiTemperature ?? 0.7);
+  const [quietHoursStart, setQuietHoursStart] = useState(config.quietHoursStart ?? '23:00');
+  const [quietHoursEnd, setQuietHoursEnd] = useState(config.quietHoursEnd ?? '07:00');
+  const [quietHoursTz, setQuietHoursTz] = useState(config.quietHoursTimezoneOffset ?? 1);
+  const [autoGreetingText, setAutoGreetingText] = useState(
+    config.autoGreetingText ??
+      'Hi! Thanks for reaching out. Your message has been received and X-Corp AI is assisting right away.'
+  );
   const [savingPersona, setSavingPersona] = useState(false);
   const [personaSaved, setPersonaSaved] = useState(false);
   const [personaError, setPersonaError] = useState<string | null>(null);
+
+  // Scheduled Messages state
+  const [schedules, setSchedules] = useState<ScheduledTask[]>([]);
+  const [schedulesLoading, setSchedulesLoading] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [schedTargetMode, setSchedTargetMode] = useState<'custom' | 'contact' | 'group'>('custom');
+  const [schedTargetJid, setSchedTargetJid] = useState('');
+  const [schedTargetLabel, setSchedTargetLabel] = useState('');
+  const [schedMessage, setSchedMessage] = useState('');
+  const [schedSendAt, setSchedSendAt] = useState(() => {
+    const dt = new Date(Date.now() + 30 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  });
+  const [schedRepeat, setSchedRepeat] = useState<'none' | 'daily' | 'weekly'>('none');
+  const [creatingSchedule, setCreatingSchedule] = useState(false);
 
   useEffect(() => {
     setBotName(config.botName);
@@ -222,6 +278,12 @@ export default function RulesView({
     setAutoTagText(config.autoTagText);
     setReplyDelayMs(config.replyDelayMs ?? 600);
     setAiTemperature(config.aiTemperature ?? 0.7);
+    setQuietHoursStart(config.quietHoursStart ?? '23:00');
+    setQuietHoursEnd(config.quietHoursEnd ?? '07:00');
+    setQuietHoursTz(config.quietHoursTimezoneOffset ?? 1);
+    if (config.autoGreetingText !== undefined) {
+      setAutoGreetingText(config.autoGreetingText);
+    }
   }, [
     config.botName,
     config.systemPrompt,
@@ -229,7 +291,22 @@ export default function RulesView({
     config.autoTagText,
     config.replyDelayMs,
     config.aiTemperature,
+    config.quietHoursStart,
+    config.quietHoursEnd,
+    config.quietHoursTimezoneOffset,
+    config.autoGreetingText,
   ]);
+
+  useEffect(() => {
+    if (subTab === 'schedules' && onFetchSchedules) {
+      setSchedulesLoading(true);
+      setScheduleError(null);
+      onFetchSchedules()
+        .then((list) => setSchedules(list))
+        .catch((err) => setScheduleError(err instanceof Error ? err.message : 'Unable to load scheduled tasks.'))
+        .finally(() => setSchedulesLoading(false));
+    }
+  }, [subTab, onFetchSchedules]);
 
   const activePersonality: PersonalityStyle = config.personalityStyle ?? 'friendly';
   const activeLength: ResponseLength = config.responseLength ?? 'balanced';
@@ -285,6 +362,7 @@ export default function RulesView({
         customInstruction: contactNote.trim(),
         blocked: contactBlocked,
         personality: contactPersonality || undefined,
+        language: contactLanguage || undefined,
       });
       setContactName('');
       setContactPhone('');
@@ -292,6 +370,7 @@ export default function RulesView({
       setContactNote('');
       setContactBlocked(false);
       setContactPersonality('');
+      setContactLanguage('');
     } catch (err) {
       setContactError(err instanceof Error ? err.message : 'Unable to add contact.');
     } finally {
@@ -312,6 +391,10 @@ export default function RulesView({
         autoTagText: autoTagText.trim() || '[Auto-reply]',
         replyDelayMs: Number(replyDelayMs) || 0,
         aiTemperature: Number(aiTemperature),
+        quietHoursStart: quietHoursStart || '23:00',
+        quietHoursEnd: quietHoursEnd || '07:00',
+        quietHoursTimezoneOffset: Number(quietHoursTz) || 0,
+        autoGreetingText: autoGreetingText.trim(),
       });
       setPersonaSaved(true);
       setTimeout(() => setPersonaSaved(false), 2000);
@@ -319,6 +402,41 @@ export default function RulesView({
       setPersonaError(err instanceof Error ? err.message : 'Unable to save changes.');
     } finally {
       setSavingPersona(false);
+    }
+  }
+
+  async function handleCreateScheduleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onCreateSchedule) return;
+    setScheduleError(null);
+    let resolvedJid = schedTargetJid.trim();
+    if (schedTargetMode === 'custom' && resolvedJid && !resolvedJid.includes('@')) {
+      const digits = resolvedJid.replace(/[^\d]/g, '');
+      if (digits.length < 7) {
+        setScheduleError('Enter a valid phone number with country code or a WhatsApp group JID.');
+        return;
+      }
+      resolvedJid = `${digits}@s.whatsapp.net`;
+    }
+    if (!resolvedJid || !schedMessage.trim() || !schedSendAt) {
+      setScheduleError('Recipient, message text, and date/time are required.');
+      return;
+    }
+    setCreatingSchedule(true);
+    try {
+      const updated = await onCreateSchedule({
+        targetJid: resolvedJid,
+        targetLabel: schedTargetLabel.trim() || resolvedJid,
+        message: schedMessage.trim(),
+        sendAt: new Date(schedSendAt).toISOString(),
+        repeat: schedRepeat,
+      });
+      setSchedules(updated);
+      setSchedMessage('');
+    } catch (err) {
+      setScheduleError(err instanceof Error ? err.message : 'Failed to create scheduled message.');
+    } finally {
+      setCreatingSchedule(false);
     }
   }
 
@@ -356,6 +474,8 @@ export default function RulesView({
         enabled: overrides?.enabled ?? existing?.enabled ?? true,
         replyTrigger: overrides?.replyTrigger ?? existing?.replyTrigger ?? 'mention',
         personality: overrides?.personality ?? existing?.personality ?? '',
+        language: overrides?.language ?? existing?.language ?? '',
+        groupRules: overrides?.groupRules ?? existing?.groupRules ?? '',
         customInstruction: overrides?.customInstruction ?? existing?.customInstruction ?? '',
         welcomeEnabled: overrides?.welcomeEnabled ?? existing?.welcomeEnabled ?? false,
         welcomeMessage:
@@ -550,13 +670,14 @@ export default function RulesView({
   return (
     <div className="space-y-6 min-w-0">
       {/* Sub-navigation Tabs */}
-      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-4 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
+      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-5 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
         {(
           [
             { id: 'contacts', label: 'Contacts & DMs' },
             { id: 'groups', label: 'WhatsApp Groups' },
             { id: 'persona', label: 'AI Personality' },
             { id: 'rules', label: 'Keyword Rules' },
+            { id: 'schedules', label: 'Schedules' },
           ] as Array<{ id: SubTab; label: string }>
         ).map((tab) => {
           const active = subTab === tab.id;
@@ -653,7 +774,7 @@ export default function RulesView({
             className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
           >
             <h3 className="text-sm font-semibold text-white">Add Contact Rule</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
                   Contact Name
@@ -704,6 +825,22 @@ export default function RulesView({
                   {PERSONALITY_OPTIONS.map((p) => (
                     <option key={p.value} value={p.value}>
                       {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Preferred Language
+                </label>
+                <select
+                  value={contactLanguage}
+                  onChange={(e) => setContactLanguage(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                >
+                  {LANGUAGE_OPTIONS.map((l) => (
+                    <option key={l.value} value={l.value}>
+                      {l.label}
                     </option>
                   ))}
                 </select>
@@ -841,6 +978,23 @@ export default function RulesView({
                         {PERSONALITY_OPTIONS.map((p) => (
                           <option key={p.value} value={p.value}>
                             {p.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        aria-label={`Language for ${c.name}`}
+                        value={c.language ?? ''}
+                        onChange={(e) =>
+                          onUpdateContact(c.id, {
+                            language: e.target.value,
+                          })
+                        }
+                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#080D18] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                      >
+                        {LANGUAGE_OPTIONS.map((l) => (
+                          <option key={l.value} value={l.value}>
+                            {l.value ? l.label : 'Auto Language'}
                           </option>
                         ))}
                       </select>
@@ -1094,7 +1248,7 @@ export default function RulesView({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
                         <label className="block text-[11px] text-slate-400 mb-1">
                           When Should Bot Reply?
@@ -1139,6 +1293,27 @@ export default function RulesView({
 
                       <div>
                         <label className="block text-[11px] text-slate-400 mb-1">
+                          Group Language
+                        </label>
+                        <select
+                          value={g.language ?? ''}
+                          onChange={(e) =>
+                            onUpdateGroupConfig(g.id, {
+                              language: e.target.value,
+                            })
+                          }
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                        >
+                          {LANGUAGE_OPTIONS.map((l) => (
+                            <option key={l.value} value={l.value}>
+                              {l.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
                           Custom Group Instruction
                         </label>
                         <input
@@ -1155,6 +1330,25 @@ export default function RulesView({
                           className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100 placeholder-slate-500"
                         />
                       </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Group Rules (displayed by <span className="font-mono text-slate-200">{config.menuPrefix}rules</span> command in chat)
+                      </label>
+                      <textarea
+                        rows={2}
+                        defaultValue={g.groupRules ?? ''}
+                        onBlur={(e) => {
+                          if (e.target.value !== (g.groupRules ?? '')) {
+                            void onUpdateGroupConfig(g.id, {
+                              groupRules: e.target.value,
+                            });
+                          }
+                        }}
+                        placeholder="e.g. 1. Be respectful. 2. No spam links. 3. Stay on topic."
+                        className="w-full px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                      />
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1400,6 +1594,7 @@ export default function RulesView({
                   className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
                 >
                   <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
+                  <option value="gemini-3.5-flash">gemini-3.5-flash (Balanced)</option>
                   <option value="gemini-4-hydrogen">gemini-4-hydrogen (Deep)</option>
                 </select>
               </div>
@@ -1656,6 +1851,102 @@ export default function RulesView({
                 />
               )}
             </div>
+
+            {/* Quiet Hours & Auto-Greeting Automation */}
+            <div className="pt-4 border-t border-slate-800/80 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
+                <Clock className="w-4 h-4" />
+                <span>Quiet Hours &amp; Custom Auto-Greeting</span>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-100">Quiet Hours (Do Not Auto-Reply Window)</p>
+                    <p className="text-xs text-slate-400">
+                      Pause automatic AI replies during sleeping or focus hours (manual commands still work)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({ quietHoursEnabled: !config.quietHoursEnabled })}
+                    className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
+                      config.quietHoursEnabled
+                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {config.quietHoursEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                {config.quietHoursEnabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800/80">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Start Time (24h)</label>
+                      <input
+                        type="time"
+                        value={quietHoursStart}
+                        onChange={(e) => setQuietHoursStart(e.target.value)}
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs font-mono text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">End Time (24h)</label>
+                      <input
+                        type="time"
+                        value={quietHoursEnd}
+                        onChange={(e) => setQuietHoursEnd(e.target.value)}
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs font-mono text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">UTC Offset (e.g. +1 Lagos)</label>
+                      <input
+                        type="number"
+                        min={-12}
+                        max={14}
+                        value={quietHoursTz}
+                        onChange={(e) => setQuietHoursTz(Number(e.target.value))}
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs font-mono text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-100">First-Contact Auto-Greeting</p>
+                    <p className="text-xs text-slate-400">
+                      Automatically prepend a warm custom greeting on a user&apos;s very first DM message
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({ autoGreetingEnabled: !config.autoGreetingEnabled })}
+                    className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
+                      config.autoGreetingEnabled
+                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {config.autoGreetingEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                {config.autoGreetingEnabled && (
+                  <textarea
+                    rows={2}
+                    value={autoGreetingText}
+                    onChange={(e) => setAutoGreetingText(e.target.value)}
+                    placeholder="Write your custom greeting message..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  />
+                )}
+              </div>
+            </div>
           </div>
         </form>
       )}
@@ -1804,6 +2095,244 @@ export default function RulesView({
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 5: Scheduled Messages */}
+      {subTab === 'schedules' && (
+        <div className="space-y-6 min-w-0">
+          <form
+            onSubmit={handleCreateScheduleSubmit}
+            className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-white">Scheduled WhatsApp Messages</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Queue one-time, daily, or weekly reminders and updates to WhatsApp contacts or groups. Survives server restarts.
+                </p>
+              </div>
+              {!waConnected && (
+                <span className="text-xs text-amber-300 font-medium">
+                  Link WhatsApp before scheduled send times
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Recipient Type
+                </label>
+                <select
+                  value={schedTargetMode}
+                  onChange={(e) => {
+                    const modeVal = e.target.value as 'custom' | 'contact' | 'group';
+                    setSchedTargetMode(modeVal);
+                    setSchedTargetJid('');
+                    setSchedTargetLabel('');
+                  }}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                >
+                  <option value="custom">Phone Number or JID</option>
+                  <option value="contact">Saved Contact</option>
+                  <option value="group">Configured Group</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Target Recipient
+                </label>
+                {schedTargetMode === 'contact' ? (
+                  <select
+                    value={schedTargetJid}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSchedTargetJid(val);
+                      const found = contacts.find((c) => `${c.phone}@s.whatsapp.net` === val);
+                      setSchedTargetLabel(found?.name || val);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  >
+                    <option value="">Select contact...</option>
+                    {contacts
+                      .filter((c) => Boolean(c.phone))
+                      .map((c) => (
+                        <option key={c.id} value={`${c.phone}@s.whatsapp.net`}>
+                          {c.name} (+{c.phone})
+                        </option>
+                      ))}
+                  </select>
+                ) : schedTargetMode === 'group' ? (
+                  <select
+                    value={schedTargetJid}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSchedTargetJid(val);
+                      const found = groupConfigs.find((g) => g.groupJid === val);
+                      setSchedTargetLabel(found?.subject || val);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  >
+                    <option value="">Select group...</option>
+                    {groupConfigs.map((g) => (
+                      <option key={g.id} value={g.groupJid}>
+                        {g.subject}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={schedTargetJid}
+                    onChange={(e) => {
+                      setSchedTargetJid(e.target.value);
+                      setSchedTargetLabel(e.target.value);
+                    }}
+                    placeholder="2348012345678"
+                    className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Send At (Local Time)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={schedSendAt}
+                  onChange={(e) => setSchedSendAt(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Repeat Schedule
+                </label>
+                <select
+                  value={schedRepeat}
+                  onChange={(e) => setSchedRepeat(e.target.value as 'none' | 'daily' | 'weekly')}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                >
+                  <option value="none">One-Time</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
+              <div className="flex-1">
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Message Text
+                </label>
+                <input
+                  type="text"
+                  value={schedMessage}
+                  onChange={(e) => setSchedMessage(e.target.value)}
+                  placeholder="Write the WhatsApp message to send automatically..."
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={creatingSchedule}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#57e5bf] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                {creatingSchedule ? 'Scheduling...' : 'Schedule Message'}
+              </button>
+            </div>
+            {scheduleError && <p className="text-xs text-red-400">{scheduleError}</p>}
+          </form>
+
+          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
+            {schedulesLoading ? (
+              <div className="p-8 text-center text-xs text-slate-400">Loading scheduled tasks...</div>
+            ) : schedules.length === 0 ? (
+              <div className="p-8 text-center space-y-1.5">
+                <Clock className="w-7 h-7 text-slate-600 mx-auto" />
+                <p className="text-sm font-medium text-slate-200">No scheduled messages yet</p>
+                <p className="text-xs text-slate-400">
+                  Create a schedule above or send{' '}
+                  <span className="font-mono text-[#6EF7D2]">{config.menuPrefix}schedule 30m Reminder text</span>{' '}
+                  inside WhatsApp.
+                </p>
+              </div>
+            ) : (
+              schedules.map((task) => (
+                <div
+                  key={task.id}
+                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-sm font-semibold text-white">{task.targetLabel}</span>
+                      <span className="text-slate-600">·</span>
+                      <span className="font-mono text-slate-400">
+                        {new Date(task.sendAt).toLocaleString()}
+                      </span>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-slate-300 capitalize">{task.repeat}</span>
+                      <span className="text-slate-600">·</span>
+                      <span
+                        className={`font-semibold ${
+                          task.status === 'sent'
+                            ? 'text-emerald-300'
+                            : task.status === 'failed'
+                              ? 'text-red-300'
+                              : 'text-[#6EF7D2]'
+                        }`}
+                      >
+                        {task.status}
+                      </span>
+                    </div>
+                    <p className="text-sm text-slate-300 break-words [overflow-wrap:anywhere]">
+                      {task.message}
+                    </p>
+                    {task.lastError && (
+                      <p className="text-xs text-red-400">Error: {task.lastError}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onToggleSchedule && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await onToggleSchedule(task.id, !task.enabled);
+                          setSchedules(updated);
+                        }}
+                        className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border cursor-pointer ${
+                          task.enabled
+                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {task.enabled ? 'Active' : 'Paused'}
+                      </button>
+                    )}
+                    {onDeleteSchedule && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await onDeleteSchedule(task.id);
+                          setSchedules(updated);
+                        }}
+                        aria-label={`Delete schedule for ${task.targetLabel}`}
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-red-400 rounded-xl hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))

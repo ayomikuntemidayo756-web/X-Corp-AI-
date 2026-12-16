@@ -11,8 +11,16 @@ import {
   Shield,
   FileText,
   UserCheck,
+  Mic,
+  Lock,
 } from 'lucide-react';
-import type { BotAdvancedConfig, BotConfig, WhatsAppLinkStatus } from '../types/bot';
+import type {
+  AiModelChoice,
+  AnalyticsSnapshot,
+  BotAdvancedConfig,
+  BotConfig,
+  WhatsAppLinkStatus,
+} from '../types/bot';
 
 interface ConnectViewProps {
   config: BotConfig;
@@ -24,6 +32,7 @@ interface ConnectViewProps {
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onUpdateAdvancedConfig: (patch: Partial<BotAdvancedConfig>) => Promise<void>;
   onUpdateWaProfile: (payload: { name?: string; bio?: string }) => Promise<{ summary: string }>;
+  onFetchAnalytics?: () => Promise<AnalyticsSnapshot>;
 }
 
 const PENDING_WA_PHONE_KEY = 'xcorp_pending_wa_phone';
@@ -38,6 +47,7 @@ export default function ConnectView({
   onUpdateConfig,
   onUpdateAdvancedConfig,
   onUpdateWaProfile,
+  onFetchAnalytics,
 }: ConnectViewProps) {
   const [phoneInput, setPhoneInput] = useState(() => {
     try {
@@ -51,6 +61,7 @@ export default function ConnectView({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [rateLimitStats, setRateLimitStats] = useState<{ blockedRequests: number; activeBuckets: number } | null>(null);
 
   // WhatsApp Profile & Bot Settings
   const [botDisplayName, setBotDisplayName] = useState(config.botName);
@@ -63,6 +74,15 @@ export default function ConnectView({
   useEffect(() => {
     setBotDisplayName(config.botName);
   }, [config.botName]);
+
+  useEffect(() => {
+    if (!onFetchAnalytics) return;
+    onFetchAnalytics()
+      .then((snap) => {
+        if (snap?.rateLimitStats) setRateLimitStats(snap.rateLimitStats);
+      })
+      .catch(() => undefined);
+  }, [onFetchAnalytics]);
 
   const normalizedPreview = phoneInput.replace(/[^\d]/g, '');
 
@@ -587,6 +607,177 @@ export default function ConnectView({
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      </div>
+
+      {/* AI Model, Language & Voice Studio */}
+      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
+            <Mic className="w-5 h-5 text-[#6EF7D2]" />
+          </div>
+          <div>
+            <h3 className="text-base font-semibold text-white">
+              AI Model, Language &amp; Voice Assistant Studio
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+              Configure primary Gemini failover engine, global reply language, incoming WhatsApp voice-note transcription, and spoken TTS voice replies.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Primary Gemini Model
+            </label>
+            <select
+              value={config.aiModel ?? 'gemini-3.5-flash-lite'}
+              onChange={(e) => onUpdateConfig({ aiModel: e.target.value as AiModelChoice })}
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+            >
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash (Balanced)</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Deep)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Default Reply Language
+            </label>
+            <select
+              value={config.defaultLanguage ?? 'auto'}
+              onChange={(e) => onUpdateConfig({ defaultLanguage: e.target.value })}
+              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+            >
+              <option value="auto">Auto-Detect Caller Language</option>
+              <option value="English">English</option>
+              <option value="Nigerian Pidgin">Nigerian Pidgin</option>
+              <option value="Yoruba">Yoruba</option>
+              <option value="Igbo">Igbo</option>
+              <option value="Hausa">Hausa</option>
+              <option value="French">French</option>
+              <option value="Spanish">Spanish</option>
+              <option value="Arabic">Arabic</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              TTS Voice &amp; Language
+            </label>
+            <select
+              value={config.ttsLanguage ?? 'en'}
+              onChange={(e) => onUpdateConfig({ ttsLanguage: e.target.value })}
+              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+            >
+              <option value="en">English (en)</option>
+              <option value="fr">French (fr)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="pt">Portuguese (pt)</option>
+              <option value="ar">Arabic (ar)</option>
+              <option value="de">German (de)</option>
+              <option value="hi">Hindi (hi)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Duplicate Guard Window (sec)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={300}
+              value={config.duplicateWindowSec ?? 20}
+              onChange={(e) =>
+                onUpdateConfig({ duplicateWindowSec: Math.max(0, Math.min(300, Number(e.target.value) || 0)) })
+              }
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-2 border-t border-slate-800/80">
+          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#080D18] border border-slate-800">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-100">Auto-Transcribe DM Voice Notes</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Transcribes incoming private WhatsApp voice notes via Gemini audio understanding and replies with context
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig({ voiceAutoTranscribe: !(config.voiceAutoTranscribe ?? true) })
+              }
+              className={`min-h-[36px] px-3.5 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
+                (config.voiceAutoTranscribe ?? true)
+                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}
+            >
+              {(config.voiceAutoTranscribe ?? true) ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#080D18] border border-slate-800">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-100">Spoken Voice-Note Replies (TTS)</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Also replies with an OGG Opus voice note when answering incoming DM voice notes
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig({ voiceAutoReplyTts: !config.voiceAutoReplyTts })
+              }
+              className={`min-h-[36px] px-3.5 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
+                config.voiceAutoReplyTts
+                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}
+            >
+              {config.voiceAutoReplyTts ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Security & API Rate-Limit Protection Status */}
+      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Lock className="w-4 h-4 text-[#6EF7D2]" />
+            <h3 className="text-sm font-semibold text-white">Security &amp; API Rate-Limit Status</h3>
+          </div>
+          {rateLimitStats && (
+            <span className="text-xs font-mono text-slate-300 tabular-nums">
+              {rateLimitStats.blockedRequests} blocked · {rateLimitStats.activeBuckets} active buckets
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800">
+            <p className="font-semibold text-emerald-300">Firebase Auth Enforced</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              All dashboard API routes require verified Firebase ID Bearer tokens
+            </p>
+          </div>
+          <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800">
+            <p className="font-semibold text-[#6EF7D2]">Keys Held Server-Side</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              GEMINI_API_KEY, GIPHY_API_KEY &amp; Baileys creds never enter client bundles or backups
+            </p>
+          </div>
+          <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800">
+            <p className="font-semibold text-sky-300">API Abuse Protection</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Per-UID/IP sliding rate limiter &amp; duplicate WhatsApp message-ID guard active
+            </p>
           </div>
         </div>
       </div>

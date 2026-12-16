@@ -15,7 +15,7 @@ export type PersonalityStyle =
 export type ResponseLength = 'short' | 'balanced' | 'detailed';
 export type EmojiLevel = 'minimal' | 'balanced' | 'rich';
 export type GifProvider = 'auto' | 'otakugifs' | 'waifu' | 'tenor' | 'giphy';
-export type AiModelChoice = 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
+export type AiModelChoice = 'gemini-3.5-flash-lite' | 'gemini-3.5-flash' | 'gemini-4-hydrogen';
 export type CommandPermission = 'everyone' | 'admin' | 'owner';
 export type GroupReplyTrigger = 'all' | 'mention' | 'quote' | 'ignore';
 export type GroupRuleStatus = 'allowed' | 'excluded' | 'default';
@@ -39,6 +39,7 @@ export interface ApprovedContact {
   enabled: boolean;
   blocked?: boolean;
   personality?: PersonalityStyle | '';
+  language?: string;
   replyDelayMs?: number;
   maxWords?: number;
   messageCount: number;
@@ -53,6 +54,8 @@ export interface GroupConfig {
   enabled: boolean;
   replyTrigger: GroupReplyTrigger;
   personality: PersonalityStyle | '';
+  language?: string;
+  groupRules?: string;
   customInstruction: string;
   welcomeEnabled: boolean;
   welcomeMessage: string;
@@ -98,12 +101,26 @@ export interface BotConfig {
   reactionsEnabled?: boolean;
   reactionPrefix?: string;
   gifProvider?: GifProvider;
+  defaultLanguage?: string;
+  voiceAutoTranscribe?: boolean;
+  voiceAutoReplyTts?: boolean;
+  ttsLanguage?: string;
+  ttsVoice?: string;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  quietHoursTimezoneOffset?: number;
+  autoGreetingEnabled?: boolean;
+  autoGreetingText?: string;
+  duplicateWindowSec?: number;
 }
 
 export interface BotAdvancedConfig {
   disabledCommands: string[];
   disabledReactions: string[];
   commandPermissions: Record<string, CommandPermission>;
+  commandAliases?: Record<string, string>;
+  customCommandDescriptions?: Record<string, string>;
   capabilityToggles: Record<string, boolean>;
   loggingSettings: {
     saveIncomingLogs: boolean;
@@ -129,7 +146,14 @@ export interface ActivityLogEntry {
   reply: string | null;
   status: 'replied' | 'skipped' | 'blocked' | 'error';
   reason: string;
-  engine: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'instant-rule' | 'bot-menu' | 'policy' | 'manual';
+  engine:
+    | 'gemini-4-hydrogen'
+    | 'gemini-3.5-flash-lite'
+    | 'gemini-3.5-flash'
+    | 'instant-rule'
+    | 'bot-menu'
+    | 'policy'
+    | 'manual';
   latencyMs: number;
 }
 
@@ -284,4 +308,67 @@ export interface SendGroupReplyPayload {
   message: string;
   replyToMessageId?: string;
   gifReaction?: string;
+}
+
+export interface ScheduledTask {
+  id: string;
+  targetJid: string;
+  targetLabel: string;
+  message: string;
+  sendAt: string;
+  repeat: 'none' | 'daily' | 'weekly';
+  enabled: boolean;
+  status: 'pending' | 'sent' | 'failed';
+  lastRunAt?: string;
+  lastError?: string;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  playerKey: string;
+  playerName: string;
+  points: number;
+  wins: number;
+  gamesPlayed: number;
+  lastPlayedAt: string;
+}
+
+export type AuditCategory = 'connection' | 'ai_failover' | 'api_error' | 'admin' | 'automation' | 'security';
+
+export interface AuditEventEntry {
+  id: string;
+  timestamp: string;
+  category: AuditCategory;
+  source: string;
+  summary: string;
+  modelUsed?: string;
+  retries?: number;
+  details?: string;
+}
+
+export interface DailyMetricEntry {
+  date: string;
+  received: number;
+  answered: number;
+  gifs: number;
+  games: number;
+  errors: number;
+  avgLatencyMs: number;
+}
+
+export interface AnalyticsSnapshot {
+  uptimeSeconds: number;
+  totalReceived: number;
+  totalAnswered: number;
+  totalGifs: number;
+  totalGames: number;
+  totalErrors: number;
+  commandUsage: Record<string, number>;
+  topCommands: Array<{ command: string; count: number }>;
+  dailyMetrics: DailyMetricEntry[];
+  leaderboard: LeaderboardEntry[];
+  rateLimitStats?: {
+    blockedRequests: number;
+    activeBuckets: number;
+  };
 }

@@ -56,6 +56,9 @@ service cloud.firestore {
           'pauseUntil', 'personalityStyle', 'responseLength', 'emojiLevel',
           'replyDelayMs', 'aiModel', 'aiTemperature', 'reactionsEnabled',
           'reactionPrefix', 'gifProvider',
+          'defaultLanguage', 'voiceAutoTranscribe', 'voiceAutoReplyTts', 'ttsLanguage', 'ttsVoice',
+          'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'quietHoursTimezoneOffset',
+          'autoGreetingEnabled', 'autoGreetingText', 'duplicateWindowSec',
           'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
@@ -89,11 +92,23 @@ service cloud.firestore {
         && (!('responseLength' in data) || data.responseLength in ['short', 'balanced', 'detailed'])
         && (!('emojiLevel' in data) || data.emojiLevel in ['minimal', 'balanced', 'rich'])
         && (!('replyDelayMs' in data) || (data.replyDelayMs is int && data.replyDelayMs >= 0 && data.replyDelayMs <= 15000))
-        && (!('aiModel' in data) || data.aiModel in ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'])
+        && (!('aiModel' in data) || data.aiModel in ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-4-hydrogen'])
         && (!('aiTemperature' in data) || ((data.aiTemperature is number) && data.aiTemperature >= 0 && data.aiTemperature <= 1))
         && (!('reactionsEnabled' in data) || data.reactionsEnabled is bool)
         && (!('reactionPrefix' in data) || (data.reactionPrefix is string && data.reactionPrefix.size() >= 1 && data.reactionPrefix.size() <= 4))
         && (!('gifProvider' in data) || data.gifProvider in ['auto', 'otakugifs', 'waifu', 'tenor', 'giphy'])
+        && (!('defaultLanguage' in data) || (data.defaultLanguage is string && data.defaultLanguage.size() <= 32))
+        && (!('voiceAutoTranscribe' in data) || data.voiceAutoTranscribe is bool)
+        && (!('voiceAutoReplyTts' in data) || data.voiceAutoReplyTts is bool)
+        && (!('ttsLanguage' in data) || (data.ttsLanguage is string && data.ttsLanguage.size() <= 16))
+        && (!('ttsVoice' in data) || (data.ttsVoice is string && data.ttsVoice.size() <= 24))
+        && (!('quietHoursEnabled' in data) || data.quietHoursEnabled is bool)
+        && (!('quietHoursStart' in data) || (data.quietHoursStart is string && data.quietHoursStart.size() <= 8))
+        && (!('quietHoursEnd' in data) || (data.quietHoursEnd is string && data.quietHoursEnd.size() <= 8))
+        && (!('quietHoursTimezoneOffset' in data) || (data.quietHoursTimezoneOffset is int && data.quietHoursTimezoneOffset >= -12 && data.quietHoursTimezoneOffset <= 14))
+        && (!('autoGreetingEnabled' in data) || data.autoGreetingEnabled is bool)
+        && (!('autoGreetingText' in data) || (data.autoGreetingText is string && data.autoGreetingText.size() <= 500))
+        && (!('duplicateWindowSec' in data) || (data.duplicateWindowSec is int && data.duplicateWindowSec >= 0 && data.duplicateWindowSec <= 300))
         && data.updatedAt is timestamp;
     }
 
@@ -105,13 +120,16 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'disabledCommands', 'disabledReactions',
-          'commandPermissions', 'capabilityToggles', 'loggingSettings',
+          'commandPermissions', 'commandAliases', 'customCommandDescriptions',
+          'capabilityToggles', 'loggingSettings',
           'privacySettings', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
         && data.disabledCommands is list && data.disabledCommands.size() <= 200
         && data.disabledReactions is list && data.disabledReactions.size() <= 100
         && data.commandPermissions is map && data.commandPermissions.size() <= 200
+        && (!('commandAliases' in data) || (data.commandAliases is map && data.commandAliases.size() <= 100))
+        && (!('customCommandDescriptions' in data) || (data.customCommandDescriptions is map && data.customCommandDescriptions.size() <= 100))
         && data.capabilityToggles is map && data.capabilityToggles.size() <= 60
         && data.loggingSettings is map && data.loggingSettings.size() <= 20
         && data.privacySettings is map && data.privacySettings.size() <= 20
@@ -125,7 +143,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'name', 'phone', 'relationship', 'customInstruction',
-          'enabled', 'blocked', 'personality', 'replyDelayMs', 'maxWords',
+          'enabled', 'blocked', 'personality', 'language', 'replyDelayMs', 'maxWords',
           'messageCount', 'lastActiveAt', 'createdAt', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
@@ -136,6 +154,7 @@ service cloud.firestore {
         && data.enabled is bool
         && (!('blocked' in data) || data.blocked is bool)
         && (!('personality' in data) || (data.personality is string && data.personality.size() <= 32))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 32))
         && (!('replyDelayMs' in data) || (data.replyDelayMs is int && data.replyDelayMs >= 0 && data.replyDelayMs <= 15000))
         && (!('maxWords' in data) || (data.maxWords is int && data.maxWords >= 8 && data.maxWords <= 300))
         && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 1000000
@@ -153,7 +172,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'groupJid', 'subject', 'status', 'enabled', 'replyTrigger',
-          'personality', 'customInstruction', 'welcomeEnabled', 'welcomeMessage',
+          'personality', 'language', 'groupRules', 'customInstruction', 'welcomeEnabled', 'welcomeMessage',
           'goodbyeEnabled', 'goodbyeMessage', 'antiSpamEnabled', 'antiLinkEnabled',
           'messageCount', 'replyCount', 'lastActiveAt', 'createdAt', 'updatedAt'
         ])
@@ -164,6 +183,8 @@ service cloud.firestore {
         && data.enabled is bool
         && data.replyTrigger in ['all', 'mention', 'quote', 'ignore']
         && (!('personality' in data) || (data.personality is string && data.personality.size() <= 32))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 32))
+        && (!('groupRules' in data) || (data.groupRules is string && data.groupRules.size() <= 1000))
         && data.customInstruction is string && data.customInstruction.size() <= 500
         && data.welcomeEnabled is bool
         && data.welcomeMessage is string && data.welcomeMessage.size() <= 500
@@ -234,7 +255,7 @@ service cloud.firestore {
         && (!('reply' in data) || data.reply == null || (data.reply is string && data.reply.size() <= 2000))
         && data.status in ['replied', 'skipped', 'blocked', 'error']
         && data.reason is string && data.reason.size() <= 500
-        && data.engine in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'instant-rule', 'bot-menu', 'policy', 'manual']
+        && data.engine in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'instant-rule', 'bot-menu', 'policy', 'manual']
         && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 300000
         && data.createdAt is timestamp;
     }
@@ -304,13 +325,17 @@ service cloud.firestore {
                 'pauseUntil', 'personalityStyle', 'responseLength', 'emojiLevel',
                 'replyDelayMs', 'aiModel', 'aiTemperature', 'reactionsEnabled',
                 'reactionPrefix', 'gifProvider',
+                'defaultLanguage', 'voiceAutoTranscribe', 'voiceAutoReplyTts', 'ttsLanguage', 'ttsVoice',
+                'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'quietHoursTimezoneOffset',
+                'autoGreetingEnabled', 'autoGreetingText', 'duplicateWindowSec',
                 'updatedAt'
               ]))
             || (settingId == 'advanced'
               && isValidAdvancedSettings(incoming(), userId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'ownerUid', 'disabledCommands', 'disabledReactions',
-                'commandPermissions', 'capabilityToggles', 'loggingSettings',
+                'commandPermissions', 'commandAliases', 'customCommandDescriptions',
+                'capabilityToggles', 'loggingSettings',
                 'privacySettings', 'updatedAt'
               ]))
           );
@@ -331,7 +356,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'relationship', 'customInstruction',
-            'enabled', 'blocked', 'personality', 'replyDelayMs', 'maxWords',
+            'enabled', 'blocked', 'personality', 'language', 'replyDelayMs', 'maxWords',
             'messageCount', 'lastActiveAt', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
@@ -351,7 +376,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'groupJid', 'subject', 'status', 'enabled', 'replyTrigger',
-            'personality', 'customInstruction', 'welcomeEnabled', 'welcomeMessage',
+            'personality', 'language', 'groupRules', 'customInstruction', 'welcomeEnabled', 'welcomeMessage',
             'goodbyeEnabled', 'goodbyeMessage', 'antiSpamEnabled', 'antiLinkEnabled',
             'messageCount', 'replyCount', 'lastActiveAt', 'updatedAt'
           ]);

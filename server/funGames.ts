@@ -1,3 +1,5 @@
+import type { LeaderboardEntry } from '../src/types/bot.ts';
+
 interface HangmanSession {
   kind: 'hangman';
   word: string;
@@ -35,12 +37,40 @@ interface BingoSession {
   drawn: number[];
 }
 
+interface QuizSession {
+  kind: 'quiz';
+  question: string;
+  options: [string, string, string, string];
+  correctIndex: number; // 0-3 (A-D)
+  category: string;
+  attempts: number;
+}
+
+interface ScrambleSession {
+  kind: 'scramble';
+  word: string;
+  scrambled: string;
+  hint: string;
+  attempts: number;
+}
+
+interface DailySession {
+  kind: 'daily';
+  dateKey: string;
+  word: string;
+  guesses: string[];
+  maxGuesses: number;
+}
+
 export type ChatGameSession = (
   | HangmanSession
   | WordleSession
   | GuessNumberSession
   | TicTacToeSession
   | BingoSession
+  | QuizSession
+  | ScrambleSession
+  | DailySession
 ) & {
   chatJid: string;
   ownerUid: string;
@@ -56,6 +86,60 @@ export interface FunCommandResult {
   reason?: string;
   gameEnded?: boolean;
   gameStarted?: boolean;
+  pointsAwarded?: number;
+}
+
+const leaderboardByUid = new Map<string, Map<string, LeaderboardEntry>>();
+const dailySolvedByUser = new Map<string, Set<string>>();
+let onLeaderboardPersist: ((uid: string, entries: LeaderboardEntry[]) => void) | null = null;
+
+export function configureLeaderboardPersistence(
+  cb: (uid: string, entries: LeaderboardEntry[]) => void
+): void {
+  onLeaderboardPersist = cb;
+}
+
+export function loadLeaderboardForUid(uid: string, entries: LeaderboardEntry[]): void {
+  const map = new Map<string, LeaderboardEntry>();
+  for (const e of entries) {
+    if (e?.playerKey) map.set(e.playerKey, e);
+  }
+  leaderboardByUid.set(uid, map);
+}
+
+export function getLeaderboardForUid(uid: string, limit = 15): LeaderboardEntry[] {
+  const map = leaderboardByUid.get(uid);
+  if (!map) return [];
+  return Array.from(map.values())
+    .sort((a, b) => b.points - a.points || b.wins - a.wins)
+    .slice(0, limit);
+}
+
+export function recordPlayerGameScore(
+  uid: string,
+  playerId: string,
+  playerName: string,
+  pointsDelta: number,
+  won: boolean
+): LeaderboardEntry {
+  let map = leaderboardByUid.get(uid);
+  if (!map) {
+    map = new Map<string, LeaderboardEntry>();
+    leaderboardByUid.set(uid, map);
+  }
+  const cleanKey = (playerId || playerName || 'player').split('@')[0].trim() || 'player';
+  const prev = map.get(cleanKey);
+  const entry: LeaderboardEntry = {
+    playerKey: cleanKey,
+    playerName: playerName?.trim() || prev?.playerName || cleanKey,
+    points: Math.max(0, (prev?.points ?? 0) + pointsDelta),
+    wins: (prev?.wins ?? 0) + (won ? 1 : 0),
+    gamesPlayed: (prev?.gamesPlayed ?? 0) + 1,
+    lastPlayedAt: new Date().toISOString(),
+  };
+  map.set(cleanKey, entry);
+  onLeaderboardPersist?.(uid, Array.from(map.values()));
+  return entry;
 }
 
 // Strictly keyed per user + per chatJid so games NEVER cross-contaminate chats
@@ -180,6 +264,111 @@ const PARTY_CHALLENGES = [
   '⚡ *Challenge:* Admit the last thing you bought that you definitely did not need.',
   '⚡ *Challenge:* Reply to this with a 1-sentence motivational roast for yourself.',
 ];
+
+const QUIZ_BANK: Array<{
+  category: string;
+  question: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+}> = [
+  {
+    category: 'Tech',
+    question: 'What does HTTP status code 503 specifically indicate?',
+    options: ['Not Found', 'Service Unavailable', 'Unauthorized', 'Moved Permanently'],
+    correctIndex: 1,
+  },
+  {
+    category: 'Geography',
+    question: 'Which city is the federal capital of Nigeria?',
+    options: ['Lagos', 'Kano', 'Abuja', 'Ibadan'],
+    correctIndex: 2,
+  },
+  {
+    category: 'Science',
+    question: 'Which planet in our solar system has the shortest day (~10 hours)?',
+    options: ['Mercury', 'Mars', 'Jupiter', 'Saturn'],
+    correctIndex: 2,
+  },
+  {
+    category: 'General',
+    question: 'How many sides does a dodecagon have?',
+    options: ['10', '12', '14', '20'],
+    correctIndex: 1,
+  },
+  {
+    category: 'Computing',
+    question: 'In Git, which command downloads remote commits WITHOUT merging them into your branch?',
+    options: ['git pull', 'git fetch', 'git clone', 'git rebase'],
+    correctIndex: 1,
+  },
+  {
+    category: 'Nature',
+    question: 'Which mammal is capable of true sustained flight?',
+    options: ['Flying Squirrel', 'Sugar Glider', 'Bat', 'Colugo'],
+    correctIndex: 2,
+  },
+  {
+    category: 'Space',
+    question: 'About how long does light from the Sun take to reach Earth?',
+    options: ['8 seconds', '8 minutes', '8 hours', '8 days'],
+    correctIndex: 1,
+  },
+  {
+    category: 'History',
+    question: 'In which year was the World Wide Web opened to the general public?',
+    options: ['1984', '1991', '1997', '2001'],
+    correctIndex: 1,
+  },
+  {
+    category: 'Chemistry',
+    question: 'What is the chemical symbol for Potassium?',
+    options: ['P', 'Pt', 'K', 'Po'],
+    correctIndex: 2,
+  },
+  {
+    category: 'Culture',
+    question: 'Which African country won the 2023 Africa Cup of Nations (played in 2024)?',
+    options: ['Nigeria', 'Ivory Coast', 'Senegal', 'Morocco'],
+    correctIndex: 1,
+  },
+];
+
+const SCRAMBLE_WORDS: Array<{ word: string; hint: string }> = [
+  { word: 'WHATSAPP', hint: 'Popular green messaging app' },
+  { word: 'PYTHON', hint: 'Popular snake and programming language' },
+  { word: 'GALAXY', hint: 'Massive system of billions of stars' },
+  { word: 'DIAMOND', hint: 'Hardest natural gemstone' },
+  { word: 'AVOCADO', hint: 'Green creamy fruit used for guacamole' },
+  { word: 'PHOENIX', hint: 'Mythical bird reborn from ashes' },
+  { word: 'VOLCANO', hint: 'Mountain that erupts lava' },
+  { word: 'COMPASS', hint: 'Navigation tool pointing north' },
+  { word: 'NETWORK', hint: 'Connected computers or systems' },
+  { word: 'HORIZON', hint: 'Line where earth meets the sky' },
+  { word: 'LANTERN', hint: 'Portable lamp with a protective glass case' },
+  { word: 'QUARTZ', hint: 'Crystal mineral used in watches' },
+];
+
+function scrambleWord(word: string): string {
+  const letters = word.split('');
+  for (let attempt = 0; attempt < 8; attempt++) {
+    for (let i = letters.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [letters[i], letters[j]] = [letters[j], letters[i]];
+    }
+    if (letters.join('') !== word) break;
+  }
+  return letters.join(' ');
+}
+
+function getDailyWordAndKey(): { dateKey: string; word: string } {
+  const dateKey = new Date().toISOString().slice(0, 10);
+  let hash = 0;
+  for (let i = 0; i < dateKey.length; i++) {
+    hash = (hash * 31 + dateKey.charCodeAt(i)) >>> 0;
+  }
+  const word = WORDLE_WORDS[hash % WORDLE_WORDS.length] || 'CRANE';
+  return { dateKey, word };
+}
 
 function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
@@ -359,9 +548,46 @@ export function runFunOrGameCommand(params: {
     };
   }
 
+  // Global cancel active game (.cancelgame / .stopgame / .endgame)
+  if (cmd === 'cancelgame' || cmd === 'stopgame' || cmd === 'endgame') {
+    const had = clearChatGameSession(uid, chatJid);
+    return {
+      matched: true,
+      reply: had
+        ? '🛑 Ended the active game in this chat.'
+        : `No active game running right now. Start one with *${prefix}ttt*, *${prefix}wordle*, *${prefix}quiz*, or *${prefix}scramble*!`,
+      reason: `Command: ${cmd}`,
+      gameEnded: had,
+    };
+  }
+
+  // Leaderboard (.leaderboard / .lb / .scores)
+  if (cmd === 'leaderboard' || cmd === 'lb' || cmd === 'scores') {
+    const top = getLeaderboardForUid(uid, 10);
+    if (top.length === 0) {
+      return {
+        matched: true,
+        reply: `🏆 *Game Leaderboard*\nNo points scored yet! Play *${prefix}quiz*, *${prefix}wordle*, *${prefix}scramble*, *${prefix}ttt*, or *${prefix}daily* to earn points.`,
+        gifTag: 'celebrate',
+        reason: 'Command: leaderboard (empty)',
+      };
+    }
+    const medals = ['🥇', '🥈', '🥉'];
+    const lines = top.map(
+      (e, idx) =>
+        `${medals[idx] ?? `${idx + 1}.`} *${e.playerName}* — *${e.points} pts* (${e.wins}W / ${e.gamesPlayed}G)`
+    );
+    return {
+      matched: true,
+      reply: `🏆 *X-Corp Game Leaderboard*\n\n${lines.join('\n')}`,
+      gifTag: 'celebrate',
+      reason: 'Command: leaderboard',
+    };
+  }
+
   // Quit active game in this chat
   if (lowerArg === 'quit' || lowerArg === 'stop' || lowerArg === 'exit' || lowerArg === 'reset') {
-    if (['ttt', 'tictactoe', 'hangman', 'wordle', 'guessnumber', 'numguess', 'bingo'].includes(cmd)) {
+    if (['ttt', 'tictactoe', 'hangman', 'wordle', 'guessnumber', 'numguess', 'bingo', 'quiz', 'scramble', 'wordgame', 'daily'].includes(cmd)) {
       const had = clearChatGameSession(uid, chatJid);
       return {
         matched: true,
@@ -391,12 +617,18 @@ export function runFunOrGameCommand(params: {
       let winner = checkTttWinner(existing.board);
       if (winner) {
         clearChatGameSession(uid, chatJid);
+        if (winner === 'X' || winner === 'O') {
+          const winnerName = winner === 'X' ? existing.playerX : existing.playerO;
+          recordPlayerGameScore(uid, winnerName, winnerName, 15, true);
+        } else {
+          recordPlayerGameScore(uid, senderId, senderName, 5, false);
+        }
         const label =
           winner === 'DRAW'
             ? "🤝 It's a *Draw*!"
             : winner === 'X'
-              ? `🏆 *${existing.playerX}* (❌) wins!`
-              : `🏆 *${existing.playerO}* (⭕) wins!`;
+              ? `🏆 *${existing.playerX}* (❌) wins! (+15 pts)`
+              : `🏆 *${existing.playerO}* (⭕) wins! (+15 pts)`;
         return {
           matched: true,
           reply: `🎮 *Tic-Tac-Toe Finished!*\n\n${renderTttBoard(existing.board)}\n\n${label}`,
@@ -412,11 +644,16 @@ export function runFunOrGameCommand(params: {
         winner = checkTttWinner(existing.board);
         if (winner) {
           clearChatGameSession(uid, chatJid);
+          if (winner === 'X') {
+            recordPlayerGameScore(uid, senderId, senderName, 15, true);
+          } else {
+            recordPlayerGameScore(uid, senderId, senderName, winner === 'DRAW' ? 5 : 1, false);
+          }
           const label =
             winner === 'DRAW'
-              ? "🤝 It's a *Draw*!"
+              ? "🤝 It's a *Draw*! (+5 pts)"
               : winner === 'X'
-                ? `🏆 *${senderName}* (❌) wins!`
+                ? `🏆 *${senderName}* (❌) wins! (+15 pts)`
                 : '🤖 *Bot (⭕)* wins!';
           return {
             matched: true,
@@ -602,9 +839,10 @@ export function runFunOrGameCommand(params: {
       const won = checkBingoWin(existing.grid);
       if (won) {
         clearChatGameSession(uid, chatJid);
+        recordPlayerGameScore(uid, senderId, senderName, 20, true);
         return {
           matched: true,
-          reply: `🎱 Ball drawn: *${ball}* — ${hitText}\n\n${renderBingoCard(existing)}\n\n🎉 *BINGO! ${senderName} wins in ${existing.drawn.length} draws!*`,
+          reply: `🎱 Ball drawn: *${ball}* — ${hitText}\n\n${renderBingoCard(existing)}\n\n🎉 *BINGO! ${senderName} wins in ${existing.drawn.length} draws!* (+20 pts)`,
           gifTag: 'celebrate',
           gameEnded: true,
           reason: 'Command: bingo win',
@@ -631,9 +869,10 @@ export function runFunOrGameCommand(params: {
       const won = checkBingoWin(existing.grid);
       if (won) {
         clearChatGameSession(uid, chatJid);
+        recordPlayerGameScore(uid, senderId, senderName, 20, true);
         return {
           matched: true,
-          reply: `✅ Marked *${num}*!\n\n${renderBingoCard(existing)}\n\n🎉 *BINGO! ${senderName} completed a line!*`,
+          reply: `✅ Marked *${num}*!\n\n${renderBingoCard(existing)}\n\n🎉 *BINGO! ${senderName} completed a line!* (+20 pts)`,
           gifTag: 'celebrate',
           gameEnded: true,
           reason: 'Command: bingo win',
@@ -654,13 +893,125 @@ export function runFunOrGameCommand(params: {
     };
   }
 
+  // 5b. Interactive Multiple-Choice Quiz (.quiz)
+  if (cmd === 'quiz') {
+    const existing = getSession(uid, chatJid);
+    if (arg && existing?.kind === 'quiz') {
+      return handleGuessInSession(uid, chatJid, existing, arg.trim(), prefix, senderId, senderName);
+    }
+    const q = pickRandom(QUIZ_BANK);
+    const session: ChatGameSession = {
+      kind: 'quiz',
+      question: q.question,
+      options: q.options,
+      correctIndex: q.correctIndex,
+      category: q.category,
+      attempts: 0,
+      chatJid,
+      ownerUid: uid,
+      startedBy: senderName,
+      updatedAt: Date.now(),
+    };
+    setSession(uid, chatJid, session);
+    const labels = ['A', 'B', 'C', 'D'];
+    const optionsText = q.options.map((o, i) => `*${labels[i]}.* ${o}`).join('\n');
+    return {
+      matched: true,
+      reply: `🧠 *Quiz Time (${q.category})*\n\n${q.question}\n\n${optionsText}\n\nReply with *A*, *B*, *C*, or *D* (or *${prefix}guess B*)!`,
+      gifTag: 'confused',
+      gameStarted: true,
+      reason: 'Command: quiz start',
+    };
+  }
+
+  // 5c. Word Scramble (.scramble / .wordgame)
+  if (cmd === 'scramble' || cmd === 'wordgame') {
+    const existing = getSession(uid, chatJid);
+    if (arg && existing?.kind === 'scramble') {
+      return handleGuessInSession(uid, chatJid, existing, arg.trim(), prefix, senderId, senderName);
+    }
+    const pick = pickRandom(SCRAMBLE_WORDS);
+    const scrambled = scrambleWord(pick.word);
+    const session: ChatGameSession = {
+      kind: 'scramble',
+      word: pick.word,
+      scrambled,
+      hint: pick.hint,
+      attempts: 0,
+      chatJid,
+      ownerUid: uid,
+      startedBy: senderName,
+      updatedAt: Date.now(),
+    };
+    setSession(uid, chatJid, session);
+    return {
+      matched: true,
+      reply: `🔤 *Word Scramble Started!*\n\nUnscramble: *${scrambled}*\n💡 Hint: _${pick.hint}_\n\nType the word or *${prefix}guess WORD*! (+15 pts)`,
+      gifTag: 'huh',
+      gameStarted: true,
+      reason: 'Command: scramble start',
+    };
+  }
+
+  // 5d. Daily Challenge (.daily)
+  if (cmd === 'daily') {
+    const { dateKey, word } = getDailyWordAndKey();
+    const userDayKey = `${uid}:${senderId.split('@')[0]}`;
+    const solvedSet = dailySolvedByUser.get(userDayKey);
+    if (solvedSet?.has(dateKey)) {
+      return {
+        matched: true,
+        reply: `📅 You already conquered today's Daily Challenge (*${dateKey}*)! Come back tomorrow or play *${prefix}wordle* / *${prefix}quiz*.`,
+        gifTag: 'thumbsup',
+        reason: 'Command: daily already solved',
+      };
+    }
+    if (arg && /^[a-z]{5}$/i.test(arg.trim())) {
+      let existing = getSession(uid, chatJid);
+      if (!existing || existing.kind !== 'daily') {
+        existing = {
+          kind: 'daily',
+          dateKey,
+          word,
+          guesses: [],
+          maxGuesses: 6,
+          chatJid,
+          ownerUid: uid,
+          startedBy: senderName,
+          updatedAt: Date.now(),
+        };
+        setSession(uid, chatJid, existing);
+      }
+      return handleGuessInSession(uid, chatJid, existing, arg.trim(), prefix, senderId, senderName);
+    }
+    const session: ChatGameSession = {
+      kind: 'daily',
+      dateKey,
+      word,
+      guesses: [],
+      maxGuesses: 6,
+      chatJid,
+      ownerUid: uid,
+      startedBy: senderName,
+      updatedAt: Date.now(),
+    };
+    setSession(uid, chatJid, session);
+    return {
+      matched: true,
+      reply: `📅 *Daily Challenge (${dateKey})*\nSolve today's shared *5-letter Wordle* in 6 tries to earn *+20 pts*!\nReply any 5-letter word or *${prefix}guess CRANE*.`,
+      gifTag: 'yay',
+      gameStarted: true,
+      reason: 'Command: daily start',
+    };
+  }
+
   // 6. Universal .guess <value> handler scoped strictly to THIS chatJid
   if (cmd === 'guess') {
     const existing = getSession(uid, chatJid);
     if (!existing) {
       return {
         matched: true,
-        reply: `No active game in this chat. Start one with *${prefix}guessnumber*, *${prefix}hangman*, or *${prefix}wordle*!`,
+        reply: `No active game in this chat. Start one with *${prefix}guessnumber*, *${prefix}hangman*, *${prefix}wordle*, *${prefix}quiz*, or *${prefix}scramble*!`,
         reason: 'Command: guess (no game)',
       };
     }
@@ -671,7 +1022,7 @@ export function runFunOrGameCommand(params: {
         reason: 'Command: guess hint',
       };
     }
-    return handleGuessInSession(uid, chatJid, existing, arg.trim(), prefix);
+    return handleGuessInSession(uid, chatJid, existing, arg.trim(), prefix, senderId, senderName);
   }
 
   return { matched: false };
@@ -682,7 +1033,9 @@ function handleGuessInSession(
   chatJid: string,
   session: ChatGameSession,
   rawGuess: string,
-  prefix: string
+  prefix: string,
+  senderId = '',
+  senderName = 'Player'
 ): FunCommandResult {
   if (session.kind === 'guessnumber') {
     const num = Number(rawGuess);
@@ -692,9 +1045,10 @@ function handleGuessInSession(
     session.attempts += 1;
     if (num === session.target) {
       clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 10, true);
       return {
         matched: true,
-        reply: `🎯 *Bullseye!* The secret number was *${session.target}*! You cracked it in *${session.attempts}* tries.`,
+        reply: `🎯 *Bullseye!* The secret number was *${session.target}*! ${senderName} cracked it in *${session.attempts}* tries! (+10 pts)`,
         gifTag: 'celebrate',
         gameEnded: true,
         reason: 'Game: guessnumber win',
@@ -702,6 +1056,7 @@ function handleGuessInSession(
     }
     if (session.attempts >= session.maxAttempts) {
       clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 1, false);
       return {
         matched: true,
         reply: `💥 Out of tries! The secret number was *${session.target}*. Start again with *${prefix}guessnumber*!`,
@@ -729,9 +1084,10 @@ function handleGuessInSession(
     if (clean.length > 1) {
       if (clean === session.word) {
         clearChatGameSession(uid, chatJid);
+        recordPlayerGameScore(uid, senderId || senderName, senderName, 15, true);
         return {
           matched: true,
-          reply: `🏆 *You solved it!* The word was *${session.word}*!`,
+          reply: `🏆 *${senderName} solved it!* The word was *${session.word}*! (+15 pts)`,
           gifTag: 'celebrate',
           gameEnded: true,
           reason: 'Game: hangman win',
@@ -751,9 +1107,10 @@ function handleGuessInSession(
     const allRevealed = session.word.split('').every((ch) => session.guessed.includes(ch));
     if (allRevealed) {
       clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 15, true);
       return {
         matched: true,
-        reply: `🏆 *Hangman Cleared!* Word: *${session.word}*\nMistakes: ${session.wrongCount}/${session.maxWrong}`,
+        reply: `🏆 *Hangman Cleared!* Word: *${session.word}*\nMistakes: ${session.wrongCount}/${session.maxWrong} (+15 pts)`,
         gifTag: 'celebrate',
         gameEnded: true,
         reason: 'Game: hangman win',
@@ -761,6 +1118,7 @@ function handleGuessInSession(
     }
     if (session.wrongCount >= session.maxWrong) {
       clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 1, false);
       return {
         matched: true,
         reply: `${renderHangman(session)}\n\n💀 *Game Over!* The word was *${session.word}*.`,
@@ -777,38 +1135,119 @@ function handleGuessInSession(
     };
   }
 
-  if (session.kind === 'wordle') {
+  if (session.kind === 'wordle' || session.kind === 'daily') {
     const guess = rawGuess.toUpperCase().replace(/[^A-Z]/g, '');
+    const targetWord = session.kind === 'daily' ? session.word : session.answer;
     if (guess.length !== 5) {
-      return { matched: true, reply: 'Wordle guesses must be exactly *5 letters* (e.g. *CRANE*).', reason: 'Game: wordle invalid' };
+      return { matched: true, reply: 'Guesses must be exactly *5 letters* (e.g. *CRANE*).', reason: `Game: ${session.kind} invalid` };
     }
     session.guesses.push(guess);
-    const board = session.guesses.map((g) => evaluateWordleGuess(g, session.answer)).join('\n');
-    if (guess === session.answer) {
+    const board = session.guesses.map((g) => evaluateWordleGuess(g, targetWord)).join('\n');
+    if (guess === targetWord) {
       clearChatGameSession(uid, chatJid);
+      const pts = session.kind === 'daily' ? 20 : 15;
+      recordPlayerGameScore(uid, senderId || senderName, senderName, pts, true);
+      if (session.kind === 'daily') {
+        const uKey = `${uid}:${(senderId || senderName).split('@')[0]}`;
+        const set = dailySolvedByUser.get(uKey) ?? new Set<string>();
+        set.add(session.dateKey);
+        dailySolvedByUser.set(uKey, set);
+      }
       return {
         matched: true,
-        reply: `🟩🟨⬛ *Wordle Solved in ${session.guesses.length}/${session.maxGuesses}!*\n\n${board}`,
+        reply: `🟩🟨⬛ *${session.kind === 'daily' ? 'Daily Challenge' : 'Wordle'} Solved in ${session.guesses.length}/${session.maxGuesses}!* (+${pts} pts)\n\n${board}`,
         gifTag: 'celebrate',
         gameEnded: true,
-        reason: 'Game: wordle win',
+        reason: `Game: ${session.kind} win`,
       };
     }
     if (session.guesses.length >= session.maxGuesses) {
       clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 1, false);
       return {
         matched: true,
-        reply: `🟩🟨⬛ *Wordle Over!*\n\n${board}\n\nSecret word: *${session.answer}*`,
+        reply: `🟩🟨⬛ *${session.kind === 'daily' ? 'Daily Challenge' : 'Wordle'} Over!*\n\n${board}\n\nSecret word: *${targetWord}*`,
         gifTag: 'facepalm',
         gameEnded: true,
-        reason: 'Game: wordle lose',
+        reason: `Game: ${session.kind} lose`,
       };
     }
     setSession(uid, chatJid, session);
     return {
       matched: true,
-      reply: `🟩🟨⬛ *Wordle (${session.guesses.length}/${session.maxGuesses})*\n\n${board}\n\nNext: *${prefix}guess <5-letter word>*`,
-      reason: 'Game: wordle turn',
+      reply: `🟩🟨⬛ *${session.kind === 'daily' ? 'Daily' : 'Wordle'} (${session.guesses.length}/${session.maxGuesses})*\n\n${board}\n\nNext: *${prefix}guess <5-letter word>*`,
+      reason: `Game: ${session.kind} turn`,
+    };
+  }
+
+  if (session.kind === 'quiz') {
+    const clean = rawGuess.trim().toUpperCase();
+    const mapIdx: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
+    let chosenIdx = mapIdx[clean];
+    if (chosenIdx === undefined) {
+      const textIdx = session.options.findIndex((o) => o.toLowerCase() === rawGuess.trim().toLowerCase());
+      if (textIdx !== -1) chosenIdx = textIdx;
+    }
+    if (chosenIdx === undefined) {
+      return { matched: true, reply: 'Pick *A*, *B*, *C*, or *D*!', reason: 'Game: quiz invalid' };
+    }
+    session.attempts += 1;
+    clearChatGameSession(uid, chatJid);
+    const labels = ['A', 'B', 'C', 'D'];
+    const rightOpt = `${labels[session.correctIndex]}. ${session.options[session.correctIndex]}`;
+    if (chosenIdx === session.correctIndex) {
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 10, true);
+      return {
+        matched: true,
+        reply: `✅ *Correct, ${senderName}!* (${rightOpt}) — *+10 pts* added to the leaderboard!`,
+        gifTag: 'celebrate',
+        gameEnded: true,
+        reason: 'Game: quiz win',
+      };
+    }
+    recordPlayerGameScore(uid, senderId || senderName, senderName, 0, false);
+    return {
+      matched: true,
+      reply: `❌ Not quite! The right answer was *${rightOpt}*. Try another with *${prefix}quiz*!`,
+      gifTag: 'facepalm',
+      gameEnded: true,
+      reason: 'Game: quiz wrong',
+    };
+  }
+
+  if (session.kind === 'scramble') {
+    const clean = rawGuess.toUpperCase().replace(/[^A-Z]/g, '');
+    if (!clean) {
+      return { matched: true, reply: 'Type the unscrambled word!', reason: 'Game: scramble invalid' };
+    }
+    session.attempts += 1;
+    if (clean === session.word) {
+      clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 15, true);
+      return {
+        matched: true,
+        reply: `🎉 *${senderName} unscrambled it!* Word: *${session.word}* (Tries: ${session.attempts}, *+15 pts*!)`,
+        gifTag: 'celebrate',
+        gameEnded: true,
+        reason: 'Game: scramble win',
+      };
+    }
+    if (session.attempts >= 5) {
+      clearChatGameSession(uid, chatJid);
+      recordPlayerGameScore(uid, senderId || senderName, senderName, 1, false);
+      return {
+        matched: true,
+        reply: `⏱️ Out of tries! The word was *${session.word}*. Play again with *${prefix}scramble*.`,
+        gifTag: 'shrug',
+        gameEnded: true,
+        reason: 'Game: scramble lose',
+      };
+    }
+    setSession(uid, chatJid, session);
+    return {
+      matched: true,
+      reply: `❌ Not *${clean}*! Scrambled: *${session.scrambled}*\nAttempts left: *${5 - session.attempts}*`,
+      reason: 'Game: scramble wrong',
     };
   }
 
@@ -835,11 +1274,17 @@ export function tryHandleActiveChatGameInput(params: {
   if (session.kind === 'guessnumber' && /^\d{1,3}$/.test(trimmed)) {
     const n = Number(trimmed);
     if (n >= 1 && n <= 100) {
-      return handleGuessInSession(uid, chatJid, session, trimmed, prefix);
+      return handleGuessInSession(uid, chatJid, session, trimmed, prefix, senderId, senderName);
     }
   }
-  if (session.kind === 'wordle' && /^[a-z]{5}$/i.test(trimmed)) {
-    return handleGuessInSession(uid, chatJid, session, trimmed, prefix);
+  if ((session.kind === 'wordle' || session.kind === 'daily') && /^[a-z]{5}$/i.test(trimmed)) {
+    return handleGuessInSession(uid, chatJid, session, trimmed, prefix, senderId, senderName);
+  }
+  if (session.kind === 'quiz' && /^[a-d1-4]$/i.test(trimmed)) {
+    return handleGuessInSession(uid, chatJid, session, trimmed, prefix, senderId, senderName);
+  }
+  if (session.kind === 'scramble' && /^[a-z]{3,14}$/i.test(trimmed)) {
+    return handleGuessInSession(uid, chatJid, session, trimmed, prefix, senderId, senderName);
   }
   return { matched: false };
 }

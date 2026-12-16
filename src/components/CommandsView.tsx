@@ -8,8 +8,12 @@ import {
   CheckCircle2,
   AlertTriangle,
   Sliders,
+  Edit3,
+  Trash2,
+  Plus,
 } from 'lucide-react';
 import type {
+  AnalyticsSnapshot,
   BotAdvancedConfig,
   BotConfig,
   BotTelemetryStats,
@@ -46,6 +50,7 @@ interface CommandsViewProps {
     provider: GifProvider;
     sendToSelf: boolean;
   }) => Promise<GifTestResult>;
+  onFetchAnalytics?: () => Promise<AnalyticsSnapshot>;
 }
 
 const ORDERED_CATEGORIES = [
@@ -86,6 +91,8 @@ const REACTION_TEST_TAGS = [
   'blush',
   'punch',
   'shrug',
+  'thumbsup',
+  'bye',
   'gif',
 ];
 
@@ -106,9 +113,26 @@ export default function CommandsView({
   onUpdateConfig,
   onUpdateAdvancedConfig,
   onTestGif,
+  onFetchAnalytics,
 }: CommandsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
+
+  // Usage Analytics, Aliases & Custom Descriptions
+  const [commandUsage, setCommandUsage] = useState<Record<string, number>>({});
+  const [newAliasName, setNewAliasName] = useState('');
+  const [newAliasTarget, setNewAliasTarget] = useState('menu');
+  const [editingDescCmd, setEditingDescCmd] = useState<string | null>(null);
+  const [editingDescValue, setEditingDescValue] = useState('');
+
+  React.useEffect(() => {
+    if (!onFetchAnalytics) return;
+    onFetchAnalytics()
+      .then((snap) => {
+        if (snap?.commandUsage) setCommandUsage(snap.commandUsage);
+      })
+      .catch(() => undefined);
+  }, [onFetchAnalytics]);
 
   // GIF Tester state
   const [testTag, setTestTag] = useState('hug');
@@ -172,6 +196,36 @@ export default function CommandsView({
         [command.toLowerCase()]: perm,
       },
     });
+  }
+
+  async function handleAddAlias(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanAlias = newAliasName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const cleanTarget = newAliasTarget.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (!cleanAlias || !cleanTarget || cleanAlias === cleanTarget) return;
+    await onUpdateAdvancedConfig({
+      commandAliases: {
+        ...(advancedConfig.commandAliases ?? {}),
+        [cleanAlias]: cleanTarget,
+      },
+    });
+    setNewAliasName('');
+  }
+
+  async function handleDeleteAlias(alias: string) {
+    const next = { ...(advancedConfig.commandAliases ?? {}) };
+    delete next[alias];
+    await onUpdateAdvancedConfig({ commandAliases: next });
+  }
+
+  async function handleSaveCustomDesc(command: string) {
+    const key = command.toLowerCase();
+    const next = { ...(advancedConfig.customCommandDescriptions ?? {}) };
+    const clean = editingDescValue.trim();
+    if (clean) next[key] = clean;
+    else delete next[key];
+    await onUpdateAdvancedConfig({ customCommandDescriptions: next });
+    setEditingDescCmd(null);
   }
 
   async function handleRunGifTest(e: React.FormEvent) {
@@ -552,20 +606,38 @@ export default function CommandsView({
               const cmdPrefix = cmd.isReaction ? reactionPrefix : menuPrefix;
               const currentPerm: CommandPermission =
                 advancedConfig.commandPermissions[key] ?? cmd.defaultPermission ?? 'everyone';
+              const usedCount = commandUsage[key] ?? 0;
+              const customDesc = advancedConfig.customCommandDescriptions?.[key];
+              const aliasesForCmd = Object.entries(advancedConfig.commandAliases ?? {})
+                .filter(([, target]) => target.toLowerCase() === key)
+                .map(([alias]) => alias);
 
               return (
                 <div
                   key={`${cmd.category}-${cmd.command}`}
                   className="p-3.5 sm:px-5 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0 hover:bg-slate-900/40 transition-colors"
                 >
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 space-y-1 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-mono text-sm font-semibold text-[#6EF7D2]">
                         {cmdPrefix}
                         {cmd.command}
                       </span>
+                      {aliasesForCmd.length > 0 && (
+                        <span className="text-[11px] font-mono text-slate-400">
+                          ({aliasesForCmd.map((a) => `${cmdPrefix}${a}`).join(', ')})
+                        </span>
+                      )}
                       <span className="text-slate-600" aria-hidden="true">·</span>
                       <span className="text-slate-400 font-medium">{cmd.category}</span>
+                      {usedCount > 0 && (
+                        <>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="font-mono text-emerald-300 tabular-nums">
+                            {usedCount} runs
+                          </span>
+                        </>
+                      )}
                       {cmd.usage && (
                         <>
                           <span className="text-slate-600" aria-hidden="true">·</span>
@@ -575,7 +647,38 @@ export default function CommandsView({
                         </>
                       )}
                     </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">{cmd.description}</p>
+                    {editingDescCmd === key ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={editingDescValue}
+                          onChange={(e) => setEditingDescValue(e.target.value)}
+                          placeholder={cmd.description}
+                          className="flex-1 min-w-[200px] min-h-[34px] px-2.5 py-1 rounded-lg bg-[#0E1626] border border-[#6EF7D2]/50 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveCustomDesc(cmd.command)}
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-[#6EF7D2] text-[#07131C] text-xs font-semibold cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDescCmd(null)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-slate-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {customDesc || cmd.description}
+                        {customDesc && (
+                          <span className="ml-2 text-[10px] font-mono text-[#6EF7D2]">(custom)</span>
+                        )}
+                      </p>
+                    )}
                     {cmd.example && (
                       <p className="text-[11px] font-mono text-slate-500">
                         Example: {cmdPrefix}
@@ -585,6 +688,19 @@ export default function CommandsView({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingDescCmd(key);
+                        setEditingDescValue(customDesc || cmd.description);
+                      }}
+                      title="Edit command description"
+                      aria-label={`Edit description for ${cmd.command}`}
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-[#0E1626] border border-slate-700 text-slate-300 hover:text-[#6EF7D2] cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+
                     <select
                       aria-label={`Permission for ${cmd.command}`}
                       value={currentPerm}
@@ -615,6 +731,74 @@ export default function CommandsView({
             })}
           </div>
         )}
+      </div>
+
+      {/* Custom Command Aliases Card */}
+      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-white">Custom Command Aliases</h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Create shortcuts (e.g. <span className="font-mono text-[#6EF7D2]">{menuPrefix}h</span> →{' '}
+            <span className="font-mono text-slate-200">hug</span> or{' '}
+            <span className="font-mono text-[#6EF7D2]">{menuPrefix}lb</span> →{' '}
+            <span className="font-mono text-slate-200">leaderboard</span>).
+          </p>
+        </div>
+
+        <form onSubmit={handleAddAlias} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Shortcut Alias</label>
+            <input
+              type="text"
+              value={newAliasName}
+              onChange={(e) => setNewAliasName(e.target.value)}
+              placeholder="e.g. q, sc, h"
+              className="w-full min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Maps To Command</label>
+            <select
+              value={newAliasTarget}
+              onChange={(e) => setNewAliasTarget(e.target.value)}
+              className="w-full min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+            >
+              {menuCommands.map((cmd) => (
+                <option key={`al-${cmd.category}-${cmd.command}`} value={cmd.command}>
+                  {cmd.command} ({cmd.category})
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="submit"
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Alias
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-2">
+          {Object.entries(advancedConfig.commandAliases ?? {}).map(([alias, target]) => (
+            <div
+              key={alias}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs font-mono"
+            >
+              <span className="text-[#6EF7D2]">{alias}</span>
+              <span className="text-slate-500">→</span>
+              <span className="text-slate-200">{target}</span>
+              <button
+                type="button"
+                onClick={() => void handleDeleteAlias(alias)}
+                aria-label={`Remove alias ${alias}`}
+                className="text-slate-400 hover:text-red-400 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Quick Cheat-Sheet Note */}

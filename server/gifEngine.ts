@@ -6,7 +6,7 @@ import path from 'path';
 import type { GifProvider } from '../src/types/bot.ts';
 
 export const VALID_GIF_REACTIONS = new Set([
-  'airkiss', 'angrystare', 'bite', 'bleh', 'blush', 'brofist', 'celebrate', 'cheers',
+  'airkiss', 'angrystare', 'bite', 'bleh', 'blush', 'brofist', 'bye', 'celebrate', 'cheers',
   'clap', 'confused', 'cool', 'cry', 'cuddle', 'dance', 'drool', 'evillaugh',
   'facepalm', 'handhold', 'happy', 'headbang', 'hug', 'huh', 'kiss', 'laugh',
   'lick', 'love', 'mad', 'nervous', 'no', 'nom', 'nosebleed', 'nuzzle', 'nyah',
@@ -85,6 +85,7 @@ const WAIFU_PICS_TAG_MAP: Record<string, string> = {
   nom: 'nom',
   yeet: 'yeet',
   kick: 'kick',
+  bye: 'wave',
 };
 
 export interface CachedGifItem {
@@ -413,6 +414,7 @@ const GIPHY_QUERY_ALIASES: Record<string, string> = {
   nosebleed: 'anime nosebleed reaction',
   slowclap: 'slow clap reaction',
   thumbsup: 'thumbs up reaction',
+  bye: 'goodbye wave reaction',
   wouldyourather: 'thinking confused reaction',
   neverever: 'shocked guilty reaction',
   guessnumber: 'thinking numbers reaction',
@@ -447,24 +449,35 @@ function getCacheKeyAndTag(rawTag: string): {
 
 async function fetchFromGiphyApi(
   searchQuery: string,
-  apiKey: string
+  apiKey: string,
+  mode: 'search' | 'trending' | 'random' = 'search'
 ): Promise<Array<{ url: string; provider: string }>> {
-  const q = encodeURIComponent(searchQuery);
-  const res = await fetch(
-    `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(apiKey)}&q=${q}&limit=10&rating=pg-13`,
-    { signal: AbortSignal.timeout(7000) }
-  );
+  const endpoint =
+    mode === 'trending'
+      ? `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(apiKey)}&limit=12&rating=pg-13`
+      : mode === 'random'
+        ? `https://api.giphy.com/v1/gifs/random?api_key=${encodeURIComponent(apiKey)}&rating=pg-13`
+        : `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(searchQuery)}&limit=10&rating=pg-13`;
+  const res = await fetch(endpoint, { signal: AbortSignal.timeout(7000) });
   if (!res.ok) return [];
   const data = (await res.json()) as {
-    data?: Array<{
-      images?: {
-        downsized_small?: { mp4?: string };
-        fixed_height?: { mp4?: string; url?: string };
-        original?: { mp4?: string; url?: string };
-      };
-    }>;
+    data?:
+      | Array<{
+          images?: {
+            downsized_small?: { mp4?: string };
+            fixed_height?: { mp4?: string; url?: string };
+            original?: { mp4?: string; url?: string };
+          };
+        }>
+      | {
+          images?: {
+            downsized_small?: { mp4?: string };
+            fixed_height?: { mp4?: string; url?: string };
+            original?: { mp4?: string; url?: string };
+          };
+        };
   };
-  const items = data.data ?? [];
+  const items = Array.isArray(data.data) ? data.data : data.data ? [data.data] : [];
   if (items.length === 0) return [];
   const shuffled = [...items].sort(() => Math.random() - 0.5);
   const urls: Array<{ url: string; provider: string }> = [];
@@ -517,17 +530,20 @@ async function fetchGiphyCandidates(
   rawTag: string,
   isKnownReaction: boolean
 ): Promise<Array<{ url: string; provider: string }>> {
+  const cleanLower = rawTag.trim().toLowerCase();
+  const mode: 'search' | 'trending' | 'random' =
+    cleanLower === 'trending' ? 'trending' : cleanLower === 'random' ? 'random' : 'search';
   const query = buildGiphySearchQuery(rawTag, isKnownReaction);
   const key = process.env.GIPHY_API_KEY?.trim();
   if (key) {
     try {
-      const apiResults = await fetchFromGiphyApi(query, key);
+      const apiResults = await fetchFromGiphyApi(query, key, mode);
       if (apiResults.length > 0) return apiResults;
     } catch {
       // Fall through to Giphy public search if API key fails or hits rate limit
     }
   }
-  return fetchFromGiphyPublicSearch(query);
+  return fetchFromGiphyPublicSearch(mode === 'trending' || mode === 'random' ? 'trending reaction' : query);
 }
 
 function buildProviderOrder(preferred: GifProvider): GifProvider[] {
@@ -626,7 +642,7 @@ export async function fetchReactionGifAsMp4(
       ? cachedPool
       : cachedPool.filter((item) => item.providerUsed.startsWith(preferredProvider));
 
-  if (preferredProvider === 'auto' && matchingCached.length >= 2) {
+  if (preferredProvider === 'auto' && cleanRaw !== 'random' && cleanRaw !== 'trending' && matchingCached.length >= 2) {
     const picked = matchingCached[Math.floor(Math.random() * matchingCached.length)];
     if (matchingCached.length < 4) {
       void fetchFreshReactionGif(cleanRaw, preferredProvider).catch(() => {});
