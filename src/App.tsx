@@ -10,6 +10,9 @@ import {
   Archive,
   Terminal,
   Cpu,
+  Copy,
+  Check,
+  X,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
 import { readApiJson } from './lib/api';
@@ -93,6 +96,64 @@ const INITIAL_WA_STATUS: WhatsAppLinkStatus = {
   menuCommands: [],
 };
 
+function formatAppError(raw: unknown, uid?: string | null): string {
+  const message = raw instanceof Error ? raw.message : String(raw ?? 'Unexpected error occurred.');
+  const trimmed = message.trim();
+  if (!trimmed) return 'Unexpected error occurred.';
+
+  if (
+    trimmed.includes('503') ||
+    trimmed.includes('UNAVAILABLE') ||
+    trimmed.includes('high demand') ||
+    trimmed.includes('Spikes in demand')
+  ) {
+    return 'Google Gemini AI is temporarily busy (HTTP 503). Automatic retry and fallback model failover are active.';
+  }
+  if (trimmed.includes('429') || trimmed.includes('RESOURCE_EXHAUSTED')) {
+    return 'AI rate limit reached (HTTP 429). Exponential backoff is retrying automatically.';
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: string | { message?: string };
+      operationType?: string;
+      path?: string | null;
+      message?: string;
+    };
+    const innerMsg =
+      typeof parsed.error === 'string'
+        ? parsed.error
+        : typeof parsed.error?.message === 'string'
+          ? parsed.error.message
+          : typeof parsed.message === 'string'
+            ? parsed.message
+            : '';
+
+    if (
+      innerMsg.toLowerCase().includes('missing or insufficient permissions') ||
+      innerMsg.toLowerCase().includes('permission_denied')
+    ) {
+      const action = parsed.operationType ? `${parsed.operationType}` : 'access';
+      const target = parsed.path ? ` (${parsed.path})` : '';
+      return `Database permission denied during ${action}${target}. Tap Retry to repair account records or sign in again.`;
+    }
+    if (innerMsg) {
+      const suffix = parsed.path ? ` (${parsed.path})` : '';
+      return `${innerMsg}${suffix}`;
+    }
+  } catch {
+    // Plain text message
+  }
+
+  if (
+    trimmed.toLowerCase().includes('missing or insufficient permissions') ||
+    trimmed.toLowerCase().includes('permission_denied')
+  ) {
+    return 'Database permission denied. Tap Retry to repair account records or sign in again.';
+  }
+  return trimmed;
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -111,6 +172,8 @@ export default function App() {
   const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isAccessBlocked, setIsAccessBlocked] = useState(false);
+  const [uidCopied, setUidCopied] = useState(false);
   const [waStatus, setWaStatus] = useState<WhatsAppLinkStatus>(INITIAL_WA_STATUS);
   const [telemetry, setTelemetry] = useState<BotTelemetryStats | undefined>(undefined);
   const [uptimeFormatted, setUptimeFormatted] = useState<string>('0m');
@@ -138,6 +201,7 @@ export default function App() {
         setWaStatus(INITIAL_WA_STATUS);
         setTelemetry(undefined);
         setLoadError(null);
+        setIsAccessBlocked(false);
         setDataLoading(false);
       }
     });
@@ -152,6 +216,7 @@ export default function App() {
 
     setDataLoading(true);
     setLoadError(null);
+    setIsAccessBlocked(false);
     void testConnection();
 
     ensureUserDocuments(
@@ -174,14 +239,14 @@ export default function App() {
           onLogs: (next) => setLogs(next),
           onVault: (next) => setVaultItems(next),
           onError: (err) => {
-            setLoadError(err.message);
+            setLoadError(formatAppError(err, user.uid));
             setDataLoading(false);
           },
         });
       })
       .catch((err) => {
         if (!active) return;
-        setLoadError(err instanceof Error ? err.message : 'Failed to initialize account storage.');
+        setLoadError(formatAppError(err, user.uid));
         setDataLoading(false);
       });
 
@@ -214,7 +279,7 @@ export default function App() {
         for (const [threadId, thread] of Object.entries(threads)) {
           memory[thread.id || threadId] = thread.messages;
         }
-        await fetch('/api/sync-config', {
+        const syncRes = await fetch('/api/sync-config', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -226,6 +291,14 @@ export default function App() {
             memory,
           }),
         });
+        if (syncRes.status === 403) {
+          setIsAccessBlocked(true);
+          setLoadError(
+            `Backend access denied (403). Add your Account UID (${user.uid}) to ALLOWED_UIDS on Railway and redeploy.`
+          );
+        } else if (syncRes.ok) {
+          setIsAccessBlocked(false);
+        }
       } catch {
         // Non-fatal background sync
       }
@@ -253,7 +326,16 @@ export default function App() {
         ]);
       }
 
+      if (statusRes.status === 403 || dashRes?.status === 403) {
+        setIsAccessBlocked(true);
+        setLoadError(
+          `Backend access denied (403). Add your Account UID (${current.uid}) to ALLOWED_UIDS on Railway and redeploy.`
+        );
+        return;
+      }
+
       if (statusRes.ok) {
+        setIsAccessBlocked(false);
         const data = await readApiJson<
           WhatsAppLinkStatus & {
             events?: PendingWhatsAppEvent[];
@@ -300,11 +382,9 @@ export default function App() {
         if (dashData.telemetry) setTelemetry(dashData.telemetry);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('permission') || msg.includes('Firestore Error')) {
-        setLoadError(
-          'Database permission error while saving WhatsApp activity. Check rules or sign in again.'
-        );
+      const msg = formatAppError(err, current.uid);
+      if (msg.toLowerCase().includes('permission')) {
+        setLoadError(msg);
       }
     }
   }, [getAuthHeaders]);
@@ -342,9 +422,7 @@ export default function App() {
       setLoadError(null);
     } catch (err) {
       setConfig(prev);
-      setLoadError(
-        err instanceof Error ? err.message : 'Unable to save settings change to database.'
-      );
+      setLoadError(formatAppError(err, user.uid));
     }
   }
 
@@ -377,9 +455,7 @@ export default function App() {
       setLoadError(null);
     } catch (err) {
       setAdvancedConfig(prev);
-      setLoadError(
-        err instanceof Error ? err.message : 'Unable to save advanced settings to database.'
-      );
+      setLoadError(formatAppError(err, user.uid));
     }
   }
 
@@ -499,7 +575,7 @@ export default function App() {
     try {
       await deleteVaultItemDoc(user.uid, item.id);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to delete vault item.');
+      setLoadError(formatAppError(err, user.uid));
     }
   }
 
@@ -526,7 +602,7 @@ export default function App() {
     try {
       await clearVaultDocs(user.uid);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to clear vault items.');
+      setLoadError(formatAppError(err, user.uid));
     }
   }
 
@@ -584,6 +660,45 @@ export default function App() {
         [toggleKey]: enabled,
       },
     });
+  }
+
+  async function handleToggleCallBlocking(
+    explicitBlocked?: boolean
+  ): Promise<{ callsBlocked: boolean; message: string }> {
+    const current = Boolean(advancedConfig.capabilityToggles?.antiCall);
+    const nextVal = typeof explicitBlocked === 'boolean' ? explicitBlocked : !current;
+
+    await handleToggleCapability('antiCall', nextVal);
+
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/bot/toggle-calls', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ blocked: nextVal }),
+      });
+      const data = await readApiJson<{
+        ok?: boolean;
+        callsBlocked?: boolean;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to sync call blocking with server.');
+      }
+      return {
+        callsBlocked: Boolean(data.callsBlocked ?? nextVal),
+        message:
+          data.message ||
+          (nextVal ? 'Incoming WhatsApp calls blocked.' : 'Incoming WhatsApp calls allowed.'),
+      };
+    } catch (err) {
+      console.warn('Call blocking server sync warning:', err);
+      return {
+        callsBlocked: nextVal,
+        message: nextVal ? 'Incoming WhatsApp calls blocked.' : 'Incoming WhatsApp calls allowed.',
+      };
+    }
   }
 
   async function handleUpdateWaProfile(payload: { name?: string; bio?: string }) {
@@ -872,10 +987,42 @@ export default function App() {
     [user, contacts, rules, getAuthHeaders]
   );
 
+  async function handleCopyUid() {
+    if (!user?.uid) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(user.uid);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const input = document.createElement('textarea');
+        input.value = user.uid;
+        input.setAttribute('readonly', '');
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(input);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setUidCopied(true);
+      setTimeout(() => setUidCopied(false), 2000);
+    }
+  }
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
-        <div className="w-8 h-8 rounded-full border-2 border-[#6EF7D2] border-t-transparent animate-spin" />
+      <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex items-center justify-center p-6">
+        <div className="w-8 h-8 rounded-full border-2 border-[#5FF7CE] border-t-transparent animate-spin" />
       </div>
     );
   }
@@ -887,19 +1034,24 @@ export default function App() {
   const currentTabMeta = NAV_TABS.find((t) => t.key === activeTab) ?? NAV_TABS[0];
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col lg:flex-row min-w-0 overflow-x-hidden">
+    <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex flex-col lg:flex-row min-w-0 overflow-x-hidden">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#0A101D] border-r border-slate-800/80 z-30">
-        <div className="h-14 px-6 border-b border-slate-800/80 flex items-center">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#080D18]/95 border-r border-slate-800/75 z-30">
+        <div className="h-14 px-5 border-b border-slate-800/75 flex items-center">
           <a
             href="#home"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('home');
             }}
-            className="font-display text-lg font-bold tracking-tight text-[#6EF7D2] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0"
           >
-            X-Corp AI
+            <span className="w-7 h-7 rounded-lg bg-[#0C2623] border border-[#5FF7CE]/35 flex items-center justify-center shadow-[inset_0_1px_0_rgba(95,247,206,0.28)]">
+              <span className="font-display text-xs font-bold text-[#5FF7CE]">X</span>
+            </span>
+            <span className="font-display text-base font-bold tracking-tight text-white">
+              X-Corp <span className="text-[#5FF7CE]">AI</span>
+            </span>
           </a>
         </div>
 
@@ -912,10 +1064,10 @@ export default function App() {
                 key={item.key}
                 type="button"
                 onClick={() => setActiveTab(item.key)}
-                className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`w-full min-h-[42px] flex items-center gap-3 px-3.5 py-2 text-sm font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'bg-[#6EF7D2]/12 text-[#6EF7D2]'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/50'
+                    ? 'bg-[#5FF7CE]/[0.10] text-[#5FF7CE] border-[#5FF7CE]/25 shadow-[inset_0_1px_0_rgba(95,247,206,0.16)]'
+                    : 'text-slate-300 border-transparent hover:text-white hover:bg-slate-800/45'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -925,7 +1077,7 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800/80 space-y-2.5">
+        <div className="p-4 border-t border-slate-800/75 space-y-2.5">
           <button
             type="button"
             onClick={() =>
@@ -934,10 +1086,10 @@ export default function App() {
                 pauseUntil: null,
               })
             }
-            className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+            className={`w-full min-h-[42px] flex items-center justify-between px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
               config.automationEnabled
-                ? 'bg-[#6EF7D2]/12 text-[#6EF7D2] border-[#6EF7D2]/40'
-                : 'bg-slate-900 text-slate-300 border-slate-700'
+                ? 'bg-[#5FF7CE]/[0.10] text-[#5FF7CE] border-[#5FF7CE]/30 hover:bg-[#5FF7CE]/[0.16]'
+                : 'bg-[#060A13] text-slate-300 border-slate-800 hover:border-slate-700'
             }`}
           >
             <span className="inline-flex items-center gap-2">
@@ -949,21 +1101,36 @@ export default function App() {
 
           <PWAInstallButton compact />
 
-          <div className="pt-2 border-t border-slate-800/70 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-200 truncate">
-                {user.displayName || 'Account'}
-              </p>
-              <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
+          <div className="pt-2.5 border-t border-slate-800/70 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-200 truncate">
+                  {user.displayName || 'Account'}
+                </p>
+                <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => signOut(auth)}
+                aria-label="Sign out"
+                title="Sign out"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
             <button
               type="button"
-              onClick={() => signOut(auth)}
-              aria-label="Sign out"
-              title="Sign out"
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors shrink-0 cursor-pointer"
+              onClick={() => void handleCopyUid()}
+              className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg bg-[#060A13] border border-slate-800/90 hover:border-[#5FF7CE]/35 text-[11px] font-mono text-slate-400 hover:text-slate-200 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+              title="Copy your Account UID for Railway ALLOWED_UIDS"
             >
-              <LogOut className="w-4 h-4" />
+              <span className="truncate">UID: {user.uid.slice(0, 12)}…</span>
+              {uidCopied ? (
+                <Check className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+              )}
             </button>
           </div>
         </div>
@@ -972,17 +1139,18 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Compact Sticky Top Bar */}
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[#070B14]/85 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="lg:hidden font-display text-base font-bold text-[#6EF7D2] whitespace-nowrap shrink-0">
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[#05080F]/82 backdrop-blur-lg border-b border-slate-800/75 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="lg:hidden font-display text-sm sm:text-base font-bold text-[#5FF7CE] whitespace-nowrap shrink-0">
               X-Corp AI
             </span>
-            <span className="hidden lg:inline text-sm text-slate-400">WhatsApp Bot</span>
-            <span className="text-slate-600" aria-hidden="true">
+            <span className="hidden lg:inline text-sm text-slate-400">Workspace</span>
+            <span className="text-slate-600 shrink-0" aria-hidden="true">
               /
             </span>
             <h1 className="font-display text-sm sm:text-base font-semibold text-white truncate">
-              {currentTabMeta.desktopLabel}
+              <span className="sm:hidden">{currentTabMeta.label}</span>
+              <span className="hidden sm:inline">{currentTabMeta.desktopLabel}</span>
             </h1>
           </div>
 
@@ -998,10 +1166,10 @@ export default function App() {
                   pauseUntil: null,
                 })
               }
-              className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 config.automationEnabled
-                  ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2] hover:bg-[#57e5bf]'
-                  : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                  ? 'deck-primary-btn'
+                  : 'bg-[#0B1220] text-slate-200 border border-slate-700/80 hover:bg-slate-800'
               }`}
             >
               <Power className="w-3.5 h-3.5" />
@@ -1012,7 +1180,7 @@ export default function App() {
               onClick={() => signOut(auth)}
               aria-label="Sign out"
               title="Sign out"
-              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-800/80 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
+              className="lg:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-[#0B1220] text-slate-300 hover:text-white border border-slate-800 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -1020,27 +1188,49 @@ export default function App() {
         </header>
 
         {/* Scrollable Workspace */}
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full min-w-0 mx-auto space-y-6">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full min-w-0 mx-auto space-y-5 sm:space-y-6">
           {loadError && (
-            <div className="px-4 py-3.5 rounded-2xl bg-red-950/60 border border-red-800/70 flex items-center justify-between gap-4 text-xs sm:text-sm text-red-200">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                <span className="break-words [overflow-wrap:anywhere]">{loadError}</span>
+            <div className="px-4 py-3.5 rounded-2xl bg-rose-950/35 border border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-rose-100">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="break-words [overflow-wrap:anywhere] leading-relaxed">
+                  {loadError}
+                </span>
               </div>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="min-h-[36px] px-3 py-1.5 text-xs font-semibold bg-red-900/70 hover:bg-red-900 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Retry
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {isAccessBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyUid()}
+                    className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    {uidCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{uidCopied ? 'Copied UID' : 'Copy UID'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-rose-900/60 hover:bg-rose-900 rounded-xl whitespace-nowrap cursor-pointer"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss message"
+                  onClick={() => setLoadError(null)}
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-rose-300 hover:text-white hover:bg-rose-900/40 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
 
           {dataLoading ? (
             <div className="space-y-5">
-              <div className="h-52 bg-[#0E1626] border border-slate-800/80 rounded-2xl animate-pulse" />
-              <div className="h-64 bg-[#0E1626] border border-slate-800/80 rounded-2xl animate-pulse" />
+              <div className="h-52 deck-panel rounded-2xl animate-pulse" />
+              <div className="h-64 deck-panel rounded-2xl animate-pulse" />
             </div>
           ) : (
             <>
@@ -1056,7 +1246,11 @@ export default function App() {
                   telemetry={telemetry}
                   uptimeFormatted={uptimeFormatted}
                   activeGamesCount={activeGamesCount}
+                  advancedConfig={advancedConfig}
+                  isCallsBlocked={Boolean(advancedConfig?.capabilityToggles?.antiCall)}
                   onUpdateConfig={handleUpdateConfig}
+                  onToggleCallBlocking={handleToggleCallBlocking}
+                  onUpdateAdvancedConfig={handleUpdateAdvancedConfig}
                   onNavigate={(tab) => setActiveTab(tab)}
                   onClearErrors={handleClearErrors}
                   onClearLogs={handleClearLogs}
@@ -1132,12 +1326,15 @@ export default function App() {
                   config={config}
                   advancedConfig={advancedConfig}
                   waStatus={waStatus}
+                  accountUid={user.uid}
+                  accountEmail={user.email ?? ''}
                   onRequestPairingCode={handleRequestPairingCode}
                   onDisconnectWhatsApp={handleDisconnectWhatsApp}
                   onRefreshStatus={pollWhatsAppStatus}
                   onUpdateConfig={handleUpdateConfig}
                   onUpdateAdvancedConfig={handleUpdateAdvancedConfig}
                   onUpdateWaProfile={handleUpdateWaProfile}
+                  onToggleCallBlocking={handleToggleCallBlocking}
                   onFetchAnalytics={handleFetchAnalytics}
                 />
               )}
@@ -1149,7 +1346,7 @@ export default function App() {
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Primary mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#0A101D]/95 backdrop-blur-md border-t border-slate-800/90 grid grid-cols-6 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#080D18]/95 backdrop-blur-lg border-t border-slate-800/85 grid grid-cols-6 items-center px-1"
       >
         {NAV_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -1159,10 +1356,16 @@ export default function App() {
               key={tab.key}
               type="button"
               onClick={() => setActiveTab(tab.key)}
-              className={`min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
-                active ? 'text-[#6EF7D2]' : 'text-slate-400 hover:text-slate-200'
+              className={`relative min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                active ? 'text-[#5FF7CE]' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 left-3 right-3 h-[2px] rounded-full bg-[#5FF7CE]"
+                />
+              )}
               <Icon className="w-[18px] h-[18px] shrink-0" />
               <span className="text-[10px] font-medium tracking-tight leading-none truncate max-w-full">
                 {tab.label}

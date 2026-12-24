@@ -82,12 +82,12 @@ export function createDefaultBotConfig(): BotConfig {
     autoReplyPrivateChats: true,
     autoReplyGroups: false,
     botMode: 'public',
-    antiDeleteEnabled: true,
-    antiViewOnceEnabled: true,
-    forwardRecoveredToSelf: true,
+    antiDeleteEnabled: false,
+    antiViewOnceEnabled: false,
+    forwardRecoveredToSelf: false,
     autoSaveMedia: false,
-    autoViewStatus: true,
-    autoReactStatus: true,
+    autoViewStatus: false,
+    autoReactStatus: false,
     statusReactEmoji: '❤️',
     pauseUntil: null,
     personalityStyle: 'friendly',
@@ -305,9 +305,248 @@ const ALLOWED_THREAD_KEYS = new Set([
   'updatedAt',
 ]);
 
+const VALID_TONES = new Set(['casual', 'professional', 'busy', 'concise', 'custom']);
+const VALID_GROUP_STATUSES = new Set(['allowed', 'excluded', 'default']);
+const VALID_REPLY_TRIGGERS = new Set(['all', 'mention', 'quote', 'ignore']);
+const VALID_VAULT_KINDS = new Set<VaultItem['kind']>(['deleted', 'view_once', 'media']);
+const VALID_VAULT_MEDIA_TYPES = new Set<VaultItem['mediaType']>([
+  'text',
+  'image',
+  'video',
+  'audio',
+  'sticker',
+  'document',
+]);
+const VALID_CHAT_MSG_STATUSES = new Set(['sent', 'delivered', 'skipped', 'error']);
+const DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function isValidDocId(id: string): boolean {
+  return typeof id === 'string' && DOC_ID_RE.test(id);
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isTimestampLike(v: unknown): boolean {
+  return (
+    v !== null &&
+    typeof v === 'object' &&
+    typeof (v as { toMillis?: unknown }).toMillis === 'function'
+  );
+}
+
+function isIntInRange(v: unknown, min: number, max: number): boolean {
+  return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+}
+
+function isStrInRange(v: unknown, min: number, max: number): boolean {
+  return typeof v === 'string' && v.length >= min && v.length <= max;
+}
+
+function isValidExistingBotDoc(data: Record<string, unknown>, uid: string): boolean {
+  const keys = Object.keys(data);
+  if (keys.some((k) => !ALLOWED_BOT_SETTINGS_KEYS.has(k))) return false;
+  if (data.ownerUid !== uid) return false;
+  const required = [
+    'ownerUid',
+    'automationEnabled',
+    'enforceServerAllowlist',
+    'tone',
+    'botName',
+    'systemPrompt',
+    'maxWords',
+    'appendAutoTag',
+    'autoTagText',
+    'useConversationMemory',
+    'ignoreGroupPattern',
+    'menuEnabled',
+    'menuPrefix',
+    'autoReplyPrivateChats',
+    'autoReplyGroups',
+    'updatedAt',
+  ];
+  if (!required.every((k) => k in data)) return false;
+  if (typeof data.automationEnabled !== 'boolean') return false;
+  if (typeof data.enforceServerAllowlist !== 'boolean') return false;
+  if (typeof data.tone !== 'string' || !VALID_TONES.has(data.tone)) return false;
+  if (!isStrInRange(data.botName, 1, 60)) return false;
+  if (!isStrInRange(data.systemPrompt, 0, 2000)) return false;
+  if (!isIntInRange(data.maxWords, 8, 300)) return false;
+  if (typeof data.appendAutoTag !== 'boolean') return false;
+  if (!isStrInRange(data.autoTagText, 0, 40)) return false;
+  if (typeof data.useConversationMemory !== 'boolean') return false;
+  if (typeof data.ignoreGroupPattern !== 'boolean') return false;
+  if (typeof data.menuEnabled !== 'boolean') return false;
+  if (!isStrInRange(data.menuPrefix, 1, 4)) return false;
+  if (typeof data.autoReplyPrivateChats !== 'boolean') return false;
+  if (typeof data.autoReplyGroups !== 'boolean') return false;
+  if ('botMode' in data && data.botMode !== 'public' && data.botMode !== 'private') return false;
+  if ('antiDeleteEnabled' in data && typeof data.antiDeleteEnabled !== 'boolean') return false;
+  if ('antiViewOnceEnabled' in data && typeof data.antiViewOnceEnabled !== 'boolean') return false;
+  if ('forwardRecoveredToSelf' in data && typeof data.forwardRecoveredToSelf !== 'boolean') return false;
+  if ('autoSaveMedia' in data && typeof data.autoSaveMedia !== 'boolean') return false;
+  if ('autoViewStatus' in data && typeof data.autoViewStatus !== 'boolean') return false;
+  if ('autoReactStatus' in data && typeof data.autoReactStatus !== 'boolean') return false;
+  if ('statusReactEmoji' in data && !isStrInRange(data.statusReactEmoji, 0, 16)) return false;
+  if ('pauseUntil' in data && data.pauseUntil !== null && !isStrInRange(data.pauseUntil, 0, 64)) {
+    return false;
+  }
+  if (
+    'personalityStyle' in data &&
+    !VALID_PERSONALITY_STYLES.has(data.personalityStyle as PersonalityStyle)
+  ) {
+    return false;
+  }
+  if (
+    'responseLength' in data &&
+    !VALID_RESPONSE_LENGTHS.has(data.responseLength as ResponseLength)
+  ) {
+    return false;
+  }
+  if ('emojiLevel' in data && !VALID_EMOJI_LEVELS.has(data.emojiLevel as EmojiLevel)) return false;
+  if ('replyDelayMs' in data && !isIntInRange(data.replyDelayMs, 0, 15000)) return false;
+  if ('aiModel' in data && !VALID_AI_MODELS.has(data.aiModel as AiModelChoice)) return false;
+  if (
+    'aiTemperature' in data &&
+    (typeof data.aiTemperature !== 'number' ||
+      !Number.isFinite(data.aiTemperature) ||
+      data.aiTemperature < 0 ||
+      data.aiTemperature > 1)
+  ) {
+    return false;
+  }
+  if ('reactionsEnabled' in data && typeof data.reactionsEnabled !== 'boolean') return false;
+  if ('reactionPrefix' in data && !isStrInRange(data.reactionPrefix, 1, 4)) return false;
+  if ('gifProvider' in data && !VALID_GIF_PROVIDERS.has(data.gifProvider as GifProvider)) {
+    return false;
+  }
+  if ('defaultLanguage' in data && !isStrInRange(data.defaultLanguage, 0, 32)) return false;
+  if ('voiceAutoTranscribe' in data && typeof data.voiceAutoTranscribe !== 'boolean') return false;
+  if ('voiceAutoReplyTts' in data && typeof data.voiceAutoReplyTts !== 'boolean') return false;
+  if ('ttsLanguage' in data && !isStrInRange(data.ttsLanguage, 0, 16)) return false;
+  if ('ttsVoice' in data && !isStrInRange(data.ttsVoice, 0, 24)) return false;
+  if ('quietHoursEnabled' in data && typeof data.quietHoursEnabled !== 'boolean') return false;
+  if ('quietHoursStart' in data && !isStrInRange(data.quietHoursStart, 0, 8)) return false;
+  if ('quietHoursEnd' in data && !isStrInRange(data.quietHoursEnd, 0, 8)) return false;
+  if ('quietHoursTimezoneOffset' in data && !isIntInRange(data.quietHoursTimezoneOffset, -12, 14)) {
+    return false;
+  }
+  if ('autoGreetingEnabled' in data && typeof data.autoGreetingEnabled !== 'boolean') return false;
+  if ('autoGreetingText' in data && !isStrInRange(data.autoGreetingText, 0, 500)) return false;
+  if ('duplicateWindowSec' in data && !isIntInRange(data.duplicateWindowSec, 0, 300)) return false;
+  return isTimestampLike(data.updatedAt);
+}
+
+function isValidExistingAdvancedDoc(data: Record<string, unknown>, uid: string): boolean {
+  if (Object.keys(data).some((k) => !ALLOWED_ADVANCED_SETTINGS_KEYS.has(k))) return false;
+  if (data.ownerUid !== uid) return false;
+  if (!Array.isArray(data.disabledCommands) || data.disabledCommands.length > 200) return false;
+  if (!Array.isArray(data.disabledReactions) || data.disabledReactions.length > 100) return false;
+  if (!isPlainObject(data.commandPermissions) || Object.keys(data.commandPermissions).length > 200) {
+    return false;
+  }
+  if (
+    'commandAliases' in data &&
+    (!isPlainObject(data.commandAliases) || Object.keys(data.commandAliases).length > 100)
+  ) {
+    return false;
+  }
+  if (
+    'customCommandDescriptions' in data &&
+    (!isPlainObject(data.customCommandDescriptions) ||
+      Object.keys(data.customCommandDescriptions).length > 100)
+  ) {
+    return false;
+  }
+  if (!isPlainObject(data.capabilityToggles) || Object.keys(data.capabilityToggles).length > 60) {
+    return false;
+  }
+  if (!isPlainObject(data.loggingSettings) || Object.keys(data.loggingSettings).length > 20) {
+    return false;
+  }
+  if (!isPlainObject(data.privacySettings) || Object.keys(data.privacySettings).length > 20) {
+    return false;
+  }
+  return isTimestampLike(data.updatedAt);
+}
+
+function isValidExistingContactDoc(data: Record<string, unknown>, uid: string): boolean {
+  if (Object.keys(data).some((k) => !ALLOWED_CONTACT_KEYS.has(k))) return false;
+  if (data.ownerUid !== uid) return false;
+  if (!isTimestampLike(data.createdAt) || !isTimestampLike(data.updatedAt)) return false;
+  if (!isStrInRange(data.name, 1, 100)) return false;
+  if ('phone' in data && !isStrInRange(data.phone, 0, 30)) return false;
+  if (!isStrInRange(data.relationship, 1, 60)) return false;
+  if (!isStrInRange(data.customInstruction, 0, 500)) return false;
+  if (typeof data.enabled !== 'boolean') return false;
+  if ('blocked' in data && typeof data.blocked !== 'boolean') return false;
+  if ('personality' in data && !isStrInRange(data.personality, 0, 32)) return false;
+  if ('language' in data && !isStrInRange(data.language, 0, 32)) return false;
+  if ('replyDelayMs' in data && !isIntInRange(data.replyDelayMs, 0, 15000)) return false;
+  if ('maxWords' in data && !isIntInRange(data.maxWords, 8, 300)) return false;
+  if (!isIntInRange(data.messageCount, 0, 1000000)) return false;
+  if ('lastActiveAt' in data && !isStrInRange(data.lastActiveAt, 0, 64)) return false;
+  return true;
+}
+
+function isValidExistingGroupDoc(data: Record<string, unknown>, uid: string): boolean {
+  if (Object.keys(data).some((k) => !ALLOWED_GROUP_KEYS.has(k))) return false;
+  if (data.ownerUid !== uid) return false;
+  if (!isTimestampLike(data.createdAt) || !isTimestampLike(data.updatedAt)) return false;
+  if (!isStrInRange(data.groupJid, 5, 120)) return false;
+  if (!isStrInRange(data.subject, 1, 120)) return false;
+  if (typeof data.status !== 'string' || !VALID_GROUP_STATUSES.has(data.status)) return false;
+  if (typeof data.enabled !== 'boolean') return false;
+  if (typeof data.replyTrigger !== 'string' || !VALID_REPLY_TRIGGERS.has(data.replyTrigger)) {
+    return false;
+  }
+  if ('personality' in data && !isStrInRange(data.personality, 0, 32)) return false;
+  if ('language' in data && !isStrInRange(data.language, 0, 32)) return false;
+  if ('groupRules' in data && !isStrInRange(data.groupRules, 0, 1000)) return false;
+  if (!isStrInRange(data.customInstruction, 0, 500)) return false;
+  if (typeof data.welcomeEnabled !== 'boolean') return false;
+  if (!isStrInRange(data.welcomeMessage, 0, 500)) return false;
+  if (typeof data.goodbyeEnabled !== 'boolean') return false;
+  if (!isStrInRange(data.goodbyeMessage, 0, 500)) return false;
+  if (typeof data.antiSpamEnabled !== 'boolean') return false;
+  if (typeof data.antiLinkEnabled !== 'boolean') return false;
+  if (!isIntInRange(data.messageCount, 0, 10000000)) return false;
+  if (!isIntInRange(data.replyCount, 0, 10000000)) return false;
+  if ('lastActiveAt' in data && !isStrInRange(data.lastActiveAt, 0, 64)) return false;
+  return true;
+}
+
+function isValidExistingRuleDoc(data: Record<string, unknown>, uid: string): boolean {
+  if (Object.keys(data).some((k) => !ALLOWED_RULE_KEYS.has(k))) return false;
+  if (data.ownerUid !== uid) return false;
+  if (!isTimestampLike(data.createdAt) || !isTimestampLike(data.updatedAt)) return false;
+  if (!isStrInRange(data.name, 1, 100)) return false;
+  if (!Array.isArray(data.keywords) || data.keywords.length < 1 || data.keywords.length > 25) {
+    return false;
+  }
+  if (!isStrInRange(data.keywords[0], 1, 60)) return false;
+  if (data.matchType !== 'contains' && data.matchType !== 'exact') return false;
+  if (!isStrInRange(data.responseTemplate, 1, 1000)) return false;
+  if (data.mode !== 'instant' && data.mode !== 'ai_hint') return false;
+  return typeof data.enabled === 'boolean';
+}
+
+function isValidExistingThreadDoc(data: Record<string, unknown>, uid: string): boolean {
+  if (Object.keys(data).some((k) => !ALLOWED_THREAD_KEYS.has(k))) return false;
+  if (data.ownerUid !== uid) return false;
+  if (!isTimestampLike(data.updatedAt)) return false;
+  if (!isStrInRange(data.contactName, 1, 120)) return false;
+  if ('phone' in data && !isStrInRange(data.phone, 0, 40)) return false;
+  if (!isStrInRange(data.lastMessage, 0, 1000)) return false;
+  if (!isStrInRange(data.lastTimestamp, 0, 64)) return false;
+  if (!Array.isArray(data.messages) || data.messages.length > 40) return false;
+  if (data.messages.length > 0 && !isPlainObject(data.messages[0])) return false;
+  return true;
+}
+
 function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<string, unknown> {
-  const validTones = new Set(['casual', 'professional', 'busy', 'concise', 'custom']);
-  const tone = raw.tone && validTones.has(raw.tone) ? raw.tone : 'casual';
+  const tone = raw.tone && VALID_TONES.has(raw.tone) ? raw.tone : 'casual';
   const personalityStyle =
     raw.personalityStyle && VALID_PERSONALITY_STYLES.has(raw.personalityStyle)
       ? raw.personalityStyle
@@ -355,12 +594,12 @@ function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<
     autoReplyPrivateChats: Boolean(raw.autoReplyPrivateChats ?? true),
     autoReplyGroups: Boolean(raw.autoReplyGroups ?? false),
     botMode: raw.botMode === 'private' ? 'private' : 'public',
-    antiDeleteEnabled: Boolean(raw.antiDeleteEnabled ?? true),
-    antiViewOnceEnabled: Boolean(raw.antiViewOnceEnabled ?? true),
-    forwardRecoveredToSelf: Boolean(raw.forwardRecoveredToSelf ?? true),
+    antiDeleteEnabled: Boolean(raw.antiDeleteEnabled ?? false),
+    antiViewOnceEnabled: Boolean(raw.antiViewOnceEnabled ?? false),
+    forwardRecoveredToSelf: Boolean(raw.forwardRecoveredToSelf ?? false),
     autoSaveMedia: Boolean(raw.autoSaveMedia ?? false),
-    autoViewStatus: Boolean(raw.autoViewStatus ?? true),
-    autoReactStatus: Boolean(raw.autoReactStatus ?? true),
+    autoViewStatus: Boolean(raw.autoViewStatus ?? false),
+    autoReactStatus: Boolean(raw.autoReactStatus ?? false),
     statusReactEmoji: truncateUtf8(raw.statusReactEmoji?.trim() || '❤️', 16),
     pauseUntil:
       typeof raw.pauseUntil === 'string' && raw.pauseUntil.trim()
@@ -551,15 +790,7 @@ export async function ensureUserDocuments(
         await setDoc(settingsRef, sanitizeBotConfigPayload(uid, createDefaultBotConfig()));
       } else {
         const existingData = settingsSnap.data() as Record<string, unknown>;
-        const existingKeys = Object.keys(existingData);
-        const hasUnknownKeys = existingKeys.some((k) => !ALLOWED_BOT_SETTINGS_KEYS.has(k));
-        const missingRequired =
-          existingData.ownerUid !== uid ||
-          typeof existingData.automationEnabled !== 'boolean' ||
-          typeof existingData.botName !== 'string' ||
-          !existingData.botName.trim();
-
-        if (hasUnknownKeys) {
+        if (!isValidExistingBotDoc(existingData, uid)) {
           await deleteDoc(settingsRef);
           await setDoc(
             settingsRef,
@@ -567,15 +798,6 @@ export async function ensureUserDocuments(
               ...createDefaultBotConfig(),
               ...(existingData as Partial<BotConfig>),
             })
-          );
-        } else if (missingRequired) {
-          await setDoc(
-            settingsRef,
-            sanitizeBotConfigPayload(uid, {
-              ...createDefaultBotConfig(),
-              ...(existingData as Partial<BotConfig>),
-            }),
-            { merge: true }
           );
         }
       }
@@ -590,14 +812,7 @@ export async function ensureUserDocuments(
         await setDoc(advRef, sanitizeAdvancedConfigPayload(uid, createDefaultAdvancedConfig()));
       } else {
         const existingAdv = advSnap.data() as Record<string, unknown>;
-        const hasUnknown = Object.keys(existingAdv).some((k) => !ALLOWED_ADVANCED_SETTINGS_KEYS.has(k));
-        const missingReq =
-          existingAdv.ownerUid !== uid ||
-          !Array.isArray(existingAdv.disabledCommands) ||
-          !Array.isArray(existingAdv.disabledReactions) ||
-          typeof existingAdv.loggingSettings !== 'object' ||
-          typeof existingAdv.privacySettings !== 'object';
-        if (hasUnknown) {
+        if (!isValidExistingAdvancedDoc(existingAdv, uid)) {
           await deleteDoc(advRef);
           await setDoc(
             advRef,
@@ -605,15 +820,6 @@ export async function ensureUserDocuments(
               ...createDefaultAdvancedConfig(),
               ...(existingAdv as Partial<BotAdvancedConfig>),
             })
-          );
-        } else if (missingReq) {
-          await setDoc(
-            advRef,
-            sanitizeAdvancedConfigPayload(uid, {
-              ...createDefaultAdvancedConfig(),
-              ...(existingAdv as Partial<BotAdvancedConfig>),
-            }),
-            { merge: true }
           );
         }
       }
@@ -984,8 +1190,7 @@ export async function saveBotConfig(uid: string, nextConfig: BotConfig): Promise
     const payload = sanitizeBotConfigPayload(uid, nextConfig);
     if (snap.exists()) {
       const existingData = snap.data() as Record<string, unknown>;
-      const hasUnknownKeys = Object.keys(existingData).some((k) => !ALLOWED_BOT_SETTINGS_KEYS.has(k));
-      if (hasUnknownKeys || existingData.ownerUid !== uid) {
+      if (!isValidExistingBotDoc(existingData, uid)) {
         await deleteDoc(ref);
         await setDoc(ref, payload);
         return;
@@ -1010,10 +1215,7 @@ export async function saveAdvancedConfig(
     const payload = sanitizeAdvancedConfigPayload(uid, nextAdvanced);
     if (snap.exists()) {
       const existingData = snap.data() as Record<string, unknown>;
-      const hasUnknownKeys = Object.keys(existingData).some(
-        (k) => !ALLOWED_ADVANCED_SETTINGS_KEYS.has(k)
-      );
-      if (hasUnknownKeys || existingData.ownerUid !== uid) {
+      if (!isValidExistingAdvancedDoc(existingData, uid)) {
         await deleteDoc(ref);
         await setDoc(ref, payload);
         return;
@@ -1105,27 +1307,19 @@ export async function updateContactDoc(
     if (patch.maxWords !== undefined && Number.isFinite(patch.maxWords)) {
       cleanPatch.maxWords = Math.max(8, Math.min(300, Math.round(patch.maxWords)));
     }
-    if (patch.messageCount !== undefined) cleanPatch.messageCount = Math.round(patch.messageCount);
+    if (patch.messageCount !== undefined && Number.isFinite(patch.messageCount)) {
+      cleanPatch.messageCount = Math.max(0, Math.min(1000000, Math.round(patch.messageCount)));
+    }
     if (patch.lastActiveAt !== undefined) cleanPatch.lastActiveAt = truncateUtf8(patch.lastActiveAt, 64);
 
+    if (!isValidDocId(id)) {
+      throw new Error('Invalid contact identifier.');
+    }
     const ref = doc(db, 'users', uid, 'contacts', id);
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const existingData = snap.data() as Record<string, unknown>;
-      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_CONTACT_KEYS.has(k));
-      const isValidExisting =
-        !hasUnknown &&
-        existingData.ownerUid === uid &&
-        Boolean(existingData.createdAt) &&
-        typeof existingData.name === 'string' &&
-        existingData.name.trim().length > 0 &&
-        typeof existingData.relationship === 'string' &&
-        existingData.relationship.trim().length > 0 &&
-        typeof existingData.customInstruction === 'string' &&
-        typeof existingData.enabled === 'boolean' &&
-        Number.isInteger(existingData.messageCount);
-
-      if (isValidExisting) {
+      if (isValidExistingContactDoc(existingData, uid)) {
         await updateDoc(ref, cleanPatch);
       } else {
         const cleanExistingPhone =
@@ -1177,6 +1371,7 @@ export async function updateContactDoc(
 }
 
 export async function deleteContactDoc(uid: string, id: string): Promise<void> {
+  if (!isValidDocId(id)) return;
   const path = `users/${uid}/contacts/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'contacts', id));
@@ -1221,8 +1416,8 @@ export async function upsertGroupConfigDoc(
     ),
     antiSpamEnabled: Boolean(group.antiSpamEnabled),
     antiLinkEnabled: Boolean(group.antiLinkEnabled),
-    messageCount: Math.max(0, Math.round(Number(group.messageCount) || 0)),
-    replyCount: Math.max(0, Math.round(Number(group.replyCount) || 0)),
+    messageCount: Math.max(0, Math.min(10000000, Math.round(Number(group.messageCount) || 0))),
+    replyCount: Math.max(0, Math.min(10000000, Math.round(Number(group.replyCount) || 0))),
     ...(group.lastActiveAt ? { lastActiveAt: truncateUtf8(group.lastActiveAt, 64) } : {}),
     updatedAt: serverTimestamp(),
   };
@@ -1232,22 +1427,7 @@ export async function upsertGroupConfigDoc(
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const existingData = snap.data() as Record<string, unknown>;
-      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_GROUP_KEYS.has(k));
-      const isValidExisting =
-        !hasUnknown &&
-        existingData.ownerUid === uid &&
-        Boolean(existingData.createdAt) &&
-        typeof existingData.groupJid === 'string' &&
-        typeof existingData.subject === 'string' &&
-        typeof existingData.enabled === 'boolean' &&
-        typeof existingData.welcomeEnabled === 'boolean' &&
-        typeof existingData.goodbyeEnabled === 'boolean' &&
-        typeof existingData.antiSpamEnabled === 'boolean' &&
-        typeof existingData.antiLinkEnabled === 'boolean' &&
-        Number.isInteger(existingData.messageCount) &&
-        Number.isInteger(existingData.replyCount);
-
-      if (isValidExisting) {
+      if (isValidExistingGroupDoc(existingData, uid)) {
         await updateDoc(ref, basePayload);
       } else {
         await deleteDoc(ref);
@@ -1332,11 +1512,11 @@ export async function updateGroupConfigDoc(
     if (patch.antiLinkEnabled !== undefined) {
       cleanPatch.antiLinkEnabled = Boolean(patch.antiLinkEnabled);
     }
-    if (patch.messageCount !== undefined) {
-      cleanPatch.messageCount = Math.max(0, Math.round(patch.messageCount));
+    if (patch.messageCount !== undefined && Number.isFinite(patch.messageCount)) {
+      cleanPatch.messageCount = Math.max(0, Math.min(10000000, Math.round(patch.messageCount)));
     }
-    if (patch.replyCount !== undefined) {
-      cleanPatch.replyCount = Math.max(0, Math.round(patch.replyCount));
+    if (patch.replyCount !== undefined && Number.isFinite(patch.replyCount)) {
+      cleanPatch.replyCount = Math.max(0, Math.min(10000000, Math.round(patch.replyCount)));
     }
     if (patch.lastActiveAt !== undefined) {
       cleanPatch.lastActiveAt = truncateUtf8(patch.lastActiveAt, 64);
@@ -1346,22 +1526,7 @@ export async function updateGroupConfigDoc(
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const existingData = snap.data() as Record<string, unknown>;
-      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_GROUP_KEYS.has(k));
-      const isValidExisting =
-        !hasUnknown &&
-        existingData.ownerUid === uid &&
-        Boolean(existingData.createdAt) &&
-        typeof existingData.groupJid === 'string' &&
-        typeof existingData.subject === 'string' &&
-        typeof existingData.enabled === 'boolean' &&
-        typeof existingData.welcomeEnabled === 'boolean' &&
-        typeof existingData.goodbyeEnabled === 'boolean' &&
-        typeof existingData.antiSpamEnabled === 'boolean' &&
-        typeof existingData.antiLinkEnabled === 'boolean' &&
-        Number.isInteger(existingData.messageCount) &&
-        Number.isInteger(existingData.replyCount);
-
-      if (isValidExisting) {
+      if (isValidExistingGroupDoc(existingData, uid)) {
         await updateDoc(ref, cleanPatch);
       } else {
         await deleteDoc(ref);
@@ -1483,25 +1648,14 @@ export async function addRuleDoc(uid: string, rule: Omit<ReplyRule, 'id'>): Prom
 }
 
 export async function toggleRuleDoc(uid: string, id: string, enabled: boolean): Promise<void> {
+  if (!isValidDocId(id)) return;
   const path = `users/${uid}/rules/${id}`;
   try {
     const ref = doc(db, 'users', uid, 'rules', id);
     const snap = await getDoc(ref);
     if (!snap.exists()) return;
     const existingData = snap.data() as Record<string, unknown>;
-    const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_RULE_KEYS.has(k));
-    const isValidExisting =
-      !hasUnknown &&
-      existingData.ownerUid === uid &&
-      Boolean(existingData.createdAt) &&
-      typeof existingData.name === 'string' &&
-      existingData.name.trim().length > 0 &&
-      Array.isArray(existingData.keywords) &&
-      existingData.keywords.length > 0 &&
-      typeof existingData.responseTemplate === 'string' &&
-      existingData.responseTemplate.trim().length > 0;
-
-    if (isValidExisting) {
+    if (isValidExistingRuleDoc(existingData, uid)) {
       await updateDoc(ref, {
         enabled: Boolean(enabled),
         updatedAt: serverTimestamp(),
@@ -1535,6 +1689,7 @@ export async function toggleRuleDoc(uid: string, id: string, enabled: boolean): 
 }
 
 export async function deleteRuleDoc(uid: string, id: string): Promise<void> {
+  if (!isValidDocId(id)) return;
   const path = `users/${uid}/rules/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'rules', id));
@@ -1544,14 +1699,20 @@ export async function deleteRuleDoc(uid: string, id: string): Promise<void> {
 }
 
 function sanitizeChatMessage(m: ChatMessage): Record<string, unknown> {
+  const safeLatency =
+    typeof m.latencyMs === 'number' && Number.isFinite(m.latencyMs)
+      ? Math.max(0, Math.min(300000, Math.round(m.latencyMs)))
+      : undefined;
+  const safeStatus =
+    typeof m.status === 'string' && VALID_CHAT_MSG_STATUSES.has(m.status) ? m.status : undefined;
   return {
     id: truncateUtf8(String(m.id || makeDocId('msg')), 100),
     role: m.role === 'bot' || m.role === 'owner' ? m.role : 'contact',
     text: truncateUtf8(String(m.text ?? ''), 2000),
     timestamp: truncateUtf8(String(m.timestamp || new Date().toISOString()), 64),
     ...(m.engine ? { engine: truncateUtf8(String(m.engine), 40) } : {}),
-    ...(typeof m.latencyMs === 'number' ? { latencyMs: Math.max(0, Math.round(m.latencyMs)) } : {}),
-    ...(m.status ? { status: m.status } : {}),
+    ...(safeLatency !== undefined ? { latencyMs: safeLatency } : {}),
+    ...(safeStatus ? { status: safeStatus } : {}),
     ...(m.reason ? { reason: truncateUtf8(String(m.reason), 200) } : {}),
   };
 }
@@ -1587,16 +1748,7 @@ export async function appendChatMessagesDoc(
     };
     if (snap.exists()) {
       const existingData = snap.data() as Record<string, unknown>;
-      const hasUnknown = Object.keys(existingData).some((k) => !ALLOWED_THREAD_KEYS.has(k));
-      const isValidExisting =
-        !hasUnknown &&
-        existingData.ownerUid === uid &&
-        typeof existingData.contactName === 'string' &&
-        typeof existingData.lastMessage === 'string' &&
-        typeof existingData.lastTimestamp === 'string' &&
-        Array.isArray(existingData.messages);
-
-      if (isValidExisting) {
+      if (isValidExistingThreadDoc(existingData, uid)) {
         await updateDoc(ref, updatePayload);
       } else {
         await deleteDoc(ref);
@@ -1721,11 +1873,17 @@ export async function persistVaultItems(uid: string, items: VaultItem[]): Promis
       const existingSnap = await getDoc(vaultRef);
       if (existingSnap.exists()) continue;
 
+      const safeKind: VaultItem['kind'] = VALID_VAULT_KINDS.has(item.kind)
+        ? item.kind
+        : 'deleted';
+      const safeMediaType: VaultItem['mediaType'] = VALID_VAULT_MEDIA_TYPES.has(item.mediaType)
+        ? item.mediaType
+        : 'text';
       const payload: Record<string, unknown> = {
         ownerUid: uid,
-        kind: item.kind,
+        kind: safeKind,
         contactName: truncateUtf8(item.contactName?.trim() || 'Unknown', 120),
-        mediaType: item.mediaType,
+        mediaType: safeMediaType,
         timestamp: truncateUtf8(item.timestamp || new Date().toISOString(), 64),
         createdAt: serverTimestamp(),
       };
@@ -1739,7 +1897,7 @@ export async function persistVaultItems(uid: string, items: VaultItem[]): Promis
         payload.mediaId = cleanMediaId;
       }
       if (item.mimeType) payload.mimeType = truncateUtf8(item.mimeType, 120);
-      if (typeof item.fileSize === 'number') {
+      if (typeof item.fileSize === 'number' && Number.isFinite(item.fileSize)) {
         payload.fileSize = Math.max(0, Math.min(104857600, Math.round(item.fileSize)));
       }
 
@@ -1751,6 +1909,7 @@ export async function persistVaultItems(uid: string, items: VaultItem[]): Promis
 }
 
 export async function deleteVaultItemDoc(uid: string, id: string): Promise<void> {
+  if (!isValidDocId(id)) return;
   const path = `users/${uid}/vault/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'vault', id));

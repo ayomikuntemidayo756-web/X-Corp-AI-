@@ -259,11 +259,11 @@ export default function CommandsView({
   return (
     <div className="space-y-6 min-w-0">
       {/* Reaction GIF Engine & Live Diagnostic Tester */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-              <Film className="w-5 h-5 text-[#6EF7D2]" />
+            <div className="w-10 h-10 rounded-xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+              <Film className="w-5 h-5 text-[#5FF7CE]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">
@@ -280,7 +280,7 @@ export default function CommandsView({
             onClick={() => onUpdateConfig({ reactionsEnabled: !reactionsEnabled })}
             className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               reactionsEnabled
-                ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                 : 'bg-slate-800 text-slate-400 border-slate-700'
             }`}
           >
@@ -297,7 +297,7 @@ export default function CommandsView({
             <select
               value={reactionPrefix}
               onChange={(e) => onUpdateConfig({ reactionPrefix: e.target.value })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             >
               <option value=".">Dot (e.g. .hug)</option>
               <option value="!">Bang (e.g. !hug)</option>
@@ -317,7 +317,7 @@ export default function CommandsView({
                 setTestProvider(next);
                 void onUpdateConfig({ gifProvider: next });
               }}
-              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             >
               {GIF_PROVIDER_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -334,7 +334,7 @@ export default function CommandsView({
             <select
               value={menuPrefix}
               onChange={(e) => onUpdateConfig({ menuPrefix: e.target.value })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             >
               <option value="!">Bang (!menu)</option>
               <option value=".">Dot (.menu)</option>
@@ -343,7 +343,7 @@ export default function CommandsView({
             </select>
           </div>
 
-          <div className="rounded-xl bg-[#080D18] border border-slate-800 p-3 flex flex-col justify-center">
+          <div className="rounded-xl bg-[#060A13] border border-slate-800 p-3 flex flex-col justify-center">
             <p className="text-[11px] font-medium text-slate-400">Server Provider Keys</p>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-xs font-mono">
               <span className={telemetry?.providerKeys?.gemini ? 'text-emerald-300' : 'text-amber-300'}>
@@ -364,7 +364,7 @@ export default function CommandsView({
         {/* Live GIF Diagnostic Tester */}
         <form
           onSubmit={handleRunGifTest}
-          className="rounded-xl bg-[#080D18] border border-slate-800/90 p-4 space-y-4"
+          className="rounded-xl bg-[#060A13] border border-slate-800/90 p-4 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -381,7 +381,7 @@ export default function CommandsView({
               <select
                 value={testTag}
                 onChange={(e) => setTestTag(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#0E1626] border border-slate-800 rounded-xl text-white focus:outline-none focus:border-[#6EF7D2]"
+                className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#0B1220] border border-slate-800 rounded-xl text-white focus:outline-none focus:border-[#5FF7CE]"
               >
                 {REACTION_TEST_TAGS.map((tag) => (
                   <option key={tag} value={tag}>
@@ -396,7 +396,7 @@ export default function CommandsView({
               <select
                 value={testProvider}
                 onChange={(e) => setTestProvider(e.target.value as GifProvider)}
-                className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#0E1626] border border-slate-800 rounded-xl text-white focus:outline-none focus:border-[#6EF7D2]"
+                className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#0B1220] border border-slate-800 rounded-xl text-white focus:outline-none focus:border-[#5FF7CE]"
               >
                 {GIF_PROVIDER_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -409,7 +409,7 @@ export default function CommandsView({
             <button
               type="submit"
               disabled={testingGif}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:opacity-50 text-[#041418] text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
               <span>{testingGif ? 'Transcoding MP4...' : 'Run Live GIF Test'}</span>
@@ -422,7 +422,7 @@ export default function CommandsView({
               disabled={!waConnected}
               checked={waConnected && sendTestToSelf}
               onChange={(e) => setSendTestToSelf(e.target.checked)}
-              className="w-4 h-4 accent-[#6EF7D2] rounded"
+              className="w-4 h-4 accent-[#5FF7CE] rounded"
             />
             <span>
               Also send this animated GIF live to my WhatsApp Saved Chat
@@ -472,35 +472,35 @@ export default function CommandsView({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 font-mono tabular-nums text-[11px]">
-                  <div className="p-2 rounded-lg bg-[#0E1626] border border-slate-800">
+                  <div className="p-2 rounded-lg bg-[#0B1220] border border-slate-800">
                     <span className="text-slate-400 block">Provider Used</span>
-                    <span className="text-[#6EF7D2] font-semibold">{gifTestResult.providerUsed}</span>
+                    <span className="text-[#5FF7CE] font-semibold">{gifTestResult.providerUsed}</span>
                   </div>
-                  <div className="p-2 rounded-lg bg-[#0E1626] border border-slate-800">
+                  <div className="p-2 rounded-lg bg-[#0B1220] border border-slate-800">
                     <span className="text-slate-400 block">Resolution</span>
                     <span className="text-slate-100">
                       {gifTestResult.width}×{gifTestResult.height}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-[#0E1626] border border-slate-800">
+                  <div className="p-2 rounded-lg bg-[#0B1220] border border-slate-800">
                     <span className="text-slate-400 block">Size / Length</span>
                     <span className="text-slate-100">
                       {Math.round(gifTestResult.byteSize / 1024)} KB · {gifTestResult.seconds}s
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-[#0E1626] border border-slate-800">
+                  <div className="p-2 rounded-lg bg-[#0B1220] border border-slate-800">
                     <span className="text-slate-400 block">FFmpeg Engine</span>
                     <span className={gifTestResult.ffmpegInstalled ? 'text-emerald-300' : 'text-amber-300'}>
                       {gifTestResult.ffmpegInstalled ? 'Installed' : 'Passthrough'}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-[#0E1626] border border-slate-800">
+                  <div className="p-2 rounded-lg bg-[#0B1220] border border-slate-800">
                     <span className="text-slate-400 block">JPEG Thumb</span>
                     <span className={gifTestResult.hasThumbnail ? 'text-emerald-300' : 'text-slate-400'}>
                       {gifTestResult.hasThumbnail ? 'Generated' : 'None'}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-[#0E1626] border border-slate-800">
+                  <div className="p-2 rounded-lg bg-[#0B1220] border border-slate-800">
                     <span className="text-slate-400 block">WhatsApp Flag</span>
                     <span className="text-slate-100">gifPlayback</span>
                   </div>
@@ -512,11 +512,11 @@ export default function CommandsView({
       </div>
 
       {/* 10-Category Command Manager */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
-              <Terminal className="w-5 h-5 text-[#6EF7D2]" />
+              <Terminal className="w-5 h-5 text-[#5FF7CE]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">
@@ -534,7 +534,7 @@ export default function CommandsView({
               onClick={() => onUpdateConfig({ menuEnabled: !config.menuEnabled })}
               className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
                 config.menuEnabled
-                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                  ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                   : 'bg-slate-800 text-slate-400 border-slate-700'
               }`}
             >
@@ -552,7 +552,7 @@ export default function CommandsView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search commands (e.g. hug, ttt, call, sticker, anti-link, weather)..."
-              className="w-full min-h-[42px] pl-10 pr-4 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] pl-10 pr-4 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
             />
           </div>
 
@@ -564,8 +564,8 @@ export default function CommandsView({
                 onClick={() => setSelectedCategory(cat)}
                 className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   selectedCategory === cat
-                    ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                    : 'bg-[#080D18] text-slate-300 border-slate-800 hover:border-slate-700'
+                    ? 'bg-[#5FF7CE] text-[#041418] border-[#5FF7CE]'
+                    : 'bg-[#060A13] text-slate-300 border-slate-800 hover:border-slate-700'
                 }`}
               >
                 {cat}
@@ -576,7 +576,7 @@ export default function CommandsView({
 
         {/* Commands List */}
         {filteredCommands.length === 0 ? (
-          <div className="p-8 text-center rounded-xl bg-[#080D18] border border-slate-800">
+          <div className="p-8 text-center rounded-xl bg-[#060A13] border border-slate-800">
             <Sliders className="w-6 h-6 text-slate-500 mx-auto mb-2" />
             <p className="text-sm font-medium text-slate-200">
               {menuCommands.length === 0
@@ -590,14 +590,14 @@ export default function CommandsView({
                   setSearchQuery('');
                   setSelectedCategory('All');
                 }}
-                className="mt-2 text-xs font-semibold text-[#6EF7D2] hover:underline cursor-pointer"
+                className="mt-2 text-xs font-semibold text-[#5FF7CE] hover:underline cursor-pointer"
               >
                 Reset filters
               </button>
             )}
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/80 border border-slate-800/80 rounded-xl bg-[#080D18] overflow-hidden">
+          <div className="divide-y divide-slate-800/80 border border-slate-800/80 rounded-xl bg-[#060A13] overflow-hidden">
             {filteredCommands.map((cmd) => {
               const key = cmd.command.toLowerCase();
               const isDisabled = cmd.isReaction
@@ -619,7 +619,7 @@ export default function CommandsView({
                 >
                   <div className="min-w-0 space-y-1 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono text-sm font-semibold text-[#6EF7D2]">
+                      <span className="font-mono text-sm font-semibold text-[#5FF7CE]">
                         {cmdPrefix}
                         {cmd.command}
                       </span>
@@ -654,12 +654,12 @@ export default function CommandsView({
                           value={editingDescValue}
                           onChange={(e) => setEditingDescValue(e.target.value)}
                           placeholder={cmd.description}
-                          className="flex-1 min-w-[200px] min-h-[34px] px-2.5 py-1 rounded-lg bg-[#0E1626] border border-[#6EF7D2]/50 text-xs text-white"
+                          className="flex-1 min-w-[200px] min-h-[34px] px-2.5 py-1 rounded-lg bg-[#0B1220] border border-[#5FF7CE]/50 text-xs text-white"
                         />
                         <button
                           type="button"
                           onClick={() => void handleSaveCustomDesc(cmd.command)}
-                          className="min-h-[34px] px-3 py-1 rounded-lg bg-[#6EF7D2] text-[#07131C] text-xs font-semibold cursor-pointer"
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-[#5FF7CE] text-[#041418] text-xs font-semibold cursor-pointer"
                         >
                           Save
                         </button>
@@ -675,7 +675,7 @@ export default function CommandsView({
                       <p className="text-xs text-slate-300 leading-relaxed">
                         {customDesc || cmd.description}
                         {customDesc && (
-                          <span className="ml-2 text-[10px] font-mono text-[#6EF7D2]">(custom)</span>
+                          <span className="ml-2 text-[10px] font-mono text-[#5FF7CE]">(custom)</span>
                         )}
                       </p>
                     )}
@@ -696,7 +696,7 @@ export default function CommandsView({
                       }}
                       title="Edit command description"
                       aria-label={`Edit description for ${cmd.command}`}
-                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-[#0E1626] border border-slate-700 text-slate-300 hover:text-[#6EF7D2] cursor-pointer"
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-[#0B1220] border border-slate-700 text-slate-300 hover:text-[#5FF7CE] cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
@@ -707,7 +707,7 @@ export default function CommandsView({
                       onChange={(e) =>
                         handleChangePermission(cmd.command, e.target.value as CommandPermission)
                       }
-                      className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#0E1626] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                      className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#5FF7CE]"
                     >
                       <option value="everyone">Everyone</option>
                       <option value="admin">Group Admins</option>
@@ -719,7 +719,7 @@ export default function CommandsView({
                       onClick={() => handleToggleCommand(cmd)}
                       className={`min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
                         !isDisabled
-                          ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                          ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                           : 'bg-slate-800 text-slate-400 border-slate-700'
                       }`}
                     >
@@ -734,13 +734,13 @@ export default function CommandsView({
       </div>
 
       {/* Custom Command Aliases Card */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
         <div>
           <h3 className="text-sm font-semibold text-white">Custom Command Aliases</h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Create shortcuts (e.g. <span className="font-mono text-[#6EF7D2]">{menuPrefix}h</span> →{' '}
+            Create shortcuts (e.g. <span className="font-mono text-[#5FF7CE]">{menuPrefix}h</span> →{' '}
             <span className="font-mono text-slate-200">hug</span> or{' '}
-            <span className="font-mono text-[#6EF7D2]">{menuPrefix}lb</span> →{' '}
+            <span className="font-mono text-[#5FF7CE]">{menuPrefix}lb</span> →{' '}
             <span className="font-mono text-slate-200">leaderboard</span>).
           </p>
         </div>
@@ -753,7 +753,7 @@ export default function CommandsView({
               value={newAliasName}
               onChange={(e) => setNewAliasName(e.target.value)}
               placeholder="e.g. q, sc, h"
-              className="w-full min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+              className="w-full min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
             />
           </div>
           <div>
@@ -761,7 +761,7 @@ export default function CommandsView({
             <select
               value={newAliasTarget}
               onChange={(e) => setNewAliasTarget(e.target.value)}
-              className="w-full min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+              className="w-full min-h-[40px] px-3 py-1.5 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
             >
               {menuCommands.map((cmd) => (
                 <option key={`al-${cmd.category}-${cmd.command}`} value={cmd.command}>
@@ -772,7 +772,7 @@ export default function CommandsView({
           </div>
           <button
             type="submit"
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] text-[#041418] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Alias
@@ -783,9 +783,9 @@ export default function CommandsView({
           {Object.entries(advancedConfig.commandAliases ?? {}).map(([alias, target]) => (
             <div
               key={alias}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs font-mono"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs font-mono"
             >
-              <span className="text-[#6EF7D2]">{alias}</span>
+              <span className="text-[#5FF7CE]">{alias}</span>
               <span className="text-slate-500">→</span>
               <span className="text-slate-200">{target}</span>
               <button
@@ -802,15 +802,15 @@ export default function CommandsView({
       </div>
 
       {/* Quick Cheat-Sheet Note */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-5 flex items-start gap-3">
-        <Sparkles className="w-4 h-4 text-[#6EF7D2] shrink-0 mt-0.5" />
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-5 flex items-start gap-3">
+        <Sparkles className="w-4 h-4 text-[#5FF7CE] shrink-0 mt-0.5" />
         <p className="text-xs text-slate-300 leading-relaxed">
           Tip: You can reply directly to any friend&apos;s message in WhatsApp with{' '}
-          <span className="font-mono text-[#6EF7D2]">{reactionPrefix}hug</span>,{' '}
-          <span className="font-mono text-[#6EF7D2]">{reactionPrefix}pat</span>, or{' '}
-          <span className="font-mono text-[#6EF7D2]">{reactionPrefix}highfive</span> to target them automatically, or start chat-isolated games like{' '}
-          <span className="font-mono text-[#6EF7D2]">{menuPrefix}ttt</span> and{' '}
-          <span className="font-mono text-[#6EF7D2]">{menuPrefix}wordle</span> that stay inside the active chat.
+          <span className="font-mono text-[#5FF7CE]">{reactionPrefix}hug</span>,{' '}
+          <span className="font-mono text-[#5FF7CE]">{reactionPrefix}pat</span>, or{' '}
+          <span className="font-mono text-[#5FF7CE]">{reactionPrefix}highfive</span> to target them automatically, or start chat-isolated games like{' '}
+          <span className="font-mono text-[#5FF7CE]">{menuPrefix}ttt</span> and{' '}
+          <span className="font-mono text-[#5FF7CE]">{menuPrefix}wordle</span> that stay inside the active chat.
         </p>
       </div>
     </div>

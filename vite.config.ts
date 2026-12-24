@@ -18,8 +18,8 @@ export default defineConfig(() => {
           name: 'X-Corp AI',
           short_name: 'X-Corp AI',
           description: 'Personal WhatsApp auto-reply assistant powered by Gemini AI.',
-          theme_color: '#080D18',
-          background_color: '#080D18',
+          theme_color: '#05080F',
+          background_color: '#05080F',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -64,8 +64,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -75,7 +75,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

@@ -55,7 +55,7 @@ function renderStatusMeta(classification: CapabilityClassification) {
     case 'available':
       return {
         label: 'Available',
-        color: 'text-[#6EF7D2]',
+        color: 'text-[#5FF7CE]',
         Icon: CheckCircle2,
       };
     case 'disabled':
@@ -198,7 +198,7 @@ export default function CapabilitiesView({
   return (
     <div className="space-y-6 min-w-0">
       {/* Sub-navigation Tabs */}
-      <div className="grid grid-cols-3 sm:inline-grid sm:grid-cols-3 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
+      <div className="grid grid-cols-3 sm:inline-grid sm:grid-cols-3 gap-1.5 p-1.5 bg-[#0B1220] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
         {(
           [
             { id: 'capabilities', label: 'Capabilities' },
@@ -211,7 +211,7 @@ export default function CapabilitiesView({
             type="button"
             onClick={() => setSubTab(tab.id)}
             className={`min-h-[40px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap truncate cursor-pointer ${
-              subTab === tab.id ? 'bg-[#6EF7D2] text-[#07131C]' : 'text-slate-300 hover:text-white'
+              subTab === tab.id ? 'bg-[#5FF7CE] text-[#041418]' : 'text-slate-300 hover:text-white'
             }`}
           >
             {tab.label}
@@ -222,11 +222,11 @@ export default function CapabilitiesView({
       {subTab === 'capabilities' && (
         <>
       {/* Header & Engine Readiness */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-              <Cpu className="w-5 h-5 text-[#6EF7D2]" />
+            <div className="w-10 h-10 rounded-xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+              <Cpu className="w-5 h-5 text-[#5FF7CE]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">Capability & Protocol Audit</h2>
@@ -248,7 +248,7 @@ export default function CapabilitiesView({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-slate-800/80">
-          <div className="p-3.5 rounded-xl bg-[#080D18] border border-slate-800 flex items-center justify-between gap-3">
+          <div className="p-3.5 rounded-xl bg-[#060A13] border border-slate-800 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white">FFmpeg Media Engine</p>
               <p className="text-[11px] text-slate-400 mt-0.5">
@@ -264,8 +264,8 @@ export default function CapabilitiesView({
             </span>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-[#080D18] border border-slate-800 flex items-start gap-3">
-            <PhoneCall className="w-4 h-4 text-[#6EF7D2] shrink-0 mt-0.5" />
+          <div className="p-3.5 rounded-xl bg-[#060A13] border border-slate-800 flex items-start gap-3">
+            <PhoneCall className="w-4 h-4 text-[#5FF7CE] shrink-0 mt-0.5" />
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white">
                 WhatsApp Call Commands (.call & .video)
@@ -289,8 +289,8 @@ export default function CapabilitiesView({
               onClick={() => setFilter(key)}
               className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 filter === key
-                  ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                  : 'bg-[#0E1626] text-slate-300 border-slate-800 hover:border-slate-700'
+                  ? 'bg-[#5FF7CE] text-[#041418] border-[#5FF7CE]'
+                  : 'bg-[#0B1220] text-slate-300 border-slate-800 hover:border-slate-700'
               }`}
             >
               {CLASSIFICATION_LABELS[key]}
@@ -306,7 +306,7 @@ export default function CapabilitiesView({
       )}
 
       {/* Capability Rows */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
         {loading && capabilities.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400">
             Auditing live bot capabilities...
@@ -350,7 +350,7 @@ export default function CapabilitiesView({
                     onClick={() => void handleToggle(item)}
                     className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       item.enabled
-                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                         : 'bg-slate-800 text-slate-400 border-slate-700'
                     }`}
                   >
@@ -368,11 +368,11 @@ export default function CapabilitiesView({
       {/* Sub-tab 2: Audit Timeline */}
       {subTab === 'timeline' && (
         <div className="space-y-5 min-w-0">
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-                  <Activity className="w-5 h-5 text-[#6EF7D2]" />
+                <div className="w-10 h-10 rounded-xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+                  <Activity className="w-5 h-5 text-[#5FF7CE]" />
                 </div>
                 <div>
                   <h2 className="text-base font-semibold text-white">System &amp; AI Failover Audit Timeline</h2>
@@ -389,7 +389,7 @@ export default function CapabilitiesView({
                     onClick={() => void onExportAuditCsv()}
                     className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5 text-[#6EF7D2]" />
+                    <Download className="w-3.5 h-3.5 text-[#5FF7CE]" />
                     Export CSV
                   </button>
                 )}
@@ -406,7 +406,7 @@ export default function CapabilitiesView({
                   type="button"
                   onClick={() => void loadAuditTimeline()}
                   disabled={auditLoading}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] text-[#041418] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? 'animate-spin' : ''}`} />
                   Refresh
@@ -431,8 +431,8 @@ export default function CapabilitiesView({
                   onClick={() => setAuditFilter(pill.id)}
                   className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border cursor-pointer ${
                     auditFilter === pill.id
-                      ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                      : 'bg-[#080D18] text-slate-300 border-slate-800 hover:border-slate-700'
+                      ? 'bg-[#5FF7CE] text-[#041418] border-[#5FF7CE]'
+                      : 'bg-[#060A13] text-slate-300 border-slate-800 hover:border-slate-700'
                   }`}
                 >
                   {pill.label}
@@ -441,7 +441,7 @@ export default function CapabilitiesView({
             </div>
           </div>
 
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
             {auditLoading && auditEvents.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">Loading audit events...</div>
             ) : filteredAudit.length === 0 ? (
@@ -459,7 +459,7 @@ export default function CapabilitiesView({
                             ? 'text-red-300'
                             : ev.category === 'ai_failover'
                               ? 'text-amber-300'
-                              : 'text-[#6EF7D2]'
+                              : 'text-[#5FF7CE]'
                         }`}
                       >
                         {ev.category}
@@ -501,10 +501,10 @@ export default function CapabilitiesView({
       {/* Sub-tab 3: Analytics & Leaderboard */}
       {subTab === 'analytics' && (
         <div className="space-y-6 min-w-0">
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-                <BarChart3 className="w-5 h-5 text-[#6EF7D2]" />
+              <div className="w-10 h-10 rounded-xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+                <BarChart3 className="w-5 h-5 text-[#5FF7CE]" />
               </div>
               <div>
                 <h2 className="text-base font-semibold text-white">Live Usage Analytics &amp; Leaderboard</h2>
@@ -525,7 +525,7 @@ export default function CapabilitiesView({
           </div>
 
           {analyticsLoading && !analytics ? (
-            <div className="p-8 rounded-2xl bg-[#0E1626] border border-slate-800 text-center text-xs text-slate-400">
+            <div className="p-8 rounded-2xl bg-[#0B1220] border border-slate-800 text-center text-xs text-slate-400">
               Loading analytics...
             </div>
           ) : analytics ? (
@@ -534,7 +534,7 @@ export default function CapabilitiesView({
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                 {[
                   { label: 'Received', val: analytics.totalReceived, color: 'text-white' },
-                  { label: 'Answered', val: analytics.totalAnswered, color: 'text-[#6EF7D2]' },
+                  { label: 'Answered', val: analytics.totalAnswered, color: 'text-[#5FF7CE]' },
                   { label: 'GIFs Sent', val: analytics.totalGifs, color: 'text-sky-300' },
                   { label: 'Games Played', val: analytics.totalGames, color: 'text-emerald-300' },
                   { label: 'Total Errors', val: analytics.totalErrors, color: 'text-amber-300' },
@@ -546,7 +546,7 @@ export default function CapabilitiesView({
                 ].map((stat) => (
                   <div
                     key={stat.label}
-                    className="p-4 rounded-2xl bg-[#0E1626] border border-slate-800/90 space-y-1"
+                    className="p-4 rounded-2xl bg-[#0B1220] border border-slate-800/90 space-y-1"
                   >
                     <p className="text-[11px] text-slate-400">{stat.label}</p>
                     <p className={`text-xl font-mono font-bold tabular-nums ${stat.color}`}>
@@ -558,7 +558,7 @@ export default function CapabilitiesView({
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Top Commands */}
-                <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-5 space-y-4">
                   <h3 className="text-sm font-semibold text-white">Top Used Commands</h3>
                   {analytics.topCommands.length === 0 ? (
                     <p className="text-xs text-slate-400">No commands executed yet.</p>
@@ -570,12 +570,12 @@ export default function CapabilitiesView({
                         return (
                           <div key={item.command} className="space-y-1">
                             <div className="flex items-center justify-between text-xs font-mono">
-                              <span className="text-[#6EF7D2]">.{item.command}</span>
+                              <span className="text-[#5FF7CE]">.{item.command}</span>
                               <span className="text-slate-300 tabular-nums">{item.count}</span>
                             </div>
-                            <div className="h-2 rounded-full bg-[#080D18] overflow-hidden">
+                            <div className="h-2 rounded-full bg-[#060A13] overflow-hidden">
                               <div
-                                className="h-full bg-[#6EF7D2] rounded-full"
+                                className="h-full bg-[#5FF7CE] rounded-full"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
@@ -587,7 +587,7 @@ export default function CapabilitiesView({
                 </div>
 
                 {/* Game Arena Leaderboard */}
-                <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center gap-2">
                     <Trophy className="w-4 h-4 text-amber-300" />
                     <h3 className="text-sm font-semibold text-white">Fun Arena Leaderboard</h3>
@@ -604,13 +604,13 @@ export default function CapabilitiesView({
                           className="py-2.5 flex items-center justify-between gap-3 text-xs"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="font-mono font-bold text-[#6EF7D2] w-6">#{idx + 1}</span>
+                            <span className="font-mono font-bold text-[#5FF7CE] w-6">#{idx + 1}</span>
                             <span className="text-slate-100 font-semibold truncate">
                               {entry.playerName}
                             </span>
                           </div>
                           <div className="font-mono text-slate-300 tabular-nums shrink-0">
-                            <span className="text-[#6EF7D2] font-bold">{entry.points} pts</span>
+                            <span className="text-[#5FF7CE] font-bold">{entry.points} pts</span>
                             <span className="text-slate-500"> · {entry.wins}W / {entry.gamesPlayed}G</span>
                           </div>
                         </div>
@@ -621,7 +621,7 @@ export default function CapabilitiesView({
               </div>
 
               {/* Daily Metrics Breakdown */}
-              <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden">
+              <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-slate-800/80">
                   <h3 className="text-sm font-semibold text-white">Daily Activity &amp; Latency (Last 14 Days)</h3>
                 </div>
@@ -642,7 +642,7 @@ export default function CapabilitiesView({
                           <span className="text-white font-semibold">{day.date}</span>
                           <div className="flex flex-wrap items-center gap-4 tabular-nums text-slate-300">
                             <span>Rx: {day.received}</span>
-                            <span className="text-[#6EF7D2]">Tx: {day.answered}</span>
+                            <span className="text-[#5FF7CE]">Tx: {day.answered}</span>
                             <span>GIFs: {day.gifs}</span>
                             <span>Games: {day.games}</span>
                             <span className={day.errors > 0 ? 'text-red-300' : 'text-slate-400'}>

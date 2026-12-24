@@ -13,6 +13,9 @@ import {
   UserCheck,
   Mic,
   Lock,
+  Phone,
+  PhoneOff,
+  PhoneCall,
 } from 'lucide-react';
 import type {
   AiModelChoice,
@@ -26,12 +29,17 @@ interface ConnectViewProps {
   config: BotConfig;
   advancedConfig: BotAdvancedConfig;
   waStatus: WhatsAppLinkStatus;
+  accountUid?: string;
+  accountEmail?: string;
   onRequestPairingCode: (phone: string) => Promise<void>;
   onDisconnectWhatsApp: () => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onUpdateAdvancedConfig: (patch: Partial<BotAdvancedConfig>) => Promise<void>;
   onUpdateWaProfile: (payload: { name?: string; bio?: string }) => Promise<{ summary: string }>;
+  onToggleCallBlocking?: (
+    blocked?: boolean
+  ) => Promise<void | { callsBlocked: boolean; message: string }>;
   onFetchAnalytics?: () => Promise<AnalyticsSnapshot>;
 }
 
@@ -41,12 +49,15 @@ export default function ConnectView({
   config,
   advancedConfig,
   waStatus,
+  accountUid = '',
+  accountEmail = '',
   onRequestPairingCode,
   onDisconnectWhatsApp,
   onRefreshStatus,
   onUpdateConfig,
   onUpdateAdvancedConfig,
   onUpdateWaProfile,
+  onToggleCallBlocking,
   onFetchAnalytics,
 }: ConnectViewProps) {
   const [phoneInput, setPhoneInput] = useState(() => {
@@ -58,9 +69,12 @@ export default function ConnectView({
   });
   const [submitting, setSubmitting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [togglingCalls, setTogglingCalls] = useState(false);
+  const callsBlocked = Boolean(advancedConfig.capabilityToggles?.antiCall);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
   const [rateLimitStats, setRateLimitStats] = useState<{ blockedRequests: number; activeBuckets: number } | null>(null);
 
   // WhatsApp Profile & Bot Settings
@@ -174,11 +188,11 @@ export default function ConnectView({
   return (
     <div className="space-y-6 min-w-0">
       {/* Linked Device Card */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0 overflow-hidden">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0 overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
           <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-              <Link2 className="w-5 h-5 text-[#6EF7D2]" />
+            <div className="w-11 h-11 rounded-2xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+              <Link2 className="w-5 h-5 text-[#5FF7CE]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">
@@ -209,7 +223,7 @@ export default function ConnectView({
                   {waStatus.phoneNumber ? ` (+${waStatus.phoneNumber.replace(/^\+/, '')})` : ''}
                 </span>
               ) : waStatus.status === 'pairing' ? (
-                <span className="inline-flex items-center gap-1.5 text-[#6EF7D2]">
+                <span className="inline-flex items-center gap-1.5 text-[#5FF7CE]">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   Waiting for WhatsApp
                 </span>
@@ -233,7 +247,7 @@ export default function ConnectView({
         )}
 
         {waStatus.status === 'connected' ? (
-          <div className="p-5 rounded-2xl bg-[#080D18] border border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="p-5 rounded-2xl bg-[#060A13] border border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-white">
                 WhatsApp Linked{waStatus.accountName ? ` — ${waStatus.accountName}` : ''}
@@ -253,7 +267,7 @@ export default function ConnectView({
             </button>
           </div>
         ) : waStatus.status === 'connecting' ? (
-          <div className="p-5 rounded-2xl bg-[#080D18] border border-amber-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="p-5 rounded-2xl bg-[#060A13] border border-amber-700/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-white">
                 Reconnecting WhatsApp Linked Device...
@@ -293,12 +307,12 @@ export default function ConnectView({
                     }
                   }}
                   placeholder="Country code + WhatsApp number (e.g. +234 801 234 5678)"
-                  className="flex-1 min-w-0 min-h-[48px] px-4 py-2.5 text-sm font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="flex-1 min-w-0 min-h-[48px] px-4 py-2.5 text-sm font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[48px] px-6 py-2.5 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[48px] px-6 py-2.5 rounded-xl bg-[#5FF7CE] text-[#041418] font-semibold text-sm hover:bg-[#47E4BA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {submitting ? 'Generating Code...' : 'Generate Pairing Code'}
                 </button>
@@ -312,7 +326,7 @@ export default function ConnectView({
             </form>
 
             {waStatus.pairingCode && (
-              <div className="p-4 sm:p-5 rounded-2xl bg-[#080D18] border border-[#6EF7D2]/40 space-y-4 min-w-0 overflow-hidden">
+              <div className="p-4 sm:p-5 rounded-2xl bg-[#060A13] border border-[#5FF7CE]/40 space-y-4 min-w-0 overflow-hidden">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
                   <div className="space-y-2 min-w-0">
                     <p className="text-xs font-medium text-slate-400">
@@ -324,7 +338,7 @@ export default function ConnectView({
                           {firstHalf.map((ch, idx) => (
                             <span
                               key={`a-${idx}`}
-                              className="w-7 h-9 sm:w-9 sm:h-11 rounded-lg bg-[#0E1626] border border-[#6EF7D2]/35 flex items-center justify-center font-mono text-base sm:text-xl font-bold text-[#6EF7D2] shrink-0"
+                              className="w-7 h-9 sm:w-9 sm:h-11 rounded-lg bg-[#0B1220] border border-[#5FF7CE]/35 flex items-center justify-center font-mono text-base sm:text-xl font-bold text-[#5FF7CE] shrink-0"
                             >
                               {ch}
                             </span>
@@ -333,7 +347,7 @@ export default function ConnectView({
                           {secondHalf.map((ch, idx) => (
                             <span
                               key={`b-${idx}`}
-                              className="w-7 h-9 sm:w-9 sm:h-11 rounded-lg bg-[#0E1626] border border-[#6EF7D2]/35 flex items-center justify-center font-mono text-base sm:text-xl font-bold text-[#6EF7D2] shrink-0"
+                              className="w-7 h-9 sm:w-9 sm:h-11 rounded-lg bg-[#0B1220] border border-[#5FF7CE]/35 flex items-center justify-center font-mono text-base sm:text-xl font-bold text-[#5FF7CE] shrink-0"
                             >
                               {ch}
                             </span>
@@ -341,7 +355,7 @@ export default function ConnectView({
                         </div>
                       </div>
                     ) : (
-                      <p className="text-2xl sm:text-3xl font-mono font-bold tracking-[0.16em] text-[#6EF7D2] tabular-nums break-all">
+                      <p className="text-2xl sm:text-3xl font-mono font-bold tracking-[0.16em] text-[#5FF7CE] tabular-nums break-all">
                         {waStatus.pairingCode}
                       </p>
                     )}
@@ -353,7 +367,7 @@ export default function ConnectView({
                     className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {copiedCode ? (
-                      <Check className="w-4 h-4 text-[#6EF7D2]" />
+                      <Check className="w-4 h-4 text-[#5FF7CE]" />
                     ) : (
                       <Copy className="w-4 h-4" />
                     )}
@@ -383,12 +397,12 @@ export default function ConnectView({
       {/* Bot Profile & Command Prefixes */}
       <form
         onSubmit={handleSaveBotAndWhatsAppProfile}
-        className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0"
+        className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
-              <UserCheck className="w-5 h-5 text-[#6EF7D2]" />
+              <UserCheck className="w-5 h-5 text-[#5FF7CE]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">Bot Profile &amp; Prefixes</h2>
@@ -401,7 +415,7 @@ export default function ConnectView({
           <button
             type="submit"
             disabled={savingProfile}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:opacity-50 text-[#041418] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
           >
             {savingProfile ? 'Saving Profile...' : 'Save & Sync Profile'}
           </button>
@@ -417,7 +431,7 @@ export default function ConnectView({
               value={botDisplayName}
               onChange={(e) => setBotDisplayName(e.target.value)}
               placeholder="X-Corp AI"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             />
           </div>
           <div>
@@ -429,7 +443,7 @@ export default function ConnectView({
               value={waBio}
               onChange={(e) => setWaBio(e.target.value)}
               placeholder="Powered by X-Corp AI Assistant"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             />
           </div>
         </div>
@@ -454,7 +468,7 @@ export default function ConnectView({
             <select
               value={config.menuPrefix}
               onChange={(e) => onUpdateConfig({ menuPrefix: e.target.value })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             >
               <option value="!">Bang (!)</option>
               <option value=".">Dot (.)</option>
@@ -469,7 +483,7 @@ export default function ConnectView({
             <select
               value={config.reactionPrefix || '.'}
               onChange={(e) => onUpdateConfig({ reactionPrefix: e.target.value })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
             >
               <option value=".">Dot (.)</option>
               <option value="!">Bang (!)</option>
@@ -482,9 +496,9 @@ export default function ConnectView({
 
       {/* Privacy & Logging Preferences */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+        <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5">
-            <Shield className="w-4 h-4 text-[#6EF7D2]" />
+            <Shield className="w-4 h-4 text-[#5FF7CE]" />
             <h3 className="text-sm font-semibold text-white">Privacy &amp; Loop Protection</h3>
           </div>
 
@@ -517,7 +531,7 @@ export default function ConnectView({
             ].map((item) => (
               <div
                 key={item.key}
-                className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#080D18] border border-slate-800"
+                className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#060A13] border border-slate-800"
               >
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-100">{item.title}</p>
@@ -535,7 +549,7 @@ export default function ConnectView({
                   }
                   className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
                     item.val
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -543,12 +557,87 @@ export default function ConnectView({
                 </button>
               </div>
             ))}
+
+            {/* Block Incoming WhatsApp Calls (Anti-Call Shield) */}
+            <div
+              className={`flex items-center justify-between gap-4 p-3.5 rounded-xl border transition-all ${
+                callsBlocked
+                  ? 'bg-red-950/25 border-red-800/60'
+                  : 'bg-[#060A13] border-slate-800'
+              }`}
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border mt-0.5 ${
+                    callsBlocked
+                      ? 'bg-red-500/15 border-red-500/30 text-red-400'
+                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                  }`}
+                >
+                  {callsBlocked ? (
+                    <PhoneOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <PhoneCall className="w-3.5 h-3.5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-semibold text-slate-100">
+                      Block Incoming Calls (Anti-Call Shield)
+                    </p>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                        callsBlocked
+                          ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      }`}
+                    >
+                      {callsBlocked ? 'Blocked' : 'Allowed'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Automatically reject voice & video calls with a courteous text notice.
+                    Can also be switched with WhatsApp commands{' '}
+                    <span className="font-mono text-[#5FF7CE]">!anticall on</span> /{' '}
+                    <span className="font-mono text-[#5FF7CE]">!anticall off</span>.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={togglingCalls}
+                onClick={async () => {
+                  setTogglingCalls(true);
+                  try {
+                    if (onToggleCallBlocking) {
+                      await onToggleCallBlocking(!callsBlocked);
+                    } else {
+                      await onUpdateAdvancedConfig({
+                        capabilityToggles: {
+                          ...advancedConfig.capabilityToggles,
+                          antiCall: !callsBlocked,
+                        },
+                      });
+                    }
+                  } finally {
+                    setTogglingCalls(false);
+                  }
+                }}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer transition-all ${
+                  callsBlocked
+                    ? 'bg-red-500/20 text-red-200 border-red-500/50 hover:bg-red-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                }`}
+              >
+                {togglingCalls ? 'Saving...' : callsBlocked ? 'Unblock Calls' : 'Block Calls'}
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+        <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5">
-            <FileText className="w-4 h-4 text-[#6EF7D2]" />
+            <FileText className="w-4 h-4 text-[#5FF7CE]" />
             <h3 className="text-sm font-semibold text-white">Logging &amp; Storage Preferences</h3>
           </div>
 
@@ -581,7 +670,7 @@ export default function ConnectView({
             ].map((item) => (
               <div
                 key={item.key}
-                className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#080D18] border border-slate-800"
+                className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#060A13] border border-slate-800"
               >
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-100">{item.title}</p>
@@ -599,7 +688,7 @@ export default function ConnectView({
                   }
                   className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
                     item.val
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -612,10 +701,10 @@ export default function ConnectView({
       </div>
 
       {/* AI Model, Language & Voice Studio */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0">
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-            <Mic className="w-5 h-5 text-[#6EF7D2]" />
+          <div className="w-10 h-10 rounded-xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+            <Mic className="w-5 h-5 text-[#5FF7CE]" />
           </div>
           <div>
             <h3 className="text-base font-semibold text-white">
@@ -635,7 +724,7 @@ export default function ConnectView({
             <select
               value={config.aiModel ?? 'gemini-3.5-flash-lite'}
               onChange={(e) => onUpdateConfig({ aiModel: e.target.value as AiModelChoice })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
             >
               <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
               <option value="gemini-3.5-flash">gemini-3.5-flash (Balanced)</option>
@@ -650,7 +739,7 @@ export default function ConnectView({
             <select
               value={config.defaultLanguage ?? 'auto'}
               onChange={(e) => onUpdateConfig({ defaultLanguage: e.target.value })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
             >
               <option value="auto">Auto-Detect Caller Language</option>
               <option value="English">English</option>
@@ -671,7 +760,7 @@ export default function ConnectView({
             <select
               value={config.ttsLanguage ?? 'en'}
               onChange={(e) => onUpdateConfig({ ttsLanguage: e.target.value })}
-              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+              className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
             >
               <option value="en">English (en)</option>
               <option value="fr">French (fr)</option>
@@ -695,13 +784,13 @@ export default function ConnectView({
               onChange={(e) =>
                 onUpdateConfig({ duplicateWindowSec: Math.max(0, Math.min(300, Number(e.target.value) || 0)) })
               }
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
             />
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-2 border-t border-slate-800/80">
-          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#080D18] border border-slate-800">
+          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#060A13] border border-slate-800">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-100">Auto-Transcribe DM Voice Notes</p>
               <p className="text-[11px] text-slate-400 mt-0.5">
@@ -715,7 +804,7 @@ export default function ConnectView({
               }
               className={`min-h-[36px] px-3.5 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
                 (config.voiceAutoTranscribe ?? true)
-                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                  ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                   : 'bg-slate-800 text-slate-400 border-slate-700'
               }`}
             >
@@ -723,7 +812,7 @@ export default function ConnectView({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#080D18] border border-slate-800">
+          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#060A13] border border-slate-800">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-100">Spoken Voice-Note Replies (TTS)</p>
               <p className="text-[11px] text-slate-400 mt-0.5">
@@ -737,7 +826,7 @@ export default function ConnectView({
               }
               className={`min-h-[36px] px-3.5 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
                 config.voiceAutoReplyTts
-                  ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                  ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                   : 'bg-slate-800 text-slate-400 border-slate-700'
               }`}
             >
@@ -748,10 +837,10 @@ export default function ConnectView({
       </div>
 
       {/* Security & API Rate-Limit Protection Status */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-3">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Lock className="w-4 h-4 text-[#6EF7D2]" />
+            <Lock className="w-4 h-4 text-[#5FF7CE]" />
             <h3 className="text-sm font-semibold text-white">Security &amp; API Rate-Limit Status</h3>
           </div>
           {rateLimitStats && (
@@ -761,30 +850,85 @@ export default function ConnectView({
           )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800">
+          <div className="p-3 rounded-xl bg-[#060A13] border border-slate-800">
             <p className="font-semibold text-emerald-300">Firebase Auth Enforced</p>
             <p className="text-[11px] text-slate-400 mt-0.5">
               All dashboard API routes require verified Firebase ID Bearer tokens
             </p>
           </div>
-          <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800">
-            <p className="font-semibold text-[#6EF7D2]">Keys Held Server-Side</p>
+          <div className="p-3 rounded-xl bg-[#060A13] border border-slate-800">
+            <p className="font-semibold text-[#5FF7CE]">Keys Held Server-Side</p>
             <p className="text-[11px] text-slate-400 mt-0.5">
               GEMINI_API_KEY, GIPHY_API_KEY &amp; Baileys creds never enter client bundles or backups
             </p>
           </div>
-          <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800">
+          <div className="p-3 rounded-xl bg-[#060A13] border border-slate-800">
             <p className="font-semibold text-sky-300">API Abuse Protection</p>
             <p className="text-[11px] text-slate-400 mt-0.5">
               Per-UID/IP sliding rate limiter &amp; duplicate WhatsApp message-ID guard active
             </p>
           </div>
         </div>
+
+        {accountUid && (
+          <div className="pt-3 border-t border-slate-800/80 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white">
+                  Account UID (use for Railway <span className="font-mono text-[#5FF7CE]">ALLOWED_UIDS</span>)
+                </p>
+                {accountEmail && (
+                  <p className="text-[11px] text-slate-400 truncate">{accountEmail}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  let ok = false;
+                  try {
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(accountUid);
+                      ok = true;
+                    }
+                  } catch {
+                    ok = false;
+                  }
+                  if (!ok) {
+                    try {
+                      const el = document.createElement('textarea');
+                      el.value = accountUid;
+                      el.setAttribute('readonly', '');
+                      el.style.position = 'fixed';
+                      el.style.opacity = '0';
+                      document.body.appendChild(el);
+                      el.select();
+                      ok = document.execCommand('copy');
+                      document.body.removeChild(el);
+                    } catch {
+                      ok = false;
+                    }
+                  }
+                  if (ok) {
+                    setCopiedUid(true);
+                    setTimeout(() => setCopiedUid(false), 2000);
+                  }
+                }}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#5FF7CE]/12 hover:bg-[#5FF7CE]/20 border border-[#5FF7CE]/35 text-xs font-semibold text-[#5FF7CE] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedUid ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedUid ? 'Copied' : 'Copy UID'}</span>
+              </button>
+            </div>
+            <div className="px-3 py-2.5 rounded-xl bg-[#060A13] border border-slate-800 font-mono text-xs text-slate-200 select-all break-all">
+              {accountUid}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Footer Note */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 flex items-center gap-3">
-        <Terminal className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 flex items-center gap-3">
+        <Terminal className="w-4 h-4 text-[#5FF7CE] shrink-0" />
         <p className="text-xs text-slate-400">
           All settings are persisted to Firebase Firestore and synchronized into your server cache so they survive Railway restarts and deployments.
         </p>

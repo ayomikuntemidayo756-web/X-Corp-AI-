@@ -90,61 +90,67 @@ export default function AuthGate() {
   }
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 overflow-x-hidden">
-      <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+    <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 overflow-x-hidden">
+      <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
         {/* Left Feature Summary */}
-        <div className="lg:col-span-5 space-y-5 text-center lg:text-left min-w-0">
+        <div className="lg:col-span-5 space-y-6 text-center lg:text-left min-w-0">
           <div className="inline-flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#0F2D27] border border-[#6EF7D2]/40 flex items-center justify-center">
-              <span className="font-display text-lg font-bold text-[#6EF7D2]">X</span>
+            <div className="w-10 h-10 rounded-xl bg-[#0C2623] border border-[#5FF7CE]/40 flex items-center justify-center shadow-[inset_0_1px_0_rgba(95,247,206,0.3)]">
+              <span className="font-display text-base font-bold text-[#5FF7CE]">X</span>
             </div>
             <span className="font-display text-xl font-bold text-white tracking-tight">
-              X-Corp AI
+              X-Corp <span className="text-[#5FF7CE]">AI</span>
             </span>
           </div>
 
-          <h1 className="font-display text-2xl sm:text-3xl lg:text-[34px] font-bold text-white leading-tight tracking-tight">
-            Your personal WhatsApp bot, linked in seconds.
-          </h1>
-          <p className="text-sm text-slate-300 leading-relaxed max-w-md mx-auto lg:mx-0">
-            Account sign-in uses your email & password, and you can pair any WhatsApp phone number right inside the app to auto-read, reply, view statuses, and recover deleted chats.
-          </p>
+          <div className="space-y-2.5">
+            <h1 className="font-display text-2xl sm:text-3xl lg:text-[34px] font-bold text-white leading-[1.15] tracking-tight">
+              Your personal WhatsApp command deck.
+            </h1>
+            <p className="text-sm text-slate-400 leading-relaxed max-w-md mx-auto lg:mx-0">
+              Sign in with email and pair any WhatsApp number inside the app for automatic AI replies, voice notes, free GIF reactions, chat games, and deleted message recovery.
+            </p>
+          </div>
 
-          <div className="hidden sm:grid grid-cols-1 gap-3 pt-2 text-left max-w-md mx-auto lg:mx-0">
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#0E1626]/80 border border-slate-800/80">
-              <Link2 className="w-4 h-4 text-[#6EF7D2] shrink-0 mt-0.5" />
+          <div className="hidden sm:block divide-y divide-slate-800/70 border-t border-slate-800/70 pt-1 text-left max-w-md mx-auto lg:mx-0">
+            <div className="flex items-start gap-3 py-3.5">
+              <Link2 className="w-4 h-4 text-[#5FF7CE] shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-semibold text-white">Link Any WhatsApp Number</p>
+                <p className="text-xs font-semibold text-white">Direct Linked Device Pairing</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Connects via an 8-character Linked Device code—no developer tokens needed.
+                  Connects via an 8-character WhatsApp code with zero developer tokens.
                 </p>
               </div>
             </div>
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#0E1626]/80 border border-slate-800/80">
-              <MessageSquareText className="w-4 h-4 text-[#6EF7D2] shrink-0 mt-0.5" />
+            <div className="flex items-start gap-3 py-3.5">
+              <MessageSquareText className="w-4 h-4 text-[#5FF7CE] shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-semibold text-white">Smart Replies & Status Reactor</p>
+                <p className="text-xs font-semibold text-white">Adaptive Replies &amp; Vault Recovery</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Answers incoming chats naturally, views & reacts to statuses, and saves View-Once & deleted messages.
+                  Free-tier Gemini failover, call blocking, status tools, and private recovery vault.
                 </p>
               </div>
             </div>
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#0E1626]/80 border border-slate-800/80">
-              <Sparkles className="w-4 h-4 text-[#6EF7D2] shrink-0 mt-0.5" />
+            <div className="flex items-start gap-3 py-3.5">
+              <Sparkles className="w-4 h-4 text-[#5FF7CE] shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-semibold text-white">Built-In WhatsApp Menu</p>
+                <p className="text-xs font-semibold text-white">Built-In Commands &amp; Games</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Includes !menu, !vv, !save, !analyze, !poll, !translate, !joke, !8ball, and !ai.
+                  Includes !menu, !vv, !save, !translate, !poll, !ai, and free GIF reactions.
                 </p>
               </div>
             </div>
           </div>
+
+          <p className="hidden lg:block text-[11px] text-slate-500">
+            Created by Temidayo Ayomide Odunayo
+          </p>
         </div>
 
         {/* Right Auth Card */}
-        <div className="lg:col-span-7 w-full max-w-md mx-auto bg-[#0E1626] border border-slate-800/90 rounded-2xl p-5 sm:p-7 space-y-5 shadow-2xl min-w-0">
+        <div className="lg:col-span-7 w-full max-w-md mx-auto deck-panel rounded-2xl p-5 sm:p-7 space-y-5 min-w-0">
           {mode !== 'reset' && (
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#080D18] border border-slate-800 rounded-xl">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#060A13] border border-slate-800/90 rounded-xl">
               <button
                 type="button"
                 onClick={() => {
@@ -152,10 +158,10 @@ export default function AuthGate() {
                   setError(null);
                   setNotice(null);
                 }}
-                className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
                   mode === 'signup'
-                    ? 'bg-[#6EF7D2] text-[#07131C]'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'deck-primary-btn'
+                    : 'text-slate-400 hover:text-white'
                 }`}
               >
                 Create Account
@@ -167,10 +173,10 @@ export default function AuthGate() {
                   setError(null);
                   setNotice(null);
                 }}
-                className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
                   mode === 'signin'
-                    ? 'bg-[#6EF7D2] text-[#07131C]'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'deck-primary-btn'
+                    : 'text-slate-400 hover:text-white'
                 }`}
               >
                 Sign In
@@ -179,14 +185,14 @@ export default function AuthGate() {
           )}
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-800/70 flex items-start gap-2.5 text-xs text-red-200 leading-relaxed">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/35 flex items-start gap-2.5 text-xs text-rose-200 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <span className="break-words min-w-0">{error}</span>
             </div>
           )}
 
           {notice && (
-            <div className="p-3.5 rounded-xl bg-emerald-950/50 border border-emerald-800/70 flex items-start gap-2.5 text-xs text-emerald-200 leading-relaxed">
+            <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/35 flex items-start gap-2.5 text-xs text-emerald-200 leading-relaxed">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <span className="break-words min-w-0">{notice}</span>
             </div>
@@ -194,29 +200,27 @@ export default function AuthGate() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
-              <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Your Name
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      required
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="e.g. Ayomikun"
-                      className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
-                    />
-                  </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Your Name
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="e.g. Ayomikun"
+                    className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm deck-input rounded-xl text-slate-100 placeholder-slate-500"
+                  />
                 </div>
-              </>
+              </div>
             )}
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Email Address (used to sign in)
+                Email Address
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -226,7 +230,7 @@ export default function AuthGate() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm deck-input rounded-xl text-slate-100 placeholder-slate-500"
                 />
               </div>
             </div>
@@ -243,7 +247,7 @@ export default function AuthGate() {
                         setError(null);
                         setNotice(null);
                       }}
-                      className="text-xs text-[#6EF7D2] hover:underline cursor-pointer"
+                      className="text-xs text-[#5FF7CE] hover:underline cursor-pointer"
                     >
                       Forgot password?
                     </button>
@@ -258,7 +262,7 @@ export default function AuthGate() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="At least 6 characters"
-                    className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                    className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm deck-input rounded-xl text-slate-100 placeholder-slate-500"
                   />
                 </div>
               </div>
@@ -267,13 +271,13 @@ export default function AuthGate() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full min-h-[48px] rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[#57e5bf] active:scale-[0.99] disabled:opacity-50 transition-all cursor-pointer"
+              className="w-full min-h-[48px] rounded-xl deck-primary-btn font-semibold text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               <span>
                 {submitting
                   ? 'Please wait...'
                   : mode === 'signup'
-                    ? 'Create Email Account'
+                    ? 'Create Account'
                     : mode === 'signin'
                       ? 'Sign In'
                       : 'Send Reset Email'}
@@ -296,6 +300,10 @@ export default function AuthGate() {
             </button>
           )}
         </div>
+
+        <p className="lg:hidden text-center text-[11px] text-slate-500">
+          Created by Temidayo Ayomide Odunayo
+        </p>
       </div>
     </div>
   );

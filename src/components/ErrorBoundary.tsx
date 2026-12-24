@@ -31,11 +31,11 @@ export default class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-[#0E1626] border border-red-800/70 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3 text-red-300">
+        <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full deck-panel border-rose-500/35 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-3 text-rose-300">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h2 className="text-base font-semibold">Something went wrong</h2>
+              <h2 className="font-display text-base font-semibold">Something went wrong</h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed break-words">
               {this.state.message}
@@ -43,7 +43,7 @@ export default class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="w-full min-h-[44px] rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[#57e5bf] cursor-pointer"
+              className="w-full min-h-[44px] rounded-xl deck-primary-btn font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
               Reload App

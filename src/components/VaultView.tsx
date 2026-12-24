@@ -107,7 +107,7 @@ function VaultMediaPreview({
 
   if (loading) {
     return (
-      <div className="h-32 rounded-xl bg-[#080D18] border border-slate-800 flex items-center justify-center text-xs text-slate-400">
+      <div className="h-32 rounded-xl bg-[#060A13] border border-slate-800 flex items-center justify-center text-xs text-slate-400">
         Loading media...
       </div>
     );
@@ -115,7 +115,7 @@ function VaultMediaPreview({
 
   if (error || !blobUrl) {
     return (
-      <div className="p-3.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-400">
+      <div className="p-3.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-400">
         Media file expired or unavailable on server disk.
       </div>
     );
@@ -128,7 +128,7 @@ function VaultMediaPreview({
           src={blobUrl}
           alt={`Captured ${mediaType} from ${contactName}`}
           referrerPolicy="no-referrer"
-          className="max-h-72 w-auto max-w-full rounded-xl border border-slate-800 object-contain bg-[#080D18]"
+          className="max-h-72 w-auto max-w-full rounded-xl border border-slate-800 object-contain bg-[#060A13]"
         />
       )}
       {mediaType === 'video' && (
@@ -143,8 +143,8 @@ function VaultMediaPreview({
         <audio src={blobUrl} controls className="w-full max-w-full" />
       )}
       {mediaType === 'document' && (
-        <div className="p-3 rounded-xl bg-[#080D18] border border-slate-800 flex items-center gap-2.5 text-xs text-slate-200">
-          <FileText className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+        <div className="p-3 rounded-xl bg-[#060A13] border border-slate-800 flex items-center gap-2.5 text-xs text-slate-200">
+          <FileText className="w-4 h-4 text-[#5FF7CE] shrink-0" />
           <span className="truncate">{mimeType || 'Document file'}</span>
         </div>
       )}
@@ -154,7 +154,7 @@ function VaultMediaPreview({
         download={mediaId}
         className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 transition-colors"
       >
-        <Download className="w-3.5 h-3.5 text-[#6EF7D2]" />
+        <Download className="w-3.5 h-3.5 text-[#5FF7CE]" />
         Download
       </a>
     </div>
@@ -256,11 +256,11 @@ export default function VaultView({
   return (
     <div className="space-y-6 min-w-0">
       {/* Protection Toggles */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#6EF7D2]/12 border border-[#6EF7D2]/30 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-[#6EF7D2]" />
+            <div className="w-10 h-10 rounded-xl bg-[#5FF7CE]/12 border border-[#5FF7CE]/30 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5 text-[#5FF7CE]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white">
@@ -290,12 +290,12 @@ export default function VaultView({
             onClick={() => onUpdateConfig({ antiDeleteEnabled: !config.antiDeleteEnabled })}
             className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
               config.antiDeleteEnabled
-                ? 'bg-[#6EF7D2]/12 border-[#6EF7D2]/40 text-white'
-                : 'bg-[#080D18] border-slate-800 text-slate-400'
+                ? 'bg-[#5FF7CE]/12 border-[#5FF7CE]/40 text-white'
+                : 'bg-[#060A13] border-slate-800 text-slate-400'
             }`}
           >
             <span className="text-xs font-semibold truncate">Anti-Delete</span>
-            <span className={`text-xs font-semibold shrink-0 ${config.antiDeleteEnabled ? 'text-[#6EF7D2]' : 'text-slate-500'}`}>
+            <span className={`text-xs font-semibold shrink-0 ${config.antiDeleteEnabled ? 'text-[#5FF7CE]' : 'text-slate-500'}`}>
               {config.antiDeleteEnabled ? 'On' : 'Off'}
             </span>
           </button>
@@ -305,12 +305,12 @@ export default function VaultView({
             onClick={() => onUpdateConfig({ antiViewOnceEnabled: !config.antiViewOnceEnabled })}
             className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
               config.antiViewOnceEnabled
-                ? 'bg-[#6EF7D2]/12 border-[#6EF7D2]/40 text-white'
-                : 'bg-[#080D18] border-slate-800 text-slate-400'
+                ? 'bg-[#5FF7CE]/12 border-[#5FF7CE]/40 text-white'
+                : 'bg-[#060A13] border-slate-800 text-slate-400'
             }`}
           >
             <span className="text-xs font-semibold truncate">View-Once Capture</span>
-            <span className={`text-xs font-semibold shrink-0 ${config.antiViewOnceEnabled ? 'text-[#6EF7D2]' : 'text-slate-500'}`}>
+            <span className={`text-xs font-semibold shrink-0 ${config.antiViewOnceEnabled ? 'text-[#5FF7CE]' : 'text-slate-500'}`}>
               {config.antiViewOnceEnabled ? 'On' : 'Off'}
             </span>
           </button>
@@ -320,12 +320,12 @@ export default function VaultView({
             onClick={() => onUpdateConfig({ forwardRecoveredToSelf: !config.forwardRecoveredToSelf })}
             className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
               config.forwardRecoveredToSelf
-                ? 'bg-[#6EF7D2]/12 border-[#6EF7D2]/40 text-white'
-                : 'bg-[#080D18] border-slate-800 text-slate-400'
+                ? 'bg-[#5FF7CE]/12 border-[#5FF7CE]/40 text-white'
+                : 'bg-[#060A13] border-slate-800 text-slate-400'
             }`}
           >
             <span className="text-xs font-semibold truncate">Send Copies to Me</span>
-            <span className={`text-xs font-semibold shrink-0 ${config.forwardRecoveredToSelf ? 'text-[#6EF7D2]' : 'text-slate-500'}`}>
+            <span className={`text-xs font-semibold shrink-0 ${config.forwardRecoveredToSelf ? 'text-[#5FF7CE]' : 'text-slate-500'}`}>
               {config.forwardRecoveredToSelf ? 'On' : 'Off'}
             </span>
           </button>
@@ -335,12 +335,12 @@ export default function VaultView({
             onClick={() => onUpdateConfig({ autoSaveMedia: !config.autoSaveMedia })}
             className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
               config.autoSaveMedia
-                ? 'bg-[#6EF7D2]/12 border-[#6EF7D2]/40 text-white'
-                : 'bg-[#080D18] border-slate-800 text-slate-400'
+                ? 'bg-[#5FF7CE]/12 border-[#5FF7CE]/40 text-white'
+                : 'bg-[#060A13] border-slate-800 text-slate-400'
             }`}
           >
             <span className="text-xs font-semibold truncate">Auto-Save Media</span>
-            <span className={`text-xs font-semibold shrink-0 ${config.autoSaveMedia ? 'text-[#6EF7D2]' : 'text-slate-500'}`}>
+            <span className={`text-xs font-semibold shrink-0 ${config.autoSaveMedia ? 'text-[#5FF7CE]' : 'text-slate-500'}`}>
               {config.autoSaveMedia ? 'On' : 'Off'}
             </span>
           </button>
@@ -348,7 +348,7 @@ export default function VaultView({
       </div>
 
       {/* Filter Bar */}
-      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-4 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
+      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-4 gap-1.5 p-1.5 bg-[#0B1220] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
         {(
           [
             { id: 'all', label: `All (${vaultItems.length})` },
@@ -363,7 +363,7 @@ export default function VaultView({
             onClick={() => setFilter(tab.id)}
             className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap truncate cursor-pointer ${
               filter === tab.id
-                ? 'bg-[#6EF7D2] text-[#07131C]'
+                ? 'bg-[#5FF7CE] text-[#041418]'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
@@ -373,15 +373,15 @@ export default function VaultView({
       </div>
 
       {/* Captured Items Feed */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
+      <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
         {filtered.length === 0 ? (
           <div className="p-8 sm:p-10 text-center space-y-2">
             <Archive className="w-8 h-8 text-slate-600 mx-auto" />
             <p className="text-sm font-medium text-slate-200">No recovered items yet</p>
             <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
               When someone deletes a WhatsApp message, sends a View-Once photo/voice note, or you reply with{' '}
-              <span className="font-mono text-[#6EF7D2]">{config.menuPrefix}save</span> or{' '}
-              <span className="font-mono text-[#6EF7D2]">{config.menuPrefix}vv</span>, it appears here automatically.
+              <span className="font-mono text-[#5FF7CE]">{config.menuPrefix}save</span> or{' '}
+              <span className="font-mono text-[#5FF7CE]">{config.menuPrefix}vv</span>, it appears here automatically.
             </p>
           </div>
         ) : (
@@ -399,7 +399,7 @@ export default function VaultView({
                         item.kind === 'deleted'
                           ? 'text-amber-300'
                           : item.kind === 'view_once'
-                            ? 'text-[#6EF7D2]'
+                            ? 'text-[#5FF7CE]'
                             : 'text-sky-300'
                       }`}
                     >
@@ -438,7 +438,7 @@ export default function VaultView({
               </div>
 
               {(item.textContent || item.caption) && (
-                <div className="p-3.5 rounded-xl bg-[#080D18] border border-slate-800/80 text-sm text-slate-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                <div className="p-3.5 rounded-xl bg-[#060A13] border border-slate-800/80 text-sm text-slate-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {item.textContent || item.caption}
                 </div>
               )}
@@ -458,7 +458,7 @@ export default function VaultView({
                         type="button"
                         disabled={!waConnected || postingId === item.id}
                         onClick={() => void handlePostVaultItem(item)}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#6EF7D2]/15 hover:bg-[#6EF7D2]/25 border border-[#6EF7D2]/40 disabled:opacity-50 text-xs font-semibold text-[#6EF7D2] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#5FF7CE]/15 hover:bg-[#5FF7CE]/25 border border-[#5FF7CE]/40 disabled:opacity-50 text-xs font-semibold text-[#5FF7CE] transition-colors cursor-pointer"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         {postingId === item.id
@@ -490,11 +490,11 @@ export default function VaultView({
 
       {/* System Backup & Config Restore */}
       {(onDownloadBackup || onRestoreBackup) && (
-        <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
-                <DatabaseBackup className="w-5 h-5 text-[#6EF7D2]" />
+                <DatabaseBackup className="w-5 h-5 text-[#5FF7CE]" />
               </div>
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-white">
@@ -512,7 +512,7 @@ export default function VaultView({
                   type="button"
                   onClick={() => void handleDownloadBackupClick()}
                   disabled={backingUp}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:opacity-50 text-[#041418] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   {backingUp ? 'Exporting...' : 'Download JSON Backup'}
@@ -526,7 +526,7 @@ export default function VaultView({
                     disabled={restoring}
                     className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
                   >
-                    <Upload className="w-3.5 h-3.5 text-[#6EF7D2]" />
+                    <Upload className="w-3.5 h-3.5 text-[#5FF7CE]" />
                     {restoring ? 'Restoring...' : 'Restore from JSON'}
                   </button>
                   <input

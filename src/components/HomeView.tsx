@@ -23,10 +23,14 @@ import {
   Clock,
   Film,
   Trash2,
+  Phone,
+  PhoneOff,
+  PhoneCall,
 } from 'lucide-react';
 import type {
   ActivityLogEntry,
   ApprovedContact,
+  BotAdvancedConfig,
   BotConfig,
   BotTelemetryStats,
   GroupConfig,
@@ -51,7 +55,11 @@ interface HomeViewProps {
   telemetry?: BotTelemetryStats;
   uptimeFormatted?: string;
   activeGamesCount?: number;
+  advancedConfig?: BotAdvancedConfig;
+  isCallsBlocked?: boolean;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
+  onToggleCallBlocking?: (blocked?: boolean) => Promise<unknown>;
+  onUpdateAdvancedConfig?: (patch: Partial<BotAdvancedConfig>) => Promise<void>;
   onNavigate: (tab: 'vault' | 'rules' | 'commands' | 'capabilities' | 'connect') => void;
   onClearErrors: () => Promise<void>;
   onClearLogs: () => Promise<void>;
@@ -97,6 +105,41 @@ function formatTime(iso: string): string {
   }
 }
 
+function formatDisplayErrorMessage(rawMessage: string): string {
+  if (!rawMessage) return 'Unknown error';
+  const str = String(rawMessage).trim();
+  if (
+    str.includes('503') ||
+    str.includes('UNAVAILABLE') ||
+    str.includes('high demand') ||
+    str.includes('Spikes in demand')
+  ) {
+    return 'Google Gemini AI is temporarily busy (HTTP 503). Automatic retries and fallback model failover are active.';
+  }
+  if (str.includes('429') || str.includes('RESOURCE_EXHAUSTED')) {
+    return 'Gemini AI rate limit reached (HTTP 429). Exponential backoff is retrying automatically.';
+  }
+  if (str.toLowerCase().includes('missing or insufficient permissions')) {
+    return 'Database permission denied. Refresh or sign in again to repair your account records.';
+  }
+  try {
+    const parsed = JSON.parse(str) as {
+      error?: string | { message?: string };
+      message?: string;
+    };
+    if (typeof parsed?.error === 'string') return parsed.error;
+    if (typeof parsed?.error?.message === 'string') return parsed.error.message;
+    if (typeof parsed?.message === 'string') return parsed.message;
+  } catch {
+    // not pure JSON
+  }
+  if (str.includes('{') && str.includes('"error"')) {
+    const msgMatch = str.match(/"message"\s*:\s*"([^"]+)"/);
+    if (msgMatch?.[1]) return msgMatch[1];
+  }
+  return str;
+}
+
 export default function HomeView({
   config,
   contacts,
@@ -108,7 +151,11 @@ export default function HomeView({
   telemetry,
   uptimeFormatted = '0m',
   activeGamesCount = 0,
+  advancedConfig,
+  isCallsBlocked,
   onUpdateConfig,
+  onToggleCallBlocking,
+  onUpdateAdvancedConfig,
   onNavigate,
   onClearErrors,
   onClearLogs,
@@ -140,6 +187,8 @@ export default function HomeView({
   const [logFilter, setLogFilter] = useState<'all' | 'replied' | 'skipped' | 'blocked' | 'error'>('all');
   const [clearingErrors, setClearingErrors] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
+  const [togglingCalls, setTogglingCalls] = useState(false);
+  const callsBlocked = isCallsBlocked ?? Boolean(advancedConfig?.capabilityToggles?.antiCall);
 
   // Status uploader state
   const [statusMode, setStatusMode] = useState<'media' | 'text'>('media');
@@ -398,9 +447,9 @@ export default function HomeView({
     <div className="space-y-6 min-w-0">
       {/* Guided Setup Strip when WhatsApp isn't linked yet */}
       {!isLinked && (
-        <div className="bg-gradient-to-r from-[#0E1D2D] via-[#0E1626] to-[#0E1626] border border-[#6EF7D2]/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+        <div className="deck-panel-accent rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
           <div className="space-y-1.5 min-w-0">
-            <p className="text-xs font-semibold text-[#6EF7D2]">Ready to Connect</p>
+            <p className="text-xs font-semibold text-[#5FF7CE]">Ready to Connect</p>
             <h2 className="font-display text-lg font-bold text-white">
               {waStatus.status === 'pairing'
                 ? `Enter pairing code ${waStatus.pairingCode} in WhatsApp`
@@ -416,7 +465,7 @@ export default function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('connect')}
-            className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[44px] px-5 py-2.5 rounded-xl deck-primary-btn font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Link2 className="w-4 h-4" />
             <span>{waStatus.status === 'pairing' ? 'View Pairing Code' : 'Link WhatsApp Now'}</span>
@@ -426,10 +475,10 @@ export default function HomeView({
 
       {/* Error Notifications Banner (Real Server Errors Only) */}
       {(recentErrors.length > 0 || waStatus.errorMessage) && (
-        <div className="bg-red-950/35 border border-red-800/70 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="bg-rose-950/30 border border-rose-500/35 rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-red-200">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-rose-100">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>
                 Error Notifications ({recentErrors.length + (waStatus.errorMessage ? 1 : 0)})
               </span>
@@ -445,26 +494,30 @@ export default function HomeView({
                   setClearingErrors(false);
                 }
               }}
-              className="min-h-[34px] px-3 py-1 rounded-xl bg-red-900/60 hover:bg-red-900 text-xs font-semibold text-red-100 whitespace-nowrap cursor-pointer"
+              className="min-h-[34px] px-3 py-1 rounded-xl bg-rose-900/50 hover:bg-rose-900/80 border border-rose-500/25 text-xs font-semibold text-rose-100 whitespace-nowrap cursor-pointer"
             >
               {clearingErrors ? 'Clearing...' : 'Clear Errors'}
             </button>
           </div>
-          <div className="space-y-1.5 max-h-40 overflow-y-auto">
+          <div className="divide-y divide-rose-500/20 border-t border-rose-500/20 max-h-44 overflow-y-auto">
             {waStatus.errorMessage && (
-              <div className="text-xs text-red-200 flex items-start justify-between gap-3 bg-red-950/50 rounded-xl px-3 py-2">
-                <span>Connection: {waStatus.errorMessage}</span>
+              <div className="text-xs text-rose-100 flex items-start justify-between gap-3 py-2.5">
+                <span className="leading-relaxed">
+                  Connection: {formatDisplayErrorMessage(waStatus.errorMessage)}
+                </span>
               </div>
             )}
             {recentErrors.slice(0, 6).map((err) => (
               <div
                 key={err.id}
-                className="text-xs text-red-200 flex items-start justify-between gap-3 bg-red-950/50 rounded-xl px-3 py-2"
+                className="text-xs text-rose-100/95 flex items-start justify-between gap-3 py-2.5"
               >
-                <span className="break-words [overflow-wrap:anywhere]">
-                  <span className="font-mono text-red-300">{err.source}</span> · {err.message}
+                <span className="break-words [overflow-wrap:anywhere] leading-relaxed">
+                  <span className="font-mono text-rose-300">{err.source}</span>
+                  <span className="text-rose-500/80 mx-1.5" aria-hidden="true">·</span>
+                  {formatDisplayErrorMessage(err.message)}
                 </span>
-                <span className="font-mono text-[11px] text-red-400 shrink-0 tabular-nums">
+                <span className="font-mono text-[11px] text-rose-300/80 shrink-0 tabular-nums">
                   {formatTime(err.timestamp)}
                 </span>
               </div>
@@ -475,22 +528,22 @@ export default function HomeView({
 
       {/* Top Row: Master Command Deck + Linked Device Quick Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-w-0">
-        <div className="lg:col-span-7 bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-5 min-w-0 overflow-hidden">
+        <div className="lg:col-span-7 deck-panel rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-5 min-w-0 overflow-hidden">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-w-0">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-[#6EF7D2]">
+              <p className="text-xs font-medium text-[#5FF7CE] tabular-nums">
                 {config.botName || 'X-Corp AI'} · Uptime {uptimeFormatted} · {activeGamesCount} Active Chat Games
               </p>
-              <h2 className="font-display text-xl sm:text-[26px] font-bold text-white mt-1 leading-tight">
+              <h2 className="font-display text-xl sm:text-[26px] font-bold text-white mt-1.5 leading-tight tracking-tight">
                 {!config.automationEnabled
                   ? 'Bot auto-reply is OFF'
                   : isTemporarilyPaused
                     ? `Paused until ${pauseUntilDate?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
                     : 'Bot is reading & replying'}
               </h2>
-              <p className="text-sm text-slate-300 mt-1.5 max-w-lg leading-relaxed break-words">
+              <p className="text-sm text-slate-400 mt-1.5 max-w-lg leading-relaxed break-words">
                 {config.automationEnabled && !isTemporarilyPaused
-                  ? `Personality: ${currentPersonality.replace(/_/g, ' ')} · Model: ${config.aiModel || 'gemini-3.5-flash-lite'} · ${botMode === 'private' ? '🔒 Private (Owner Only)' : '🌐 Public Mode'} · ${activeRules.length} keyword rules · Prefixes ${config.menuPrefix} & ${config.reactionPrefix || '.'}`
+                  ? `Personality: ${currentPersonality.replace(/_/g, ' ')} · Model: ${config.aiModel || 'gemini-3.5-flash-lite'} · ${botMode === 'private' ? 'Private (Owner Only)' : 'Public Mode'} · ${activeRules.length} keyword rules · Prefixes ${config.menuPrefix} & ${config.reactionPrefix || '.'}`
                   : 'Incoming WhatsApp messages are logged safely without sending automated replies until resumed.'}
               </p>
             </div>
@@ -503,10 +556,10 @@ export default function HomeView({
                   pauseUntil: null,
                 })
               }
-              className={`min-h-[46px] px-4 py-2.5 rounded-2xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] shrink-0 cursor-pointer ${
+              className={`min-h-[46px] px-5 py-2.5 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer ${
                 config.automationEnabled && !isTemporarilyPaused
-                  ? 'bg-[#6EF7D2] text-[#07131C] hover:bg-[#57e5bf]'
-                  : 'bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700'
+                  ? 'deck-primary-btn'
+                  : 'bg-[#060A13] text-slate-200 border border-slate-700 hover:bg-slate-800'
               }`}
             >
               <Power className="w-4 h-4" />
@@ -514,37 +567,114 @@ export default function HomeView({
             </button>
           </div>
 
-          {/* Temporary Pause Controls */}
-          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800/80">
-            <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 mr-1">
-              <Clock className="w-3.5 h-3.5 text-[#6EF7D2]" />
-              Temporary Pause:
+          {/* Temporary Pause Controls (single clean row on mobile and desktop) */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-3.5 border-t border-slate-800/75">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 shrink-0">
+              <Clock className="w-3.5 h-3.5 text-[#5FF7CE]" />
+              Temporary Pause
             </span>
             {isTemporarilyPaused ? (
               <button
                 type="button"
                 onClick={() => onUpdateConfig({ pauseUntil: null, automationEnabled: true })}
-                className="min-h-[32px] px-3 py-1 rounded-lg bg-[#6EF7D2]/20 border border-[#6EF7D2]/50 text-[#6EF7D2] text-xs font-semibold cursor-pointer"
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#5FF7CE]/15 border border-[#5FF7CE]/45 text-[#5FF7CE] text-xs font-semibold cursor-pointer self-start"
               >
                 Resume Now
               </button>
             ) : (
-              [
-                { label: '15m', mins: 15 },
-                { label: '1h', mins: 60 },
-                { label: '4h', mins: 240 },
-                { label: '24h', mins: 1440 },
-              ].map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => void handlePauseDuration(opt.mins)}
-                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#080D18] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-300 cursor-pointer"
-                >
-                  {opt.label}
-                </button>
-              ))
+              <div className="grid grid-cols-4 sm:inline-flex gap-1.5 w-full sm:w-auto">
+                {[
+                  { label: '15m', mins: 15 },
+                  { label: '1h', mins: 60 },
+                  { label: '4h', mins: 240 },
+                  { label: '24h', mins: 1440 },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => void handlePauseDuration(opt.mins)}
+                    className="min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg bg-[#060A13] hover:bg-slate-800/80 border border-slate-800/90 hover:border-slate-700 text-xs font-mono font-medium text-slate-300 cursor-pointer transition-colors"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             )}
+          </div>
+
+          {/* Incoming Call Shield / Block Incoming Calls */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800/80">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border ${
+                  callsBlocked
+                    ? 'bg-red-500/15 border-red-500/30 text-red-400'
+                    : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                }`}
+              >
+                {callsBlocked ? (
+                  <PhoneOff className="w-3.5 h-3.5" />
+                ) : (
+                  <PhoneCall className="w-3.5 h-3.5" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-white">Incoming Calls:</span>
+                  <span
+                    className={`text-xs font-semibold ${
+                      callsBlocked ? 'text-red-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    {callsBlocked ? 'Blocked (Auto-Declined)' : 'Allowed'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {callsBlocked
+                    ? 'WhatsApp voice & video calls are declined with a text notice.'
+                    : 'Incoming WhatsApp calls ring normally on your phone.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={togglingCalls}
+              onClick={async () => {
+                setTogglingCalls(true);
+                try {
+                  if (onToggleCallBlocking) {
+                    await onToggleCallBlocking(!callsBlocked);
+                  } else if (onUpdateAdvancedConfig) {
+                    await onUpdateAdvancedConfig({
+                      capabilityToggles: {
+                        ...(advancedConfig?.capabilityToggles ?? {}),
+                        antiCall: !callsBlocked,
+                      },
+                    });
+                  }
+                } finally {
+                  setTogglingCalls(false);
+                }
+              }}
+              className={`min-h-[34px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all shrink-0 ${
+                callsBlocked
+                  ? 'bg-red-500/15 border border-red-500/40 text-red-200 hover:bg-red-500/25'
+                  : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200'
+              }`}
+            >
+              {callsBlocked ? (
+                <>
+                  <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{togglingCalls ? 'Updating...' : 'Unblock Calls'}</span>
+                </>
+              ) : (
+                <>
+                  <PhoneOff className="w-3.5 h-3.5 text-red-400" />
+                  <span>{togglingCalls ? 'Updating...' : 'Block Incoming Calls'}</span>
+                </>
+              )}
+            </button>
           </div>
 
           {/* 6 Real Telemetry Counters */}
@@ -563,7 +693,7 @@ export default function HomeView({
             </div>
             <div className="min-w-0">
               <p className="text-xs text-slate-400 truncate">Reaction GIFs Sent</p>
-              <p className="text-lg sm:text-xl font-bold text-[#6EF7D2] font-mono tabular-nums mt-0.5 truncate">
+              <p className="text-lg sm:text-xl font-bold text-[#5FF7CE] font-mono tabular-nums mt-0.5 truncate">
                 {telemetry?.totalReactionGifsSent ?? 0}
               </p>
             </div>
@@ -589,7 +719,7 @@ export default function HomeView({
         </div>
 
         {/* Linked Device, Status & Feature Quick Toggles */}
-        <div className="lg:col-span-5 bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-4 min-w-0 overflow-hidden">
+        <div className="lg:col-span-5 deck-panel rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-4 min-w-0 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-100">WhatsApp Linked Device</h3>
@@ -627,7 +757,7 @@ export default function HomeView({
           <div className="space-y-2 pt-3 border-t border-slate-800/80 min-w-0">
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
-                <MessageSquare className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                <MessageSquare className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                 <span className="truncate">Direct Chats &amp; Groups</span>
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -638,7 +768,7 @@ export default function HomeView({
                   }
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     config.autoReplyPrivateChats
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -649,7 +779,7 @@ export default function HomeView({
                   onClick={() => onUpdateConfig({ autoReplyGroups: !config.autoReplyGroups })}
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     config.autoReplyGroups
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -660,7 +790,7 @@ export default function HomeView({
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
-                <Eye className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                <Eye className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                 <span className="truncate">WhatsApp Statuses</span>
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -669,7 +799,7 @@ export default function HomeView({
                   onClick={() => onUpdateConfig({ autoViewStatus: !config.autoViewStatus })}
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     config.autoViewStatus
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -680,7 +810,7 @@ export default function HomeView({
                   onClick={() => onUpdateConfig({ autoReactStatus: !config.autoReactStatus })}
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     config.autoReactStatus
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -695,7 +825,7 @@ export default function HomeView({
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                <ShieldCheck className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                 <span className="truncate">Anti-Delete &amp; View-Once</span>
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -704,7 +834,7 @@ export default function HomeView({
                   onClick={() => onUpdateConfig({ antiDeleteEnabled: !config.antiDeleteEnabled })}
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     config.antiDeleteEnabled
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -717,7 +847,7 @@ export default function HomeView({
                   }
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     config.antiViewOnceEnabled
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -728,7 +858,7 @@ export default function HomeView({
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
-                <Film className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                <Film className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                 <span className="truncate">
                   Reaction GIFs ({config.reactionPrefix || '.'}hug)
                 </span>
@@ -740,7 +870,7 @@ export default function HomeView({
                 }
                 className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
                   config.reactionsEnabled ?? true
-                    ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                    ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                     : 'bg-slate-800 text-slate-400 border-slate-700'
                 }`}
               >
@@ -751,7 +881,7 @@ export default function HomeView({
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
                 {botMode === 'public' ? (
-                  <Globe className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                  <Globe className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                 ) : (
                   <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 )}
@@ -763,7 +893,7 @@ export default function HomeView({
                   onClick={() => onUpdateConfig({ botMode: 'public' })}
                   className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                     botMode === 'public'
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -786,12 +916,12 @@ export default function HomeView({
             {botMode === 'private' && (
               <div className="bg-amber-950/40 border border-amber-800/60 rounded-xl p-3 text-xs text-amber-200/90 flex items-start justify-between gap-3">
                 <span className="leading-relaxed">
-                  <strong className="text-amber-300">Private Mode Active:</strong> The bot is set to owner-only mode. Other contacts will not receive auto-replies. Switch to <strong className="text-[#6EF7D2]">Public</strong> if you want the bot to auto-reply to other people.
+                  <strong className="text-amber-300">Private Mode Active:</strong> The bot is set to owner-only mode. Other contacts will not receive auto-replies. Switch to <strong className="text-[#5FF7CE]">Public</strong> if you want the bot to auto-reply to other people.
                 </span>
                 <button
                   type="button"
                   onClick={() => onUpdateConfig({ botMode: 'public' })}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-[#6EF7D2] font-semibold border border-[#6EF7D2]/40 shrink-0 hover:bg-emerald-500/30 cursor-pointer text-[11px]"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-[#5FF7CE] font-semibold border border-[#5FF7CE]/40 shrink-0 hover:bg-emerald-500/30 cursor-pointer text-[11px]"
                 >
                   Switch to Public
                 </button>
@@ -802,10 +932,10 @@ export default function HomeView({
               <button
                 type="button"
                 onClick={() => onNavigate('commands')}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#060A13] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5 truncate">
-                  <Terminal className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                  <Terminal className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                   <span className="truncate">Commands</span>
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -814,10 +944,10 @@ export default function HomeView({
               <button
                 type="button"
                 onClick={() => onNavigate('vault')}
-                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#060A13] hover:bg-slate-800/80 border border-slate-800 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5 truncate">
-                  <Archive className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                  <Archive className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
                   <span className="truncate">Vault ({vaultCount})</span>
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -829,7 +959,7 @@ export default function HomeView({
                 className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-white flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
               >
                 <span className="truncate">Audit</span>
-                <ChevronRight className="w-3.5 h-3.5 text-[#6EF7D2] shrink-0" />
+                <ChevronRight className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
               </button>
             </div>
           </div>
@@ -837,16 +967,16 @@ export default function HomeView({
       </div>
 
       {/* Quick Personality Mode Selector */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
+      <div className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+            <Sparkles className="w-4 h-4 text-[#5FF7CE] shrink-0" />
             <h3 className="text-sm font-semibold text-slate-100">Quick AI Personality Mode</h3>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('rules')}
-            className="text-xs font-medium text-[#6EF7D2] hover:underline whitespace-nowrap cursor-pointer"
+            className="text-xs font-medium text-[#5FF7CE] hover:underline whitespace-nowrap cursor-pointer"
           >
             Open Full Automation &amp; Personality Studio
           </button>
@@ -862,13 +992,13 @@ export default function HomeView({
                 onClick={() => onUpdateConfig({ personalityStyle: mode.value })}
                 className={`min-h-[62px] p-3.5 rounded-xl border text-left transition-all active:scale-[0.98] min-w-0 cursor-pointer ${
                   active
-                    ? 'bg-[#6EF7D2]/14 border-[#6EF7D2]/50 text-white'
-                    : 'bg-[#080D18] border-slate-800 text-slate-300 hover:border-slate-700'
+                    ? 'bg-[#5FF7CE]/[0.11] border-[#5FF7CE]/45 text-white shadow-[inset_0_1px_0_rgba(95,247,206,0.2)]'
+                    : 'bg-[#060A13] border-slate-800/90 text-slate-300 hover:border-slate-700'
                 }`}
               >
                 <div
                   className={`text-sm font-semibold truncate ${
-                    active ? 'text-[#6EF7D2]' : 'text-slate-100'
+                    active ? 'text-[#5FF7CE]' : 'text-slate-100'
                   }`}
                 >
                   {mode.label}
@@ -885,14 +1015,14 @@ export default function HomeView({
         {/* Upload Picture / Video / Text to WhatsApp Status */}
         <form
           onSubmit={handleStatusSubmit}
-          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
+          className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Upload className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+              <Upload className="w-4 h-4 text-[#5FF7CE] shrink-0" />
               <h3 className="text-sm font-semibold text-slate-100">Upload to WhatsApp Status</h3>
             </div>
-            <div className="inline-flex rounded-xl bg-[#080D18] border border-slate-800 p-1">
+            <div className="inline-flex rounded-xl bg-[#060A13] border border-slate-800 p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -901,7 +1031,7 @@ export default function HomeView({
                 }}
                 className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                   statusMode === 'media'
-                    ? 'bg-[#6EF7D2] text-[#07131C]'
+                    ? 'bg-[#5FF7CE] text-[#041418]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -916,7 +1046,7 @@ export default function HomeView({
                 }}
                 className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                   statusMode === 'text'
-                    ? 'bg-[#6EF7D2] text-[#07131C]'
+                    ? 'bg-[#5FF7CE] text-[#041418]'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -938,7 +1068,7 @@ export default function HomeView({
               />
 
               {statusMediaPreview ? (
-                <div className="relative rounded-xl bg-[#080D18] border border-slate-800 p-2.5 space-y-2">
+                <div className="relative rounded-xl bg-[#060A13] border border-slate-800 p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
                     <span className="truncate">{statusFileName || 'Selected media'}</span>
                     <button
@@ -968,9 +1098,9 @@ export default function HomeView({
               ) : (
                 <label
                   htmlFor="wa-status-file-input"
-                  className="min-h-[110px] rounded-xl bg-[#080D18] hover:bg-slate-900/90 border border-dashed border-slate-700 hover:border-[#6EF7D2]/50 flex flex-col items-center justify-center gap-2 p-4 text-center cursor-pointer transition-colors"
+                  className="min-h-[110px] rounded-xl bg-[#060A13] hover:bg-slate-900/90 border border-dashed border-slate-700 hover:border-[#5FF7CE]/50 flex flex-col items-center justify-center gap-2 p-4 text-center cursor-pointer transition-colors"
                 >
-                  <ImageIcon className="w-6 h-6 text-[#6EF7D2]" />
+                  <ImageIcon className="w-6 h-6 text-[#5FF7CE]" />
                   <span className="text-xs font-semibold text-slate-200">
                     Choose a Picture or Video (up to 16 MB)
                   </span>
@@ -985,7 +1115,7 @@ export default function HomeView({
                 value={statusCaption}
                 onChange={(e) => setStatusCaption(e.target.value)}
                 placeholder="Add a caption (optional)..."
-                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#060A13] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]/60"
               />
             </div>
           ) : (
@@ -995,7 +1125,7 @@ export default function HomeView({
                 value={statusText}
                 onChange={(e) => setStatusText(e.target.value)}
                 placeholder="Type what you want posted to your WhatsApp Status..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60 resize-y"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#060A13] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]/60 resize-y"
               />
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs text-slate-400">Background color</span>
@@ -1020,7 +1150,7 @@ export default function HomeView({
           )}
 
           {/* Status Audience / Privacy Controls */}
-          <div className="rounded-xl bg-[#080D18] border border-slate-800 p-3 space-y-2.5">
+          <div className="rounded-xl bg-[#060A13] border border-slate-800 p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label htmlFor="wa-status-privacy-mode" className="text-xs font-medium text-slate-300">
                 Who can see this status
@@ -1029,7 +1159,7 @@ export default function HomeView({
                 type="button"
                 disabled={privacySaving}
                 onClick={() => void handleSavePrivacyPreset()}
-                className="text-[11px] font-semibold text-[#6EF7D2] hover:underline disabled:opacity-50 cursor-pointer"
+                className="text-[11px] font-semibold text-[#5FF7CE] hover:underline disabled:opacity-50 cursor-pointer"
               >
                 {privacySaving ? 'Saving...' : 'Save as Default'}
               </button>
@@ -1041,7 +1171,7 @@ export default function HomeView({
                 setPrivacyMode(e.target.value as StatusPrivacyMode);
                 setPrivacyDirty(true);
               }}
-              className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0E1626] border border-slate-800 text-xs text-white focus:outline-none focus:border-[#6EF7D2]/60"
+              className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B1220] border border-slate-800 text-xs text-white focus:outline-none focus:border-[#5FF7CE]/60"
             >
               <option value="all_contacts">All Contacts</option>
               <option value="only_share_with">Only Share With...</option>
@@ -1062,7 +1192,7 @@ export default function HomeView({
                       ? 'Names or phone numbers (e.g. John, 2348012345678)...'
                       : 'Contacts to hide from (e.g. Boss, 2348012345678)...'
                   }
-                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0E1626] border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60"
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B1220] border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]/60"
                 />
                 {contacts.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
@@ -1078,8 +1208,8 @@ export default function HomeView({
                           onClick={() => toggleQuickPrivacyContact(label)}
                           className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
                             selected
-                              ? 'bg-[#6EF7D2]/15 border-[#6EF7D2]/50 text-[#6EF7D2]'
-                              : 'bg-[#0E1626] border-slate-800 text-slate-300 hover:border-slate-700'
+                              ? 'bg-[#5FF7CE]/15 border-[#5FF7CE]/50 text-[#5FF7CE]'
+                              : 'bg-[#0B1220] border-slate-800 text-slate-300 hover:border-slate-700'
                           }`}
                         >
                           {selected ? '✓ ' : '+ '}
@@ -1112,7 +1242,7 @@ export default function HomeView({
               statusUploading ||
               (statusMode === 'media' ? !statusMediaPreview : !statusText.trim())
             }
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:bg-slate-800 disabled:text-slate-500 text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:bg-slate-800 disabled:text-slate-500 text-[#041418] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <Upload className="w-4 h-4" />
             <span>
@@ -1128,18 +1258,18 @@ export default function HomeView({
         {/* Exact Group Chat Reply Panel */}
         <form
           onSubmit={handleGroupReplySubmit}
-          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
+          className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Users className="w-4 h-4 text-[#6EF7D2] shrink-0" />
+              <Users className="w-4 h-4 text-[#5FF7CE] shrink-0" />
               <h3 className="text-sm font-semibold text-slate-100">Reply in Group Chat</h3>
             </div>
             <button
               type="button"
               disabled={!isLinked || groupsLoading}
               onClick={() => void loadGroups()}
-              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#080D18] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#060A13] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${groupsLoading ? 'animate-spin' : ''}`} />
               <span>{groupsLoading ? 'Loading...' : 'Refresh Groups'}</span>
@@ -1156,7 +1286,7 @@ export default function HomeView({
                   setReplyToMsgId('');
                 }}
                 disabled={!isLinked || groups.length === 0}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white focus:outline-none focus:border-[#6EF7D2]/60 disabled:text-slate-500"
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#060A13] border border-slate-800 text-sm text-white focus:outline-none focus:border-[#5FF7CE]/60 disabled:text-slate-500"
               >
                 {groups.length === 0 ? (
                   <option value="">
@@ -1184,7 +1314,7 @@ export default function HomeView({
                 <select
                   value={replyToMsgId}
                   onChange={(e) => setReplyToMsgId(e.target.value)}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]/60"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-[#5FF7CE]/60"
                 >
                   <option value="">Send as new message in group</option>
                   {selectedGroup.recentMessages
@@ -1208,7 +1338,7 @@ export default function HomeView({
                 value={groupReplyText}
                 onChange={(e) => setGroupReplyText(e.target.value)}
                 placeholder="Type the exact text you want the bot to send in this group..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#080D18] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]/60 resize-y"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#060A13] border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]/60 resize-y"
               />
             </div>
 
@@ -1217,7 +1347,7 @@ export default function HomeView({
               <select
                 value={groupGifTag}
                 onChange={(e) => setGroupGifTag(e.target.value)}
-                className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]/60"
+                className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-[#5FF7CE]/60"
               >
                 {GROUP_GIF_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -1243,7 +1373,7 @@ export default function HomeView({
           <button
             type="submit"
             disabled={!isLinked || groupSending || !selectedGroupId || !groupReplyText.trim()}
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:bg-slate-800 disabled:text-slate-500 text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:bg-slate-800 disabled:text-slate-500 text-[#041418] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <Send className="w-4 h-4" />
             <span>
@@ -1258,7 +1388,7 @@ export default function HomeView({
       </div>
 
       {/* Live Automation & Message Logs */}
-      <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden min-w-0">
+      <div className="deck-panel rounded-2xl overflow-hidden min-w-0">
         <div className="p-4 sm:p-5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white">Message &amp; Automation Logs</h3>
@@ -1268,7 +1398,7 @@ export default function HomeView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl bg-[#080D18] border border-slate-800 p-1">
+            <div className="inline-flex rounded-xl bg-[#060A13] border border-slate-800 p-1">
               {(['all', 'replied', 'skipped', 'blocked', 'error'] as const).map((statusKey) => (
                 <button
                   key={statusKey}
@@ -1276,7 +1406,7 @@ export default function HomeView({
                   onClick={() => setLogFilter(statusKey)}
                   className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer ${
                     logFilter === statusKey
-                      ? 'bg-[#6EF7D2] text-[#07131C]'
+                      ? 'bg-[#5FF7CE] text-[#041418]'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -1346,7 +1476,7 @@ export default function HomeView({
                   <span className="text-slate-500">In:</span> {entry.incomingMessage}
                 </p>
                 {entry.reply && (
-                  <p className="text-xs text-[#6EF7D2]/90 break-words [overflow-wrap:anywhere]">
+                  <p className="text-xs text-[#5FF7CE]/90 break-words [overflow-wrap:anywhere]">
                     <span className="text-slate-500">Out:</span> {entry.reply}
                   </p>
                 )}

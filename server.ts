@@ -442,6 +442,8 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
 
   // 2. AUTOMATION
   { command: 'mode', description: 'Switch PUBLIC or PRIVATE access mode', category: 'AUTOMATION', usage: 'mode <public|private>', example: 'mode public', defaultPermission: 'owner' },
+  { command: 'anticall', description: 'Block or unblock incoming WhatsApp voice & video calls', category: 'AUTOMATION', usage: 'anticall <on|off>', example: 'anticall on', defaultPermission: 'owner' },
+  { command: 'blockcalls', description: 'Quickly block/decline all incoming calls', category: 'AUTOMATION', usage: 'blockcalls <on|off>', example: 'blockcalls on', defaultPermission: 'owner' },
   { command: 'antidelete', description: 'Toggle Anti-Delete recovery on/off', category: 'AUTOMATION', usage: 'antidelete <on|off>', example: 'antidelete on', defaultPermission: 'owner' },
   { command: 'antiviewonce', description: 'Toggle View-Once capture on/off', category: 'AUTOMATION', usage: 'antiviewonce <on|off>', example: 'antiviewonce on', defaultPermission: 'owner' },
   { command: 'autostatusview', description: 'Toggle automatic WhatsApp Status viewing', category: 'AUTOMATION', usage: 'autostatusview <on|off>', example: 'autostatusview on', defaultPermission: 'owner' },
@@ -845,12 +847,12 @@ function defaultRuntimeConfig(): BotConfig {
     autoReplyPrivateChats: true,
     autoReplyGroups: false,
     botMode: 'public',
-    antiDeleteEnabled: true,
-    antiViewOnceEnabled: true,
-    forwardRecoveredToSelf: true,
+    antiDeleteEnabled: false,
+    antiViewOnceEnabled: false,
+    forwardRecoveredToSelf: false,
     autoSaveMedia: false,
-    autoViewStatus: true,
-    autoReactStatus: true,
+    autoViewStatus: false,
+    autoReactStatus: false,
     statusReactEmoji: '❤️',
     pauseUntil: null,
     personalityStyle: 'friendly',
@@ -1864,6 +1866,9 @@ const OWNER_ONLY_COMMANDS = new Set([
   'setname',
   'mode',
   'setprefix',
+  'anticall',
+  'blockcalls',
+  'unblockcalls',
   'antidelete',
   'antiviewonce',
   'autostatusview',
@@ -2277,6 +2282,33 @@ const CRYPTO_ALIASES: Record<string, string> = {
 function applyRuntimeConfigPatch(runtime: UserBotRuntime, patch: Partial<BotConfig>): void {
   runtime.config = { ...runtime.config, ...patch };
   runtime.pendingConfigPatch = { ...runtime.pendingConfigPatch, ...patch };
+  saveRuntimeCache(runtime);
+}
+
+function applyRuntimeAdvancedConfigPatch(
+  runtime: UserBotRuntime,
+  patch: Partial<BotAdvancedConfig>
+): void {
+  const defAdv = defaultAdvancedRuntimeConfig();
+  runtime.advancedConfig = {
+    ...runtime.advancedConfig,
+    ...patch,
+    capabilityToggles: {
+      ...defAdv.capabilityToggles,
+      ...(runtime.advancedConfig.capabilityToggles ?? {}),
+      ...(patch.capabilityToggles ?? {}),
+    },
+    loggingSettings: {
+      ...defAdv.loggingSettings,
+      ...(runtime.advancedConfig.loggingSettings ?? {}),
+      ...(patch.loggingSettings ?? {}),
+    },
+    privacySettings: {
+      ...defAdv.privacySettings,
+      ...(runtime.advancedConfig.privacySettings ?? {}),
+      ...(patch.privacySettings ?? {}),
+    },
+  };
   saveRuntimeCache(runtime);
 }
 
@@ -4734,6 +4766,10 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
           type: Type.STRING,
           description: 'Set AFK away auto-message, or "off" to clear AFK.',
         },
+        block_incoming_calls: {
+          type: Type.BOOLEAN,
+          description: 'Block (auto-decline) or unblock (allow) incoming WhatsApp voice and video calls.',
+        },
         status_privacy_mode: {
           type: Type.STRING,
           description: 'Default status privacy: "all_contacts", "only_share_with", or "exclude_contacts".',
@@ -5352,6 +5388,23 @@ async function runOwnerAssistantChat(
             changes.push(`statusContacts=${runtime.statusPrivacyContacts.length}`);
             saveRuntimeCache(runtime);
           }
+          if (typeof args.block_incoming_calls === 'boolean') {
+            applyRuntimeAdvancedConfigPatch(runtime, {
+              capabilityToggles: {
+                ...runtime.advancedConfig.capabilityToggles,
+                antiCall: args.block_incoming_calls,
+              },
+            });
+            changes.push(`blockCalls=${args.block_incoming_calls}`);
+            recordAuditEvent(
+              runtime,
+              'security',
+              'owner-assistant',
+              args.block_incoming_calls
+                ? 'Owner Assistant enabled incoming call blocking'
+                : 'Owner Assistant allowed incoming calls'
+            );
+          }
           if (Object.keys(patch).length > 0) {
             applyRuntimeConfigPatch(runtime, patch);
           }
@@ -5939,6 +5992,49 @@ async function runMenuCommand(
       matched: true,
       reply: `⌨️ Command prefix updated to *${sym}* (example: *${sym}menu*).`,
       reason: `Command: setprefix ${sym}`,
+    };
+  }
+  if (cmd === 'anticall' || cmd === 'blockcalls' || cmd === 'blockcall') {
+    const lower = arg.toLowerCase().trim();
+    const current = Boolean(runtime.advancedConfig.capabilityToggles?.antiCall);
+    const nextVal =
+      lower === 'on' || lower === 'block' || lower === 'true'
+        ? true
+        : lower === 'off' || lower === 'unblock' || lower === 'false'
+          ? false
+          : !current;
+    applyRuntimeAdvancedConfigPatch(runtime, {
+      capabilityToggles: {
+        ...runtime.advancedConfig.capabilityToggles,
+        antiCall: nextVal,
+      },
+    });
+    recordAuditEvent(
+      runtime,
+      'security',
+      'command',
+      nextVal ? 'Incoming call blocking enabled via command' : 'Incoming call blocking disabled via command'
+    );
+    return {
+      matched: true,
+      reply: nextVal
+        ? `📵 *Incoming Calls Blocked:* ${runtime.config.botName} will automatically decline incoming WhatsApp voice & video calls and send a text notice.`
+        : `📞 *Incoming Calls Allowed:* Call rejection is now disabled. Incoming WhatsApp calls will ring normally.`,
+      reason: `Command: ${cmd} ${nextVal ? 'on' : 'off'}`,
+    };
+  }
+  if (cmd === 'unblockcalls' || cmd === 'allowcalls') {
+    applyRuntimeAdvancedConfigPatch(runtime, {
+      capabilityToggles: {
+        ...runtime.advancedConfig.capabilityToggles,
+        antiCall: false,
+      },
+    });
+    recordAuditEvent(runtime, 'security', 'command', 'Incoming call blocking disabled via command');
+    return {
+      matched: true,
+      reply: `📞 *Incoming Calls Allowed:* Call rejection is now disabled. Incoming WhatsApp calls will ring normally.`,
+      reason: 'Command: unblockcalls',
     };
   }
   if (cmd === 'antidelete') {
@@ -9316,12 +9412,51 @@ async function startWhatsAppSocket(
       if (c.status !== 'offer' || !c.id || !c.from) continue;
       try {
         await sock.rejectCall(c.id, c.from);
+        const callerPhone = c.from.split('@')[0] || 'Unknown';
+        const isVideo = Boolean((c as { isVideo?: boolean }).isVideo);
+        const callType = isVideo ? 'Video' : 'Voice';
+        const noticeText = `📵 *Auto-Declined Call:* ${runtime.config.botName} is set to ignore incoming calls right now. Please leave a text message!`;
         const sent = await sock
-          .sendMessage(c.from, {
-            text: `📵 *Auto-Declined Call:* ${runtime.config.botName} is set to ignore incoming calls right now. Please leave a text message!`,
-          })
+          .sendMessage(c.from, { text: noticeText })
           .catch(() => null);
         if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+
+        const nowIso = new Date().toISOString();
+        recordAuditEvent(
+          runtime,
+          'security',
+          'anti-call',
+          `Auto-declined incoming ${callType} call from +${callerPhone} (Anti-Call shield active)`
+        );
+
+        // Record in live message logs so owner can review in Dashboard
+        const blockedEvent: PendingWhatsAppEvent = {
+          threadId: c.from,
+          contactName: `+${callerPhone}`,
+          phone: callerPhone,
+          skipThread: true,
+          incomingMessage: {
+            id: makeId('msg'),
+            role: 'contact',
+            text: `[Incoming ${callType} Call]`,
+            timestamp: nowIso,
+          },
+          logEntry: {
+            id: makeId('log'),
+            timestamp: nowIso,
+            source: 'whatsapp-linked',
+            contact: `+${callerPhone}`,
+            phone: callerPhone,
+            incomingMessage: `[Incoming ${callType} Call]`,
+            reply: '📵 Auto-declined call notice sent',
+            status: 'blocked',
+            reason: 'Incoming call blocked by Anti-Call Shield',
+            engine: 'policy',
+            latencyMs: 0,
+          },
+        };
+        runtime.pendingEvents = [...runtime.pendingEvents, blockedEvent].slice(-50);
+        saveRuntimeCache(runtime);
       } catch (err) {
         recordRuntimeError(runtime, 'anti-call', err instanceof Error ? err.message : String(err));
       }
@@ -9999,10 +10134,745 @@ async function startWhatsAppSocket(
   return null;
 }
 
+// Per-IP (pre-auth) and per-UID (post-auth) API rate limiter (never keys off the raw Authorization header)
+const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+let totalBlockedRequests = 0;
+
+function consumeRateLimit(key: string, limit: number): boolean {
+  const now = Date.now();
+  let bucket = apiRateBuckets.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + 60000 };
+    apiRateBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  if (apiRateBuckets.size > 2000) {
+    for (const [k, b] of apiRateBuckets.entries()) {
+      if (now >= b.resetAt) apiRateBuckets.delete(k);
+    }
+  }
+  if (bucket.count > limit) {
+    totalBlockedRequests += 1;
+    return false;
+  }
+  return true;
+}
+
+function getAllowedUids(): Set<string> {
+  const raw = process.env.ALLOWED_UIDS ?? '';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+function isUidAllowed(uid: string): boolean {
+  const allowed = getAllowedUids();
+  if (allowed.size === 0) {
+    return process.env.NODE_ENV !== 'production';
+  }
+  return allowed.has(uid);
+}
+
+const VALID_TONES = new Set<TonePreset>(['casual', 'professional', 'busy', 'concise', 'custom']);
+const VALID_BOT_MODES = new Set(['public', 'private']);
+const VALID_PERSONALITY_STYLES = new Set<PersonalityStyle>([
+  'professional',
+  'friendly',
+  'funny',
+  'sarcastic',
+  'intelligent',
+  'casual',
+  'nigerian_pidgin',
+  'nigerian_english',
+  'standard_english',
+  'custom',
+]);
+const VALID_RESPONSE_LENGTHS = new Set(['short', 'balanced', 'detailed']);
+const VALID_EMOJI_LEVELS = new Set(['minimal', 'balanced', 'rich']);
+const VALID_AI_MODELS = new Set(['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-4-hydrogen']);
+const VALID_GIF_PROVIDERS = new Set(['auto', 'otakugifs', 'waifu', 'tenor', 'giphy']);
+const VALID_COMMAND_PERMS = new Set<CommandPermission>(['everyone', 'admin', 'owner']);
+const VALID_GROUP_STATUSES = new Set(['allowed', 'excluded', 'default']);
+const VALID_GROUP_TRIGGERS = new Set(['all', 'mention', 'quote', 'ignore']);
+const VALID_RULE_MATCH_TYPES = new Set(['contains', 'exact']);
+const VALID_RULE_MODES = new Set(['instant', 'ai_hint']);
+const VALID_MSG_ROLES = new Set(['contact', 'bot', 'owner']);
+const VALID_MSG_STATUSES = new Set(['sent', 'delivered', 'skipped', 'error']);
+const VALID_REPEAT_MODES = new Set(['none', 'daily', 'weekly']);
+const VALID_TASK_STATUSES = new Set(['pending', 'sent', 'failed']);
+const VALID_LOGGING_KEYS = new Set([
+  'saveIncomingLogs',
+  'saveSkippedLogs',
+  'saveMediaPreviews',
+  'maskSensitivePhones',
+]);
+const VALID_PRIVACY_KEYS = new Set([
+  'ignoreUnknownContacts',
+  'neverReplyToBots',
+  'stealthTyping',
+  'autoReadMessages',
+]);
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FIRESTORE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSafeKey(key: string, maxLen = 128): boolean {
+  return key.length >= 1 && key.length <= maxLen && !FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+function isValidString(value: unknown, minLen: number, maxLen: number): value is string {
+  return typeof value === 'string' && value.length >= minLen && value.length <= maxLen;
+}
+
+function isValidInt(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function isValidNumber(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+function validateBotConfigPatch(raw: unknown): ValidationResult<Partial<BotConfig>> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'config must be an object.' };
+  }
+  const out: Partial<BotConfig> = {};
+
+  const boolKeys = [
+    'automationEnabled',
+    'enforceServerAllowlist',
+    'appendAutoTag',
+    'useConversationMemory',
+    'ignoreGroupPattern',
+    'menuEnabled',
+    'autoReplyPrivateChats',
+    'autoReplyGroups',
+    'antiDeleteEnabled',
+    'antiViewOnceEnabled',
+    'forwardRecoveredToSelf',
+    'autoSaveMedia',
+    'autoViewStatus',
+    'autoReactStatus',
+    'reactionsEnabled',
+    'voiceAutoTranscribe',
+    'voiceAutoReplyTts',
+    'quietHoursEnabled',
+    'autoGreetingEnabled',
+  ] as const;
+
+  for (const key of boolKeys) {
+    if (key in raw && raw[key] !== undefined) {
+      if (typeof raw[key] !== 'boolean') {
+        return { ok: false, error: `config.${key} must be a boolean.` };
+      }
+      (out as Record<string, unknown>)[key] = raw[key];
+    }
+  }
+
+  const stringRules: Array<{ key: keyof BotConfig; min: number; max: number }> = [
+    { key: 'botName', min: 1, max: 60 },
+    { key: 'systemPrompt', min: 0, max: 2000 },
+    { key: 'autoTagText', min: 0, max: 40 },
+    { key: 'menuPrefix', min: 1, max: 4 },
+    { key: 'statusReactEmoji', min: 0, max: 16 },
+    { key: 'reactionPrefix', min: 1, max: 4 },
+    { key: 'defaultLanguage', min: 0, max: 32 },
+    { key: 'ttsLanguage', min: 0, max: 16 },
+    { key: 'ttsVoice', min: 0, max: 24 },
+    { key: 'quietHoursStart', min: 0, max: 8 },
+    { key: 'quietHoursEnd', min: 0, max: 8 },
+    { key: 'autoGreetingText', min: 0, max: 500 },
+  ];
+
+  for (const { key, min, max } of stringRules) {
+    if (key in raw && raw[key] !== undefined) {
+      if (!isValidString(raw[key], min, max)) {
+        return { ok: false, error: `config.${key} must be a string (${min}-${max} chars).` };
+      }
+      (out as Record<string, unknown>)[key] = raw[key];
+    }
+  }
+
+  if ('pauseUntil' in raw && raw.pauseUntil !== undefined) {
+    if (raw.pauseUntil !== null && !isValidString(raw.pauseUntil, 0, 64)) {
+      return { ok: false, error: 'config.pauseUntil must be null or a string (max 64 chars).' };
+    }
+    out.pauseUntil = raw.pauseUntil as string | null;
+  }
+
+  const intRules: Array<{ key: keyof BotConfig; min: number; max: number }> = [
+    { key: 'maxWords', min: 8, max: 300 },
+    { key: 'replyDelayMs', min: 0, max: 15000 },
+    { key: 'quietHoursTimezoneOffset', min: -12, max: 14 },
+    { key: 'duplicateWindowSec', min: 0, max: 300 },
+  ];
+
+  for (const { key, min, max } of intRules) {
+    if (key in raw && raw[key] !== undefined) {
+      if (!isValidInt(raw[key], min, max)) {
+        return { ok: false, error: `config.${key} must be an integer between ${min} and ${max}.` };
+      }
+      (out as Record<string, unknown>)[key] = raw[key];
+    }
+  }
+
+  if ('aiTemperature' in raw && raw.aiTemperature !== undefined) {
+    if (!isValidNumber(raw.aiTemperature, 0, 1)) {
+      return { ok: false, error: 'config.aiTemperature must be a number between 0 and 1.' };
+    }
+    out.aiTemperature = raw.aiTemperature;
+  }
+
+  const enumRules: Array<{ key: keyof BotConfig; allowed: Set<string> }> = [
+    { key: 'tone', allowed: VALID_TONES },
+    { key: 'botMode', allowed: VALID_BOT_MODES },
+    { key: 'personalityStyle', allowed: VALID_PERSONALITY_STYLES },
+    { key: 'responseLength', allowed: VALID_RESPONSE_LENGTHS },
+    { key: 'emojiLevel', allowed: VALID_EMOJI_LEVELS },
+    { key: 'aiModel', allowed: VALID_AI_MODELS },
+    { key: 'gifProvider', allowed: VALID_GIF_PROVIDERS },
+  ];
+
+  for (const { key, allowed } of enumRules) {
+    if (key in raw && raw[key] !== undefined) {
+      if (typeof raw[key] !== 'string' || !allowed.has(raw[key] as string)) {
+        return { ok: false, error: `config.${key} has an unsupported value.` };
+      }
+      (out as Record<string, unknown>)[key] = raw[key];
+    }
+  }
+
+  return { ok: true, value: out };
+}
+
+function validateAdvancedConfigPatch(raw: unknown): ValidationResult<Partial<BotAdvancedConfig>> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'advancedConfig must be an object.' };
+  }
+  const out: Partial<BotAdvancedConfig> = {};
+
+  if ('disabledCommands' in raw && raw.disabledCommands !== undefined) {
+    if (!Array.isArray(raw.disabledCommands) || raw.disabledCommands.length > 200) {
+      return { ok: false, error: 'advancedConfig.disabledCommands must be an array (max 200).' };
+    }
+    for (const item of raw.disabledCommands) {
+      if (!isValidString(item, 1, 128)) {
+        return { ok: false, error: 'advancedConfig.disabledCommands entries must be strings (1-128 chars).' };
+      }
+    }
+    out.disabledCommands = raw.disabledCommands as string[];
+  }
+
+  if ('disabledReactions' in raw && raw.disabledReactions !== undefined) {
+    if (!Array.isArray(raw.disabledReactions) || raw.disabledReactions.length > 100) {
+      return { ok: false, error: 'advancedConfig.disabledReactions must be an array (max 100).' };
+    }
+    for (const item of raw.disabledReactions) {
+      if (!isValidString(item, 1, 128)) {
+        return { ok: false, error: 'advancedConfig.disabledReactions entries must be strings (1-128 chars).' };
+      }
+    }
+    out.disabledReactions = raw.disabledReactions as string[];
+  }
+
+  if ('commandPermissions' in raw && raw.commandPermissions !== undefined) {
+    if (!isPlainObject(raw.commandPermissions)) {
+      return { ok: false, error: 'advancedConfig.commandPermissions must be an object.' };
+    }
+    const entries = Object.entries(raw.commandPermissions);
+    if (entries.length > 200) {
+      return { ok: false, error: 'advancedConfig.commandPermissions exceeds max 200 entries.' };
+    }
+    const perms: Record<string, CommandPermission> = {};
+    for (const [k, v] of entries) {
+      if (!isSafeKey(k, 128) || typeof v !== 'string' || !VALID_COMMAND_PERMS.has(v as CommandPermission)) {
+        return { ok: false, error: 'advancedConfig.commandPermissions contains an invalid entry.' };
+      }
+      perms[k] = v as CommandPermission;
+    }
+    out.commandPermissions = perms;
+  }
+
+  if ('commandAliases' in raw && raw.commandAliases !== undefined) {
+    if (!isPlainObject(raw.commandAliases)) {
+      return { ok: false, error: 'advancedConfig.commandAliases must be an object.' };
+    }
+    const entries = Object.entries(raw.commandAliases);
+    if (entries.length > 100) {
+      return { ok: false, error: 'advancedConfig.commandAliases exceeds max 100 entries.' };
+    }
+    const aliases: Record<string, string> = {};
+    for (const [k, v] of entries) {
+      if (!isSafeKey(k, 128) || !isValidString(v, 1, 128)) {
+        return { ok: false, error: 'advancedConfig.commandAliases contains an invalid entry.' };
+      }
+      aliases[k] = v;
+    }
+    out.commandAliases = aliases;
+  }
+
+  if ('customCommandDescriptions' in raw && raw.customCommandDescriptions !== undefined) {
+    if (!isPlainObject(raw.customCommandDescriptions)) {
+      return { ok: false, error: 'advancedConfig.customCommandDescriptions must be an object.' };
+    }
+    const entries = Object.entries(raw.customCommandDescriptions);
+    if (entries.length > 100) {
+      return { ok: false, error: 'advancedConfig.customCommandDescriptions exceeds max 100 entries.' };
+    }
+    const descs: Record<string, string> = {};
+    for (const [k, v] of entries) {
+      if (!isSafeKey(k, 128) || !isValidString(v, 0, 500)) {
+        return { ok: false, error: 'advancedConfig.customCommandDescriptions contains an invalid entry.' };
+      }
+      descs[k] = v;
+    }
+    out.customCommandDescriptions = descs;
+  }
+
+  if ('capabilityToggles' in raw && raw.capabilityToggles !== undefined) {
+    if (!isPlainObject(raw.capabilityToggles)) {
+      return { ok: false, error: 'advancedConfig.capabilityToggles must be an object.' };
+    }
+    const entries = Object.entries(raw.capabilityToggles);
+    if (entries.length > 60) {
+      return { ok: false, error: 'advancedConfig.capabilityToggles exceeds max 60 entries.' };
+    }
+    const toggles: Record<string, boolean> = {};
+    for (const [k, v] of entries) {
+      if (!isSafeKey(k, 128) || typeof v !== 'boolean') {
+        return { ok: false, error: 'advancedConfig.capabilityToggles contains an invalid entry.' };
+      }
+      toggles[k] = v;
+    }
+    out.capabilityToggles = toggles;
+  }
+
+  if ('loggingSettings' in raw && raw.loggingSettings !== undefined) {
+    if (!isPlainObject(raw.loggingSettings)) {
+      return { ok: false, error: 'advancedConfig.loggingSettings must be an object.' };
+    }
+    const entries = Object.entries(raw.loggingSettings);
+    if (entries.length > 20) {
+      return { ok: false, error: 'advancedConfig.loggingSettings exceeds max 20 entries.' };
+    }
+    const logging: Record<string, boolean> = {};
+    for (const [k, v] of entries) {
+      if (!VALID_LOGGING_KEYS.has(k) || typeof v !== 'boolean') {
+        return { ok: false, error: `advancedConfig.loggingSettings.${k} is invalid.` };
+      }
+      logging[k] = v;
+    }
+    out.loggingSettings = logging as BotAdvancedConfig['loggingSettings'];
+  }
+
+  if ('privacySettings' in raw && raw.privacySettings !== undefined) {
+    if (!isPlainObject(raw.privacySettings)) {
+      return { ok: false, error: 'advancedConfig.privacySettings must be an object.' };
+    }
+    const entries = Object.entries(raw.privacySettings);
+    if (entries.length > 20) {
+      return { ok: false, error: 'advancedConfig.privacySettings exceeds max 20 entries.' };
+    }
+    const privacy: Record<string, boolean> = {};
+    for (const [k, v] of entries) {
+      if (!VALID_PRIVACY_KEYS.has(k) || typeof v !== 'boolean') {
+        return { ok: false, error: `advancedConfig.privacySettings.${k} is invalid.` };
+      }
+      privacy[k] = v;
+    }
+    out.privacySettings = privacy as BotAdvancedConfig['privacySettings'];
+  }
+
+  return { ok: true, value: out };
+}
+
+function validateContactsArray(raw: unknown): ValidationResult<ApprovedContact[]> {
+  if (!Array.isArray(raw) || raw.length > 500) {
+    return { ok: false, error: 'contacts must be an array (max 500).' };
+  }
+  const out: ApprovedContact[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (!isPlainObject(c)) {
+      return { ok: false, error: `contacts[${i}] must be an object.` };
+    }
+    if (c.id !== undefined && (!isValidString(c.id, 1, 128) || !FIRESTORE_ID_REGEX.test(c.id))) {
+      return { ok: false, error: `contacts[${i}].id is invalid.` };
+    }
+    if (!isValidString(c.name, 1, 100)) {
+      return { ok: false, error: `contacts[${i}].name must be a string (1-100 chars).` };
+    }
+    if (c.phone !== undefined && !isValidString(c.phone, 0, 30)) {
+      return { ok: false, error: `contacts[${i}].phone must be a string (max 30 chars).` };
+    }
+    if (!isValidString(c.relationship, 1, 60)) {
+      return { ok: false, error: `contacts[${i}].relationship must be a string (1-60 chars).` };
+    }
+    if (!isValidString(c.customInstruction, 0, 500)) {
+      return { ok: false, error: `contacts[${i}].customInstruction must be a string (max 500 chars).` };
+    }
+    if (typeof c.enabled !== 'boolean') {
+      return { ok: false, error: `contacts[${i}].enabled must be a boolean.` };
+    }
+    if (c.blocked !== undefined && typeof c.blocked !== 'boolean') {
+      return { ok: false, error: `contacts[${i}].blocked must be a boolean.` };
+    }
+    if (c.personality !== undefined && !isValidString(c.personality, 0, 32)) {
+      return { ok: false, error: `contacts[${i}].personality must be a string (max 32 chars).` };
+    }
+    if (c.language !== undefined && !isValidString(c.language, 0, 32)) {
+      return { ok: false, error: `contacts[${i}].language must be a string (max 32 chars).` };
+    }
+    if (c.replyDelayMs !== undefined && !isValidInt(c.replyDelayMs, 0, 15000)) {
+      return { ok: false, error: `contacts[${i}].replyDelayMs must be an integer (0-15000).` };
+    }
+    if (c.maxWords !== undefined && !isValidInt(c.maxWords, 8, 300)) {
+      return { ok: false, error: `contacts[${i}].maxWords must be an integer (8-300).` };
+    }
+    if (!isValidInt(c.messageCount, 0, 1000000)) {
+      return { ok: false, error: `contacts[${i}].messageCount must be an integer (0-1000000).` };
+    }
+    if (c.lastActiveAt !== undefined && !isValidString(c.lastActiveAt, 0, 64)) {
+      return { ok: false, error: `contacts[${i}].lastActiveAt must be a string (max 64 chars).` };
+    }
+    out.push({
+      id: typeof c.id === 'string' ? c.id : makeId('c'),
+      name: c.name,
+      ...(c.phone !== undefined ? { phone: c.phone } : {}),
+      relationship: c.relationship,
+      customInstruction: c.customInstruction,
+      enabled: c.enabled,
+      ...(c.blocked !== undefined ? { blocked: c.blocked } : {}),
+      ...(c.personality !== undefined ? { personality: c.personality as PersonalityStyle | '' } : {}),
+      ...(c.language !== undefined ? { language: c.language } : {}),
+      ...(c.replyDelayMs !== undefined ? { replyDelayMs: c.replyDelayMs } : {}),
+      ...(c.maxWords !== undefined ? { maxWords: c.maxWords } : {}),
+      messageCount: c.messageCount,
+      ...(c.lastActiveAt !== undefined ? { lastActiveAt: c.lastActiveAt } : {}),
+    });
+  }
+  return { ok: true, value: out };
+}
+
+function validateGroupConfigsArray(raw: unknown): ValidationResult<GroupConfig[]> {
+  if (!Array.isArray(raw) || raw.length > 200) {
+    return { ok: false, error: 'groupConfigs must be an array (max 200).' };
+  }
+  const out: GroupConfig[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const g = raw[i];
+    if (!isPlainObject(g)) {
+      return { ok: false, error: `groupConfigs[${i}] must be an object.` };
+    }
+    if (g.id !== undefined && (!isValidString(g.id, 1, 128) || !FIRESTORE_ID_REGEX.test(g.id))) {
+      return { ok: false, error: `groupConfigs[${i}].id is invalid.` };
+    }
+    if (!isValidString(g.groupJid, 5, 120)) {
+      return { ok: false, error: `groupConfigs[${i}].groupJid must be a string (5-120 chars).` };
+    }
+    if (!isValidString(g.subject, 1, 120)) {
+      return { ok: false, error: `groupConfigs[${i}].subject must be a string (1-120 chars).` };
+    }
+    if (typeof g.status !== 'string' || !VALID_GROUP_STATUSES.has(g.status)) {
+      return { ok: false, error: `groupConfigs[${i}].status is invalid.` };
+    }
+    if (typeof g.enabled !== 'boolean') {
+      return { ok: false, error: `groupConfigs[${i}].enabled must be a boolean.` };
+    }
+    if (typeof g.replyTrigger !== 'string' || !VALID_GROUP_TRIGGERS.has(g.replyTrigger)) {
+      return { ok: false, error: `groupConfigs[${i}].replyTrigger is invalid.` };
+    }
+    if (g.personality !== undefined && !isValidString(g.personality, 0, 32)) {
+      return { ok: false, error: `groupConfigs[${i}].personality must be a string (max 32 chars).` };
+    }
+    if (g.language !== undefined && !isValidString(g.language, 0, 32)) {
+      return { ok: false, error: `groupConfigs[${i}].language must be a string (max 32 chars).` };
+    }
+    if (g.groupRules !== undefined && !isValidString(g.groupRules, 0, 1000)) {
+      return { ok: false, error: `groupConfigs[${i}].groupRules must be a string (max 1000 chars).` };
+    }
+    if (!isValidString(g.customInstruction, 0, 500)) {
+      return { ok: false, error: `groupConfigs[${i}].customInstruction must be a string (max 500 chars).` };
+    }
+    if (typeof g.welcomeEnabled !== 'boolean') {
+      return { ok: false, error: `groupConfigs[${i}].welcomeEnabled must be a boolean.` };
+    }
+    if (!isValidString(g.welcomeMessage, 0, 500)) {
+      return { ok: false, error: `groupConfigs[${i}].welcomeMessage must be a string (max 500 chars).` };
+    }
+    if (typeof g.goodbyeEnabled !== 'boolean') {
+      return { ok: false, error: `groupConfigs[${i}].goodbyeEnabled must be a boolean.` };
+    }
+    if (!isValidString(g.goodbyeMessage, 0, 500)) {
+      return { ok: false, error: `groupConfigs[${i}].goodbyeMessage must be a string (max 500 chars).` };
+    }
+    if (typeof g.antiSpamEnabled !== 'boolean') {
+      return { ok: false, error: `groupConfigs[${i}].antiSpamEnabled must be a boolean.` };
+    }
+    if (typeof g.antiLinkEnabled !== 'boolean') {
+      return { ok: false, error: `groupConfigs[${i}].antiLinkEnabled must be a boolean.` };
+    }
+    if (!isValidInt(g.messageCount, 0, 10000000)) {
+      return { ok: false, error: `groupConfigs[${i}].messageCount must be an integer (0-10000000).` };
+    }
+    if (!isValidInt(g.replyCount, 0, 10000000)) {
+      return { ok: false, error: `groupConfigs[${i}].replyCount must be an integer (0-10000000).` };
+    }
+    if (g.lastActiveAt !== undefined && !isValidString(g.lastActiveAt, 0, 64)) {
+      return { ok: false, error: `groupConfigs[${i}].lastActiveAt must be a string (max 64 chars).` };
+    }
+    out.push({
+      id: typeof g.id === 'string' ? g.id : makeId('g'),
+      groupJid: g.groupJid,
+      subject: g.subject,
+      status: g.status as GroupConfig['status'],
+      enabled: g.enabled,
+      replyTrigger: g.replyTrigger as GroupConfig['replyTrigger'],
+      personality: (typeof g.personality === 'string' ? g.personality : '') as PersonalityStyle | '',
+      ...(g.language !== undefined ? { language: g.language } : {}),
+      ...(g.groupRules !== undefined ? { groupRules: g.groupRules } : {}),
+      customInstruction: g.customInstruction,
+      welcomeEnabled: g.welcomeEnabled,
+      welcomeMessage: g.welcomeMessage,
+      goodbyeEnabled: g.goodbyeEnabled,
+      goodbyeMessage: g.goodbyeMessage,
+      antiSpamEnabled: g.antiSpamEnabled,
+      antiLinkEnabled: g.antiLinkEnabled,
+      messageCount: g.messageCount,
+      replyCount: g.replyCount,
+      ...(g.lastActiveAt !== undefined ? { lastActiveAt: g.lastActiveAt } : {}),
+    });
+  }
+  return { ok: true, value: out };
+}
+
+function validateRulesArray(raw: unknown): ValidationResult<ReplyRule[]> {
+  if (!Array.isArray(raw) || raw.length > 200) {
+    return { ok: false, error: 'rules must be an array (max 200).' };
+  }
+  const out: ReplyRule[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const r = raw[i];
+    if (!isPlainObject(r)) {
+      return { ok: false, error: `rules[${i}] must be an object.` };
+    }
+    if (r.id !== undefined && (!isValidString(r.id, 1, 128) || !FIRESTORE_ID_REGEX.test(r.id))) {
+      return { ok: false, error: `rules[${i}].id is invalid.` };
+    }
+    if (!isValidString(r.name, 1, 100)) {
+      return { ok: false, error: `rules[${i}].name must be a string (1-100 chars).` };
+    }
+    if (!Array.isArray(r.keywords) || r.keywords.length < 1 || r.keywords.length > 25) {
+      return { ok: false, error: `rules[${i}].keywords must be an array (1-25 items).` };
+    }
+    for (const kw of r.keywords) {
+      if (!isValidString(kw, 1, 60)) {
+        return { ok: false, error: `rules[${i}].keywords items must be strings (1-60 chars).` };
+      }
+    }
+    if (typeof r.matchType !== 'string' || !VALID_RULE_MATCH_TYPES.has(r.matchType)) {
+      return { ok: false, error: `rules[${i}].matchType is invalid.` };
+    }
+    if (!isValidString(r.responseTemplate, 1, 1000)) {
+      return { ok: false, error: `rules[${i}].responseTemplate must be a string (1-1000 chars).` };
+    }
+    if (typeof r.mode !== 'string' || !VALID_RULE_MODES.has(r.mode)) {
+      return { ok: false, error: `rules[${i}].mode is invalid.` };
+    }
+    if (typeof r.enabled !== 'boolean') {
+      return { ok: false, error: `rules[${i}].enabled must be a boolean.` };
+    }
+    out.push({
+      id: typeof r.id === 'string' ? r.id : makeId('r'),
+      name: r.name,
+      keywords: r.keywords as string[],
+      matchType: r.matchType as ReplyRule['matchType'],
+      responseTemplate: r.responseTemplate,
+      mode: r.mode as ReplyRule['mode'],
+      enabled: r.enabled,
+    });
+  }
+  return { ok: true, value: out };
+}
+
+function validateMemoryMap(raw: unknown): ValidationResult<Record<string, ChatMessage[]>> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'memory must be an object.' };
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > 200) {
+    return { ok: false, error: 'memory exceeds max 200 threads.' };
+  }
+  const out: Record<string, ChatMessage[]> = {};
+  for (const [k, msgs] of entries) {
+    if (!isSafeKey(k, 128)) {
+      return { ok: false, error: 'memory contains an invalid thread key.' };
+    }
+    if (!Array.isArray(msgs) || msgs.length > 40) {
+      return { ok: false, error: 'memory thread messages must be an array (max 40).' };
+    }
+    const cleanMsgs: ChatMessage[] = [];
+    for (let i = 0; i < msgs.length; i += 1) {
+      const m = msgs[i];
+      if (!isPlainObject(m)) {
+        return { ok: false, error: `memory message at index ${i} must be an object.` };
+      }
+      if (!isValidString(m.id, 1, 128)) {
+        return { ok: false, error: `memory message id is invalid.` };
+      }
+      if (typeof m.role !== 'string' || !VALID_MSG_ROLES.has(m.role)) {
+        return { ok: false, error: `memory message role is invalid.` };
+      }
+      if (!isValidString(m.text, 0, 2000)) {
+        return { ok: false, error: `memory message text must be a string (max 2000 chars).` };
+      }
+      if (!isValidString(m.timestamp, 0, 64)) {
+        return { ok: false, error: `memory message timestamp must be a string (max 64 chars).` };
+      }
+      if (m.engine !== undefined && !isValidString(m.engine, 0, 64)) {
+        return { ok: false, error: `memory message engine must be a string (max 64 chars).` };
+      }
+      if (m.latencyMs !== undefined && !isValidInt(m.latencyMs, 0, 300000)) {
+        return { ok: false, error: `memory message latencyMs must be an integer (0-300000).` };
+      }
+      if (m.status !== undefined && (typeof m.status !== 'string' || !VALID_MSG_STATUSES.has(m.status))) {
+        return { ok: false, error: `memory message status is invalid.` };
+      }
+      if (m.reason !== undefined && !isValidString(m.reason, 0, 500)) {
+        return { ok: false, error: `memory message reason must be a string (max 500 chars).` };
+      }
+      cleanMsgs.push({
+        id: m.id,
+        role: m.role as ChatMessage['role'],
+        text: m.text,
+        timestamp: m.timestamp,
+        ...(m.engine !== undefined ? { engine: m.engine } : {}),
+        ...(m.latencyMs !== undefined ? { latencyMs: m.latencyMs } : {}),
+        ...(m.status !== undefined ? { status: m.status as ChatMessage['status'] } : {}),
+        ...(m.reason !== undefined ? { reason: m.reason } : {}),
+      });
+    }
+    out[k] = cleanMsgs;
+  }
+  return { ok: true, value: out };
+}
+
+function validateScheduledTasksArray(raw: unknown): ValidationResult<ScheduledTask[]> {
+  if (!Array.isArray(raw) || raw.length > 100) {
+    return { ok: false, error: 'scheduledTasks must be an array (max 100).' };
+  }
+  const out: ScheduledTask[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const t = raw[i];
+    if (!isPlainObject(t)) {
+      return { ok: false, error: `scheduledTasks[${i}] must be an object.` };
+    }
+    if (!isValidString(t.id, 1, 128)) {
+      return { ok: false, error: `scheduledTasks[${i}].id is invalid.` };
+    }
+    if (!isValidString(t.targetJid, 1, 120)) {
+      return { ok: false, error: `scheduledTasks[${i}].targetJid is invalid.` };
+    }
+    if (!isValidString(t.targetLabel, 1, 120)) {
+      return { ok: false, error: `scheduledTasks[${i}].targetLabel is invalid.` };
+    }
+    if (!isValidString(t.message, 1, 2000)) {
+      return { ok: false, error: `scheduledTasks[${i}].message must be a string (1-2000 chars).` };
+    }
+    if (!isValidString(t.sendAt, 1, 64)) {
+      return { ok: false, error: `scheduledTasks[${i}].sendAt is invalid.` };
+    }
+    if (typeof t.repeat !== 'string' || !VALID_REPEAT_MODES.has(t.repeat)) {
+      return { ok: false, error: `scheduledTasks[${i}].repeat is invalid.` };
+    }
+    if (typeof t.enabled !== 'boolean') {
+      return { ok: false, error: `scheduledTasks[${i}].enabled must be a boolean.` };
+    }
+    if (typeof t.status !== 'string' || !VALID_TASK_STATUSES.has(t.status)) {
+      return { ok: false, error: `scheduledTasks[${i}].status is invalid.` };
+    }
+    if (t.lastRunAt !== undefined && !isValidString(t.lastRunAt, 0, 64)) {
+      return { ok: false, error: `scheduledTasks[${i}].lastRunAt is invalid.` };
+    }
+    if (t.lastError !== undefined && !isValidString(t.lastError, 0, 500)) {
+      return { ok: false, error: `scheduledTasks[${i}].lastError is invalid.` };
+    }
+    if (!isValidString(t.createdAt, 1, 64)) {
+      return { ok: false, error: `scheduledTasks[${i}].createdAt is invalid.` };
+    }
+    out.push({
+      id: t.id,
+      targetJid: t.targetJid,
+      targetLabel: t.targetLabel,
+      message: t.message,
+      sendAt: t.sendAt,
+      repeat: t.repeat as ScheduledTask['repeat'],
+      enabled: t.enabled,
+      status: t.status as ScheduledTask['status'],
+      ...(t.lastRunAt !== undefined ? { lastRunAt: t.lastRunAt } : {}),
+      ...(t.lastError !== undefined ? { lastError: t.lastError } : {}),
+      createdAt: t.createdAt,
+    });
+  }
+  return { ok: true, value: out };
+}
+
+function validateLeaderboardArray(raw: unknown): ValidationResult<LeaderboardEntry[]> {
+  if (!Array.isArray(raw) || raw.length > 100) {
+    return { ok: false, error: 'leaderboard must be an array (max 100).' };
+  }
+  const out: LeaderboardEntry[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (!isPlainObject(entry)) {
+      return { ok: false, error: `leaderboard[${i}] must be an object.` };
+    }
+    if (!isValidString(entry.playerKey, 1, 128)) {
+      return { ok: false, error: `leaderboard[${i}].playerKey is invalid.` };
+    }
+    if (!isValidString(entry.playerName, 1, 100)) {
+      return { ok: false, error: `leaderboard[${i}].playerName is invalid.` };
+    }
+    if (!isValidInt(entry.points, 0, 100000000)) {
+      return { ok: false, error: `leaderboard[${i}].points must be an integer (0-100000000).` };
+    }
+    if (!isValidInt(entry.wins, 0, 10000000)) {
+      return { ok: false, error: `leaderboard[${i}].wins must be an integer (0-10000000).` };
+    }
+    if (!isValidInt(entry.gamesPlayed, 0, 10000000)) {
+      return { ok: false, error: `leaderboard[${i}].gamesPlayed must be an integer (0-10000000).` };
+    }
+    if (!isValidString(entry.lastPlayedAt, 0, 64)) {
+      return { ok: false, error: `leaderboard[${i}].lastPlayedAt is invalid.` };
+    }
+    out.push({
+      playerKey: entry.playerKey,
+      playerName: entry.playerName,
+      points: entry.points,
+      wins: entry.wins,
+      gamesPlayed: entry.gamesPlayed,
+      lastPlayedAt: entry.lastPlayedAt,
+    });
+  }
+  return { ok: true, value: out };
+}
+
 async function requireFirebaseAuth(
   req: express.Request,
   res: express.Response
 ): Promise<string | null> {
+  const cachedUid = res.locals.authenticatedUid;
+  if (typeof cachedUid === 'string' && cachedUid.length > 0) {
+    return cachedUid;
+  }
   const authHeader = req.headers.authorization ?? '';
   if (!authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -10013,13 +10883,36 @@ async function requireFirebaseAuth(
     res.status(401).json({ error: 'Missing authentication token.' });
     return null;
   }
+  let uid: string;
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
-    return decoded.uid;
+    uid = decoded.uid;
   } catch {
     res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
     return null;
   }
+  if (!isUidAllowed(uid)) {
+    res.status(403).json({ error: 'Access denied. Account is not in ALLOWED_UIDS.' });
+    return null;
+  }
+  const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
+  const uidLimit = isMutation ? 80 : 280;
+  if (!consumeRateLimit(`uid:${uid}:${isMutation ? 'w' : 'r'}`, uidLimit)) {
+    res.status(429).json({ error: 'Rate limit exceeded. Please slow down briefly.' });
+    return null;
+  }
+  res.locals.authenticatedUid = uid;
+  return uid;
+}
+
+async function requireFirebaseAuthMiddleware(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  const uid = await requireFirebaseAuth(req, res);
+  if (!uid) return;
+  next();
 }
 
 async function startServer(): Promise<void> {
@@ -10027,46 +10920,35 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
 
-  // Per-IP/token API rate limiter (protects /api/* against abusive flooding while preserving fast dashboard polling)
-  const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
-  let totalBlockedRequests = 0;
-
+  // Pre-auth IP-based API rate limiter (post-auth UID limiting runs inside requireFirebaseAuth)
   app.use('/api', (req, res, next) => {
     if (req.path === '/health') {
       next();
       return;
     }
-    const authPart = (req.headers.authorization || '').slice(-16);
     const ipPart = req.ip || req.socket.remoteAddress || 'unknown';
     const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
-    const key = `${ipPart}:${authPart}:${isMutation ? 'w' : 'r'}`;
     const limit = isMutation ? 80 : 280;
-    const now = Date.now();
-    let bucket = apiRateBuckets.get(key);
-    if (!bucket || now >= bucket.resetAt) {
-      bucket = { count: 0, resetAt: now + 60000 };
-      apiRateBuckets.set(key, bucket);
-    }
-    bucket.count += 1;
-    if (apiRateBuckets.size > 2000) {
-      for (const [k, b] of apiRateBuckets.entries()) {
-        if (now >= b.resetAt) apiRateBuckets.delete(k);
-      }
-    }
-    if (bucket.count > limit) {
-      totalBlockedRequests += 1;
+    if (!consumeRateLimit(`ip:${ipPart}:${isMutation ? 'w' : 'r'}`, limit)) {
       res.status(429).json({ error: 'Rate limit exceeded. Please slow down briefly.' });
       return;
     }
     next();
   });
 
-  // Large-payload endpoint for photo & video WhatsApp Status uploads (must run before 1mb global JSON limit)
-  app.post('/api/wa/status-post', express.json({ limit: '25mb' }), async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
+  // Large-payload endpoint for photo & video WhatsApp Status uploads (verify auth BEFORE parsing 25mb body)
+  app.post(
+    '/api/wa/status-post',
+    requireFirebaseAuthMiddleware,
+    express.json({ limit: '25mb' }),
+    async (req, res) => {
+      const uid = res.locals.authenticatedUid as string | undefined;
+      if (!uid) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
 
-    const runtime = getOrCreateRuntime(uid);
+      const runtime = getOrCreateRuntime(uid);
     const body = (req.body ?? {}) as {
       text?: unknown;
       caption?: unknown;
@@ -10276,59 +11158,109 @@ async function startServer(): Promise<void> {
     if (!uid) return;
 
     const runtime = getOrCreateRuntime(uid);
-    const body = (req.body ?? {}) as {
-      config?: Partial<BotConfig>;
-      advancedConfig?: Partial<BotAdvancedConfig>;
-      contacts?: ApprovedContact[];
-      groupConfigs?: GroupConfig[];
-      rules?: ReplyRule[];
-      memory?: Record<string, ChatMessage[]>;
-    };
-
-    if (body.config) {
-      runtime.config = { ...runtime.config, ...body.config };
+    if (!isPlainObject(req.body)) {
+      res.status(400).json({ error: 'Invalid sync payload.' });
+      return;
     }
-    if (body.advancedConfig) {
+    const body = req.body as Record<string, unknown>;
+
+    let nextConfig: Partial<BotConfig> | undefined;
+    if (body.config !== undefined) {
+      const check = validateBotConfigPatch(body.config);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextConfig = check.value;
+    }
+
+    let nextAdv: Partial<BotAdvancedConfig> | undefined;
+    if (body.advancedConfig !== undefined) {
+      const check = validateAdvancedConfigPatch(body.advancedConfig);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextAdv = check.value;
+    }
+
+    let nextContacts: ApprovedContact[] | undefined;
+    if (body.contacts !== undefined) {
+      const check = validateContactsArray(body.contacts);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextContacts = check.value;
+    }
+
+    let nextGroups: GroupConfig[] | undefined;
+    if (body.groupConfigs !== undefined) {
+      const check = validateGroupConfigsArray(body.groupConfigs);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextGroups = check.value;
+    }
+
+    let nextRules: ReplyRule[] | undefined;
+    if (body.rules !== undefined) {
+      const check = validateRulesArray(body.rules);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextRules = check.value;
+    }
+
+    let nextMemory: Record<string, ChatMessage[]> | undefined;
+    if (body.memory !== undefined) {
+      const check = validateMemoryMap(body.memory);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextMemory = check.value;
+    }
+
+    if (nextConfig) {
+      runtime.config = { ...runtime.config, ...nextConfig };
+    }
+    if (nextAdv) {
       const defAdv = defaultAdvancedRuntimeConfig();
       runtime.advancedConfig = {
-        disabledCommands: Array.isArray(body.advancedConfig.disabledCommands)
-          ? body.advancedConfig.disabledCommands
-          : runtime.advancedConfig.disabledCommands,
-        disabledReactions: Array.isArray(body.advancedConfig.disabledReactions)
-          ? body.advancedConfig.disabledReactions
-          : runtime.advancedConfig.disabledReactions,
-        commandPermissions:
-          body.advancedConfig.commandPermissions ?? runtime.advancedConfig.commandPermissions,
-        commandAliases:
-          body.advancedConfig.commandAliases ?? runtime.advancedConfig.commandAliases ?? {},
+        disabledCommands: nextAdv.disabledCommands ?? runtime.advancedConfig.disabledCommands,
+        disabledReactions: nextAdv.disabledReactions ?? runtime.advancedConfig.disabledReactions,
+        commandPermissions: nextAdv.commandPermissions ?? runtime.advancedConfig.commandPermissions,
+        commandAliases: nextAdv.commandAliases ?? runtime.advancedConfig.commandAliases ?? {},
         customCommandDescriptions:
-          body.advancedConfig.customCommandDescriptions ??
+          nextAdv.customCommandDescriptions ??
           runtime.advancedConfig.customCommandDescriptions ??
           {},
         capabilityToggles: {
           ...defAdv.capabilityToggles,
           ...(runtime.advancedConfig.capabilityToggles ?? {}),
-          ...(body.advancedConfig.capabilityToggles ?? {}),
+          ...(nextAdv.capabilityToggles ?? {}),
         },
         loggingSettings: {
           ...defAdv.loggingSettings,
           ...(runtime.advancedConfig.loggingSettings ?? {}),
-          ...(body.advancedConfig.loggingSettings ?? {}),
+          ...(nextAdv.loggingSettings ?? {}),
         },
         privacySettings: {
           ...defAdv.privacySettings,
           ...(runtime.advancedConfig.privacySettings ?? {}),
-          ...(body.advancedConfig.privacySettings ?? {}),
+          ...(nextAdv.privacySettings ?? {}),
         },
       };
     }
-    if (Array.isArray(body.contacts)) {
-      runtime.contacts = body.contacts;
+    if (nextContacts) {
+      runtime.contacts = nextContacts;
     }
-    if (Array.isArray(body.groupConfigs)) {
+    if (nextGroups) {
       const nextMap = new Map<string, GroupConfig>();
-      for (const g of body.groupConfigs) {
-        if (!g?.groupJid) continue;
+      for (const g of nextGroups) {
         const prev = runtime.groupConfigs.get(g.groupJid);
         nextMap.set(g.groupJid, {
           ...g,
@@ -10340,12 +11272,11 @@ async function startServer(): Promise<void> {
       }
       runtime.groupConfigs = nextMap;
     }
-    if (Array.isArray(body.rules)) {
-      runtime.rules = body.rules;
+    if (nextRules) {
+      runtime.rules = nextRules;
     }
-    if (body.memory && typeof body.memory === 'object') {
-      for (const [k, msgs] of Object.entries(body.memory)) {
-        if (!Array.isArray(msgs)) continue;
+    if (nextMemory) {
+      for (const [k, msgs] of Object.entries(nextMemory)) {
         const key = canonicalThreadKey(k);
         const existing = runtime.memory[key];
         if (!existing || msgs.length >= existing.length) {
@@ -10415,6 +11346,40 @@ async function startServer(): Promise<void> {
     runtime.errorMessage = null;
     saveRuntimeCache(runtime);
     res.json({ ok: true });
+  });
+
+  // Dedicated toggle for blocking / unblocking incoming WhatsApp calls
+  app.post('/api/bot/toggle-calls', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as { blocked?: unknown };
+    const current = Boolean(runtime.advancedConfig.capabilityToggles?.antiCall);
+    const nextVal = typeof body.blocked === 'boolean' ? body.blocked : !current;
+
+    applyRuntimeAdvancedConfigPatch(runtime, {
+      capabilityToggles: {
+        ...runtime.advancedConfig.capabilityToggles,
+        antiCall: nextVal,
+      },
+    });
+
+    recordAuditEvent(
+      runtime,
+      'security',
+      'settings',
+      nextVal
+        ? 'Incoming call blocking enabled (Anti-Call active)'
+        : 'Incoming call blocking disabled (Calls allowed)'
+    );
+
+    res.json({
+      ok: true,
+      callsBlocked: nextVal,
+      message: nextVal
+        ? 'Incoming WhatsApp calls are now BLOCKED (auto-declined).'
+        : 'Incoming WhatsApp calls are now ALLOWED.',
+    });
   });
 
   app.post('/api/bot/test-gif', async (req, res) => {
@@ -10630,43 +11595,110 @@ async function startServer(): Promise<void> {
     const uid = await requireFirebaseAuth(req, res);
     if (!uid) return;
     const runtime = getOrCreateRuntime(uid);
-    const body = (req.body ?? {}) as {
-      config?: Partial<BotConfig>;
-      advancedConfig?: Partial<BotAdvancedConfig>;
-      contacts?: ApprovedContact[];
-      groupConfigs?: GroupConfig[];
-      rules?: ReplyRule[];
-      scheduledTasks?: ScheduledTask[];
-      leaderboard?: LeaderboardEntry[];
-    };
-    if (!body || typeof body !== 'object' || (!body.config && !body.rules && !body.contacts && !body.groupConfigs)) {
+    if (!isPlainObject(req.body)) {
       res.status(400).json({ error: 'Invalid X-Corp AI backup file.' });
       return;
     }
-    if (body.config && typeof body.config === 'object') {
-      runtime.config = { ...defaultRuntimeConfig(), ...runtime.config, ...body.config };
+    const body = req.body as Record<string, unknown>;
+    if (!body.config && !body.rules && !body.contacts && !body.groupConfigs) {
+      res.status(400).json({ error: 'Invalid X-Corp AI backup file.' });
+      return;
     }
-    if (body.advancedConfig && typeof body.advancedConfig === 'object') {
+
+    let nextConfig: Partial<BotConfig> | undefined;
+    if (body.config !== undefined) {
+      const check = validateBotConfigPatch(body.config);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextConfig = check.value;
+    }
+
+    let nextAdv: Partial<BotAdvancedConfig> | undefined;
+    if (body.advancedConfig !== undefined) {
+      const check = validateAdvancedConfigPatch(body.advancedConfig);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextAdv = check.value;
+    }
+
+    let nextContacts: ApprovedContact[] | undefined;
+    if (body.contacts !== undefined) {
+      const check = validateContactsArray(body.contacts);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextContacts = check.value;
+    }
+
+    let nextGroups: GroupConfig[] | undefined;
+    if (body.groupConfigs !== undefined) {
+      const check = validateGroupConfigsArray(body.groupConfigs);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextGroups = check.value;
+    }
+
+    let nextRules: ReplyRule[] | undefined;
+    if (body.rules !== undefined) {
+      const check = validateRulesArray(body.rules);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextRules = check.value;
+    }
+
+    let nextTasks: ScheduledTask[] | undefined;
+    if (body.scheduledTasks !== undefined) {
+      const check = validateScheduledTasksArray(body.scheduledTasks);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextTasks = check.value;
+    }
+
+    let nextLeaderboard: LeaderboardEntry[] | undefined;
+    if (body.leaderboard !== undefined) {
+      const check = validateLeaderboardArray(body.leaderboard);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      nextLeaderboard = check.value;
+    }
+
+    if (nextConfig) {
+      runtime.config = { ...defaultRuntimeConfig(), ...runtime.config, ...nextConfig };
+    }
+    if (nextAdv) {
       const defAdv = defaultAdvancedRuntimeConfig();
       runtime.advancedConfig = {
         ...defAdv,
-        ...body.advancedConfig,
-        capabilityToggles: { ...defAdv.capabilityToggles, ...(body.advancedConfig.capabilityToggles ?? {}) },
-        loggingSettings: { ...defAdv.loggingSettings, ...(body.advancedConfig.loggingSettings ?? {}) },
-        privacySettings: { ...defAdv.privacySettings, ...(body.advancedConfig.privacySettings ?? {}) },
+        ...nextAdv,
+        capabilityToggles: { ...defAdv.capabilityToggles, ...(nextAdv.capabilityToggles ?? {}) },
+        loggingSettings: { ...defAdv.loggingSettings, ...(nextAdv.loggingSettings ?? {}) },
+        privacySettings: { ...defAdv.privacySettings, ...(nextAdv.privacySettings ?? {}) },
       };
     }
-    if (Array.isArray(body.contacts)) runtime.contacts = body.contacts.slice(0, 500);
-    if (Array.isArray(body.groupConfigs)) {
+    if (nextContacts) runtime.contacts = nextContacts;
+    if (nextGroups) {
       const map = new Map<string, GroupConfig>();
-      for (const g of body.groupConfigs.slice(0, 200)) {
-        if (g?.groupJid) map.set(g.groupJid, g);
+      for (const g of nextGroups) {
+        map.set(g.groupJid, g);
       }
       runtime.groupConfigs = map;
     }
-    if (Array.isArray(body.rules)) runtime.rules = body.rules.slice(0, 200);
-    if (Array.isArray(body.scheduledTasks)) runtime.scheduledTasks = body.scheduledTasks.slice(-100);
-    if (Array.isArray(body.leaderboard)) loadLeaderboardForUid(uid, body.leaderboard);
+    if (nextRules) runtime.rules = nextRules;
+    if (nextTasks) runtime.scheduledTasks = nextTasks;
+    if (nextLeaderboard) loadLeaderboardForUid(uid, nextLeaderboard);
 
     recordAuditEvent(runtime, 'admin', 'dashboard:restore', 'Restored X-Corp AI configuration from JSON backup');
     saveRuntimeCache(runtime);

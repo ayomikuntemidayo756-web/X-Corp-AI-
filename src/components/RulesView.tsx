@@ -670,7 +670,7 @@ export default function RulesView({
   return (
     <div className="space-y-6 min-w-0">
       {/* Sub-navigation Tabs */}
-      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-5 gap-1.5 p-1.5 bg-[#0E1626] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
+      <div className="grid grid-cols-2 sm:inline-grid sm:grid-cols-5 gap-1.5 p-1.5 bg-[#0B1220] border border-slate-800/90 rounded-2xl w-full sm:w-auto">
         {(
           [
             { id: 'contacts', label: 'Contacts & DMs' },
@@ -687,7 +687,7 @@ export default function RulesView({
               type="button"
               onClick={() => setSubTab(tab.id)}
               className={`min-h-[40px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap truncate cursor-pointer ${
-                active ? 'bg-[#6EF7D2] text-[#07131C]' : 'text-slate-300 hover:text-white'
+                active ? 'bg-[#5FF7CE] text-[#041418]' : 'text-slate-300 hover:text-white'
               }`}
             >
               {tab.label}
@@ -699,7 +699,7 @@ export default function RulesView({
       {/* Sub-tab 1: Contacts & Direct Chat Auto-Reply Rules */}
       {subTab === 'contacts' && (
         <div className="space-y-6 min-w-0">
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-white">Direct Chat Auto-Reply Control</h2>
@@ -715,7 +715,7 @@ export default function RulesView({
                   }
                   className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     config.autoReplyPrivateChats
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -728,7 +728,7 @@ export default function RulesView({
                   }
                   className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     config.enforceServerAllowlist
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-200 border-slate-700'
                   }`}
                 >
@@ -742,7 +742,7 @@ export default function RulesView({
                 type="button"
                 onClick={handleImportWhatsAppContacts}
                 disabled={importLoading}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] font-semibold text-xs inline-flex items-center gap-2 disabled:opacity-50 transition-colors cursor-pointer"
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] text-[#041418] font-semibold text-xs inline-flex items-center gap-2 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <Users className="w-4 h-4" />
                 {importLoading ? 'Loading Contacts...' : 'Import from WhatsApp'}
@@ -753,7 +753,7 @@ export default function RulesView({
                 onClick={handleImportPhoneContacts}
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer"
               >
-                <Upload className="w-4 h-4 text-[#6EF7D2]" />
+                <Upload className="w-4 h-4 text-[#5FF7CE]" />
                 Import Phone Contacts (.vcf)
               </button>
 
@@ -766,12 +766,12 @@ export default function RulesView({
               />
             </div>
 
-            {contactNotice && <p className="text-xs text-[#6EF7D2]">{contactNotice}</p>}
+            {contactNotice && <p className="text-xs text-[#5FF7CE]">{contactNotice}</p>}
           </div>
 
           <form
             onSubmit={handleAddContactSubmit}
-            className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
+            className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
           >
             <h3 className="text-sm font-semibold text-white">Add Contact Rule</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5">
@@ -784,7 +784,7 @@ export default function RulesView({
                   value={contactName}
                   onChange={(e) => setContactName(e.target.value)}
                   placeholder="Exact WhatsApp name"
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <div>
@@ -796,7 +796,7 @@ export default function RulesView({
                   value={contactPhone}
                   onChange={(e) => setContactPhone(e.target.value)}
                   placeholder="2348012345678"
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <div>
@@ -806,7 +806,7 @@ export default function RulesView({
                 <select
                   value={contactBlocked ? 'excluded' : 'approved'}
                   onChange={(e) => setContactBlocked(e.target.value === 'excluded')}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                 >
                   <option value="approved">Allow Auto-Reply</option>
                   <option value="excluded">Exclude (Never Auto-Reply)</option>
@@ -819,7 +819,7 @@ export default function RulesView({
                 <select
                   value={contactPersonality}
                   onChange={(e) => setContactPersonality(e.target.value as PersonalityStyle | '')}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                 >
                   <option value="">Use Global Default</option>
                   {PERSONALITY_OPTIONS.map((p) => (
@@ -836,7 +836,7 @@ export default function RulesView({
                 <select
                   value={contactLanguage}
                   onChange={(e) => setContactLanguage(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                 >
                   {LANGUAGE_OPTIONS.map((l) => (
                     <option key={l.value} value={l.value}>
@@ -854,7 +854,7 @@ export default function RulesView({
                   value={contactRel}
                   onChange={(e) => setContactRel(e.target.value)}
                   placeholder="Client, Friend..."
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
             </div>
@@ -869,13 +869,13 @@ export default function RulesView({
                   value={contactNote}
                   onChange={(e) => setContactNote(e.target.value)}
                   placeholder="e.g. Reply warmly in Pidgin, or address formally..."
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <button
                 type="submit"
                 disabled={addingContact}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#5FF7CE] text-[#041418] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#47E4BA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Add Contact Rule
@@ -884,10 +884,10 @@ export default function RulesView({
             {contactError && <p className="text-xs text-red-400">{contactError}</p>}
           </form>
 
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <div className="inline-flex rounded-xl bg-[#080D18] border border-slate-800 p-1">
+                <div className="inline-flex rounded-xl bg-[#060A13] border border-slate-800 p-1">
                   {(
                     [
                       { id: 'all', label: `All (${contacts.length})` },
@@ -907,7 +907,7 @@ export default function RulesView({
                       onClick={() => setContactFilterMode(f.id)}
                       className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
                         contactFilterMode === f.id
-                          ? 'bg-[#6EF7D2] text-[#07131C]'
+                          ? 'bg-[#5FF7CE] text-[#041418]'
                           : 'text-slate-300 hover:text-white'
                       }`}
                     >
@@ -923,7 +923,7 @@ export default function RulesView({
                   value={contactSearch}
                   onChange={(e) => setContactSearch(e.target.value)}
                   placeholder="Search contacts..."
-                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
             </div>
@@ -972,7 +972,7 @@ export default function RulesView({
                             personality: e.target.value as PersonalityStyle | '',
                           })
                         }
-                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#080D18] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#060A13] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#5FF7CE]"
                       >
                         <option value="">Default Personality</option>
                         {PERSONALITY_OPTIONS.map((p) => (
@@ -990,7 +990,7 @@ export default function RulesView({
                             language: e.target.value,
                           })
                         }
-                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#080D18] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#060A13] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-[#5FF7CE]"
                       >
                         {LANGUAGE_OPTIONS.map((l) => (
                           <option key={l.value} value={l.value}>
@@ -1010,7 +1010,7 @@ export default function RulesView({
                         className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
                           c.blocked
                             ? 'bg-red-950/60 text-red-200 border-red-800/70'
-                            : 'bg-[#080D18] text-slate-300 border-slate-700 hover:border-slate-600'
+                            : 'bg-[#060A13] text-slate-300 border-slate-700 hover:border-slate-600'
                         }`}
                       >
                         <Ban className="w-3.5 h-3.5" />
@@ -1023,7 +1023,7 @@ export default function RulesView({
                           onClick={() => onUpdateContact(c.id, { enabled: !c.enabled })}
                           className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
                             c.enabled
-                              ? 'bg-[#6EF7D2]/12 text-emerald-300 border-[#6EF7D2]/30'
+                              ? 'bg-[#5FF7CE]/12 text-emerald-300 border-[#5FF7CE]/30'
                               : 'bg-slate-800 text-slate-400 border-slate-700'
                           }`}
                         >
@@ -1061,7 +1061,7 @@ export default function RulesView({
       {/* Sub-tab 2: WhatsApp Groups Automation */}
       {subTab === 'groups' && (
         <div className="space-y-6 min-w-0">
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-white">WhatsApp Group Automation</h2>
@@ -1075,7 +1075,7 @@ export default function RulesView({
                   onClick={() => onUpdateConfig({ autoReplyGroups: !config.autoReplyGroups })}
                   className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     config.autoReplyGroups
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -1085,7 +1085,7 @@ export default function RulesView({
                   type="button"
                   disabled={!waConnected || groupsLoading}
                   onClick={() => void handleLoadWhatsAppGroups()}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] disabled:opacity-50 text-[#07131C] text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:opacity-50 text-[#041418] text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${groupsLoading ? 'animate-spin' : ''}`} />
                   {groupsLoading ? 'Scanning Groups...' : 'Load Joined Groups'}
@@ -1093,7 +1093,7 @@ export default function RulesView({
               </div>
             </div>
 
-            {groupNotice && <p className="text-xs text-[#6EF7D2]">{groupNotice}</p>}
+            {groupNotice && <p className="text-xs text-[#5FF7CE]">{groupNotice}</p>}
             {groupError && <p className="text-xs text-red-400">{groupError}</p>}
 
             {/* Discovered Groups Quick-Add Picker */}
@@ -1108,7 +1108,7 @@ export default function RulesView({
                     return (
                       <div
                         key={g.id}
-                        className="p-3 rounded-xl bg-[#080D18] border border-slate-800 flex items-center justify-between gap-3"
+                        className="p-3 rounded-xl bg-[#060A13] border border-slate-800 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-white truncate">{g.subject}</p>
@@ -1130,8 +1130,8 @@ export default function RulesView({
                             }
                             className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                               existing?.status === 'allowed'
-                                ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                                : 'bg-[#0E1626] text-slate-200 border-slate-700 hover:border-[#6EF7D2]/50'
+                                ? 'bg-[#5FF7CE] text-[#041418] border-[#5FF7CE]'
+                                : 'bg-[#0B1220] text-slate-200 border-slate-700 hover:border-[#5FF7CE]/50'
                             }`}
                           >
                             Allow
@@ -1148,7 +1148,7 @@ export default function RulesView({
                             className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                               existing?.status === 'excluded'
                                 ? 'bg-red-900/70 text-red-100 border-red-700'
-                                : 'bg-[#0E1626] text-slate-400 border-slate-700 hover:border-red-700'
+                                : 'bg-[#0B1220] text-slate-400 border-slate-700 hover:border-red-700'
                             }`}
                           >
                             Exclude
@@ -1163,7 +1163,7 @@ export default function RulesView({
           </div>
 
           {/* Configured Groups List */}
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <span className="text-xs font-medium text-slate-300 tabular-nums">
                 Configured Group Rules ({filteredGroups.length})
@@ -1175,7 +1175,7 @@ export default function RulesView({
                   value={groupSearch}
                   onChange={(e) => setGroupSearch(e.target.value)}
                   placeholder="Filter configured groups..."
-                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
             </div>
@@ -1218,7 +1218,7 @@ export default function RulesView({
                               enabled: e.target.value !== 'excluded',
                             })
                           }
-                          className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#080D18] border border-slate-700 text-xs text-white"
+                          className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#060A13] border border-slate-700 text-xs text-white"
                         >
                           <option value="allowed">Allowed</option>
                           <option value="default">Default</option>
@@ -1230,7 +1230,7 @@ export default function RulesView({
                           onClick={() => onUpdateGroupConfig(g.id, { enabled: !g.enabled })}
                           className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border cursor-pointer ${
                             g.enabled
-                              ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                              ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                               : 'bg-slate-800 text-slate-400 border-slate-700'
                           }`}
                         >
@@ -1260,7 +1260,7 @@ export default function RulesView({
                               replyTrigger: e.target.value as GroupReplyTrigger,
                             })
                           }
-                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100"
                         >
                           <option value="mention">Only when mentioned (@bot)</option>
                           <option value="quote">Only when quoted / replied to</option>
@@ -1280,7 +1280,7 @@ export default function RulesView({
                               personality: e.target.value as PersonalityStyle | '',
                             })
                           }
-                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100"
                         >
                           <option value="">Global Default</option>
                           {PERSONALITY_OPTIONS.map((p) => (
@@ -1302,7 +1302,7 @@ export default function RulesView({
                               language: e.target.value,
                             })
                           }
-                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100"
                         >
                           {LANGUAGE_OPTIONS.map((l) => (
                             <option key={l.value} value={l.value}>
@@ -1327,7 +1327,7 @@ export default function RulesView({
                             }
                           }}
                           placeholder="e.g. Keep group tone fun..."
-                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100 placeholder-slate-500"
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100 placeholder-slate-500"
                         />
                       </div>
                     </div>
@@ -1347,7 +1347,7 @@ export default function RulesView({
                           }
                         }}
                         placeholder="e.g. 1. Be respectful. 2. No spam links. 3. Stay on topic."
-                        className="w-full px-3 py-2 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                        className="w-full px-3 py-2 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                       />
                     </div>
 
@@ -1359,8 +1359,8 @@ export default function RulesView({
                         }
                         className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
                           g.welcomeEnabled
-                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                            ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
+                            : 'bg-[#060A13] text-slate-400 border-slate-800'
                         }`}
                       >
                         Welcome: {g.welcomeEnabled ? 'On' : 'Off'}
@@ -1372,8 +1372,8 @@ export default function RulesView({
                         }
                         className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
                           g.goodbyeEnabled
-                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                            ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
+                            : 'bg-[#060A13] text-slate-400 border-slate-800'
                         }`}
                       >
                         Goodbye: {g.goodbyeEnabled ? 'On' : 'Off'}
@@ -1386,7 +1386,7 @@ export default function RulesView({
                         className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
                           g.antiLinkEnabled
                             ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                            : 'bg-[#060A13] text-slate-400 border-slate-800'
                         }`}
                       >
                         Anti-Link: {g.antiLinkEnabled ? 'On' : 'Off'}
@@ -1398,8 +1398,8 @@ export default function RulesView({
                         }
                         className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
                           g.antiSpamEnabled
-                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
-                            : 'bg-[#080D18] text-slate-400 border-slate-800'
+                            ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
+                            : 'bg-[#060A13] text-slate-400 border-slate-800'
                         }`}
                       >
                         Anti-Spam: {g.antiSpamEnabled ? 'On' : 'Off'}
@@ -1423,7 +1423,7 @@ export default function RulesView({
                                   });
                                 }
                               }}
-                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100"
                             />
                           </div>
                         )}
@@ -1442,7 +1442,7 @@ export default function RulesView({
                                   });
                                 }
                               }}
-                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#080D18] border border-slate-800 text-xs text-slate-100"
+                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#060A13] border border-slate-800 text-xs text-slate-100"
                             />
                           </div>
                         )}
@@ -1460,7 +1460,7 @@ export default function RulesView({
       {subTab === 'persona' && (
         <form
           onSubmit={handleSavePersona}
-          className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-6 min-w-0"
+          className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-6 min-w-0"
         >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0">
@@ -1474,7 +1474,7 @@ export default function RulesView({
             <button
               type="submit"
               disabled={savingPersona}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#5FF7CE] text-[#041418] font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#47E4BA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {personaSaved ? <Check className="w-4 h-4" /> : null}
               {savingPersona ? 'Saving...' : personaSaved ? 'Saved' : 'Save Changes'}
@@ -1484,7 +1484,7 @@ export default function RulesView({
 
           <div className="space-y-5 min-w-0">
             {/* Access Mode */}
-            <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="p-4 rounded-xl bg-[#060A13] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-slate-100">Bot Access Mode</p>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -1499,7 +1499,7 @@ export default function RulesView({
                   onClick={() => onUpdateConfig({ botMode: 'public' })}
                   className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
                     (config.botMode || 'public') === 'public'
-                      ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
+                      ? 'bg-[#5FF7CE] text-[#041418] border-[#5FF7CE]'
                       : 'bg-slate-900 text-slate-300 border-slate-700'
                   }`}
                 >
@@ -1511,7 +1511,7 @@ export default function RulesView({
                   onClick={() => onUpdateConfig({ botMode: 'private' })}
                   className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer ${
                     config.botMode === 'private'
-                      ? 'bg-amber-400 text-[#07131C] border-amber-400'
+                      ? 'bg-amber-400 text-[#041418] border-amber-400'
                       : 'bg-slate-900 text-slate-300 border-slate-700'
                   }`}
                 >
@@ -1536,11 +1536,11 @@ export default function RulesView({
                       onClick={() => onUpdateConfig({ personalityStyle: opt.value })}
                       className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#6EF7D2]/15 border-[#6EF7D2] text-white'
-                          : 'bg-[#080D18] border-slate-800 text-slate-300 hover:border-slate-700'
+                          ? 'bg-[#5FF7CE]/15 border-[#5FF7CE] text-white'
+                          : 'bg-[#060A13] border-slate-800 text-slate-300 hover:border-slate-700'
                       }`}
                     >
-                      <p className={`text-xs font-semibold ${active ? 'text-[#6EF7D2]' : 'text-white'}`}>
+                      <p className={`text-xs font-semibold ${active ? 'text-[#5FF7CE]' : 'text-white'}`}>
                         {opt.label}
                       </p>
                       <p className="text-[11px] text-slate-400 mt-0.5">{opt.desc}</p>
@@ -1561,7 +1561,7 @@ export default function RulesView({
                   onChange={(e) =>
                     onUpdateConfig({ responseLength: e.target.value as ResponseLength })
                   }
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                 >
                   <option value="short">Short Replies</option>
                   <option value="balanced">Balanced Replies</option>
@@ -1576,7 +1576,7 @@ export default function RulesView({
                 <select
                   value={activeEmoji}
                   onChange={(e) => onUpdateConfig({ emojiLevel: e.target.value as EmojiLevel })}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                 >
                   <option value="minimal">Minimal Emojis</option>
                   <option value="balanced">Balanced Emojis</option>
@@ -1591,7 +1591,7 @@ export default function RulesView({
                 <select
                   value={activeModel}
                   onChange={(e) => onUpdateConfig({ aiModel: e.target.value as AiModelChoice })}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                 >
                   <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
                   <option value="gemini-3.5-flash">gemini-3.5-flash (Balanced)</option>
@@ -1609,17 +1609,17 @@ export default function RulesView({
                   max={300}
                   value={maxWords}
                   onChange={(e) => setMaxWords(Number(e.target.value))}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
             </div>
 
             {/* Reply Delay & Temperature Slider */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-2">
+              <div className="p-4 rounded-xl bg-[#060A13] border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-200">Natural Reply Delay</span>
-                  <span className="font-mono text-[#6EF7D2] tabular-nums">
+                  <span className="font-mono text-[#5FF7CE] tabular-nums">
                     {(replyDelayMs / 1000).toFixed(2)}s ({replyDelayMs} ms)
                   </span>
                 </div>
@@ -1630,17 +1630,17 @@ export default function RulesView({
                   step={250}
                   value={replyDelayMs}
                   onChange={(e) => setReplyDelayMs(Number(e.target.value))}
-                  className="w-full accent-[#6EF7D2]"
+                  className="w-full accent-[#5FF7CE]"
                 />
                 <p className="text-[11px] text-slate-400">
                   Adds a human-like pause (with optional typing indicator) before sending AI replies.
                 </p>
               </div>
 
-              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-2">
+              <div className="p-4 rounded-xl bg-[#060A13] border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-200">Creativity (Temperature)</span>
-                  <span className="font-mono text-[#6EF7D2] tabular-nums">
+                  <span className="font-mono text-[#5FF7CE] tabular-nums">
                     {activeModel === 'gemini-4-hydrogen' ? 'Auto-Managed' : aiTemperature.toFixed(2)}
                   </span>
                 </div>
@@ -1652,7 +1652,7 @@ export default function RulesView({
                   disabled={activeModel === 'gemini-4-hydrogen'}
                   value={aiTemperature}
                   onChange={(e) => setAiTemperature(Number(e.target.value))}
-                  className="w-full accent-[#6EF7D2] disabled:opacity-40"
+                  className="w-full accent-[#5FF7CE] disabled:opacity-40"
                 />
                 <p className="text-[11px] text-slate-400">
                   {activeModel === 'gemini-4-hydrogen'
@@ -1674,7 +1674,7 @@ export default function RulesView({
                       key={tpl.label}
                       type="button"
                       onClick={() => setSystemPrompt(tpl.prompt)}
-                      className="px-2.5 py-1 rounded-lg bg-[#080D18] hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[#060A13] hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
                     >
                       + {tpl.label}
                     </button>
@@ -1686,7 +1686,7 @@ export default function RulesView({
                 value={systemPrompt}
                 onChange={(e) => setSystemPrompt(e.target.value)}
                 placeholder='e.g. "Reply like a friendly Nigerian guy." or "Use Nigerian Pidgin and make conversations entertaining."'
-                className="w-full px-4 py-3 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2] leading-relaxed"
+                className="w-full px-4 py-3 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE] leading-relaxed"
               />
             </div>
 
@@ -1699,13 +1699,13 @@ export default function RulesView({
                 type="text"
                 value={botName}
                 onChange={(e) => setBotName(e.target.value)}
-                className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
               />
             </div>
 
             {/* WhatsApp Status Auto-View & Auto-React */}
             <div className="pt-4 border-t border-slate-800/80 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#5FF7CE]">
                 <Eye className="w-4 h-4" />
                 <span>WhatsApp Status Automation</span>
               </div>
@@ -1722,7 +1722,7 @@ export default function RulesView({
                   onClick={() => onUpdateConfig({ autoViewStatus: !config.autoViewStatus })}
                   className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
                     config.autoViewStatus
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -1742,7 +1742,7 @@ export default function RulesView({
                   onClick={() => onUpdateConfig({ autoReactStatus: !config.autoReactStatus })}
                   className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
                     config.autoReactStatus
-                      ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                      ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                 >
@@ -1765,8 +1765,8 @@ export default function RulesView({
                           onClick={() => onUpdateConfig({ statusReactEmoji: emoji.value })}
                           className={`min-h-[40px] px-3.5 py-1.5 text-sm font-semibold rounded-xl border transition-colors cursor-pointer ${
                             active
-                              ? 'bg-[#6EF7D2] text-[#07131C] border-[#6EF7D2]'
-                              : 'bg-[#080D18] text-slate-200 border-slate-800 hover:border-slate-700'
+                              ? 'bg-[#5FF7CE] text-[#041418] border-[#5FF7CE]'
+                              : 'bg-[#060A13] text-slate-200 border-slate-800 hover:border-slate-700'
                           }`}
                         >
                           {emoji.label}
@@ -1780,7 +1780,7 @@ export default function RulesView({
 
             {/* Recovery & Memory */}
             <div className="pt-4 border-t border-slate-800/80 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#5FF7CE]">
                 <ShieldCheck className="w-4 h-4" />
                 <span>Recovery Vault &amp; Conversation Continuity</span>
               </div>
@@ -1833,7 +1833,7 @@ export default function RulesView({
                     onClick={() => onUpdateConfig({ [item.key]: !item.val })}
                     className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
                       item.val
-                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                         : 'bg-slate-800 text-slate-400 border-slate-700'
                     }`}
                   >
@@ -1847,19 +1847,19 @@ export default function RulesView({
                   type="text"
                   value={autoTagText}
                   onChange={(e) => setAutoTagText(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-200 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-200 focus:outline-none focus:border-[#5FF7CE]"
                 />
               )}
             </div>
 
             {/* Quiet Hours & Auto-Greeting Automation */}
             <div className="pt-4 border-t border-slate-800/80 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#6EF7D2]">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#5FF7CE]">
                 <Clock className="w-4 h-4" />
                 <span>Quiet Hours &amp; Custom Auto-Greeting</span>
               </div>
 
-              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-3">
+              <div className="p-4 rounded-xl bg-[#060A13] border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-slate-100">Quiet Hours (Do Not Auto-Reply Window)</p>
@@ -1872,7 +1872,7 @@ export default function RulesView({
                     onClick={() => onUpdateConfig({ quietHoursEnabled: !config.quietHoursEnabled })}
                     className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
                       config.quietHoursEnabled
-                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                         : 'bg-slate-800 text-slate-400 border-slate-700'
                     }`}
                   >
@@ -1888,7 +1888,7 @@ export default function RulesView({
                         type="time"
                         value={quietHoursStart}
                         onChange={(e) => setQuietHoursStart(e.target.value)}
-                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs font-mono text-slate-100"
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1220] border border-slate-800 text-xs font-mono text-slate-100"
                       />
                     </div>
                     <div>
@@ -1897,7 +1897,7 @@ export default function RulesView({
                         type="time"
                         value={quietHoursEnd}
                         onChange={(e) => setQuietHoursEnd(e.target.value)}
-                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs font-mono text-slate-100"
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1220] border border-slate-800 text-xs font-mono text-slate-100"
                       />
                     </div>
                     <div>
@@ -1908,14 +1908,14 @@ export default function RulesView({
                         max={14}
                         value={quietHoursTz}
                         onChange={(e) => setQuietHoursTz(Number(e.target.value))}
-                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs font-mono text-slate-100"
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1220] border border-slate-800 text-xs font-mono text-slate-100"
                       />
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="p-4 rounded-xl bg-[#080D18] border border-slate-800 space-y-3">
+              <div className="p-4 rounded-xl bg-[#060A13] border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-slate-100">First-Contact Auto-Greeting</p>
@@ -1928,7 +1928,7 @@ export default function RulesView({
                     onClick={() => onUpdateConfig({ autoGreetingEnabled: !config.autoGreetingEnabled })}
                     className={`min-h-[40px] px-4 py-2 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer ${
                       config.autoGreetingEnabled
-                        ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                        ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                         : 'bg-slate-800 text-slate-400 border-slate-700'
                     }`}
                   >
@@ -1942,7 +1942,7 @@ export default function RulesView({
                     value={autoGreetingText}
                     onChange={(e) => setAutoGreetingText(e.target.value)}
                     placeholder="Write your custom greeting message..."
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0E1626] border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0B1220] border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                   />
                 )}
               </div>
@@ -1956,7 +1956,7 @@ export default function RulesView({
         <div className="space-y-6 min-w-0">
           <form
             onSubmit={handleAddRule}
-            className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
+            className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
           >
             <div>
               <h2 className="text-base font-semibold text-white">Create Keyword Rule</h2>
@@ -1973,7 +1973,7 @@ export default function RulesView({
                   value={ruleName}
                   onChange={(e) => setRuleName(e.target.value)}
                   placeholder="e.g. Store Hours"
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <div>
@@ -1985,7 +1985,7 @@ export default function RulesView({
                   value={keywordsText}
                   onChange={(e) => setKeywordsText(e.target.value)}
                   placeholder="hours, open, closing"
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <div>
@@ -1993,7 +1993,7 @@ export default function RulesView({
                 <select
                   value={matchType}
                   onChange={(e) => setMatchType(e.target.value as 'contains' | 'exact')}
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                 >
                   <option value="contains">Contains keyword</option>
                   <option value="exact">Exact message</option>
@@ -2004,7 +2004,7 @@ export default function RulesView({
                 <select
                   value={mode}
                   onChange={(e) => setMode(e.target.value as 'instant' | 'ai_hint')}
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 focus:outline-none focus:border-[#5FF7CE]"
                 >
                   <option value="instant">Instant Static Reply</option>
                   <option value="ai_hint">AI Knowledge Hint</option>
@@ -2022,13 +2022,13 @@ export default function RulesView({
                   value={responseTemplate}
                   onChange={(e) => setResponseTemplate(e.target.value)}
                   placeholder="Write the automatic reply or verified information..."
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <button
                 type="submit"
                 disabled={addingRule}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#57e5bf] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#5FF7CE] text-[#041418] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#47E4BA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Add Rule
@@ -2037,7 +2037,7 @@ export default function RulesView({
             {ruleError && <p className="text-xs text-red-400">{ruleError}</p>}
           </form>
 
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
             {rules.length === 0 ? (
               <div className="p-8 text-center">
                 <p className="text-sm font-medium text-slate-200">No custom keyword rules yet</p>
@@ -2061,7 +2061,7 @@ export default function RulesView({
                         {rule.mode === 'instant' ? (
                           <Zap className="w-3.5 h-3.5 text-amber-400" />
                         ) : (
-                          <Sparkles className="w-3.5 h-3.5 text-[#6EF7D2]" />
+                          <Sparkles className="w-3.5 h-3.5 text-[#5FF7CE]" />
                         )}
                         {rule.mode === 'instant' ? 'Instant' : 'AI Hint'}
                       </span>
@@ -2081,7 +2081,7 @@ export default function RulesView({
                       onClick={() => onToggleRule(rule.id, !rule.enabled)}
                       className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
                         rule.enabled
-                          ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                          ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                           : 'bg-slate-800 text-slate-400 border-slate-700'
                       }`}
                     >
@@ -2108,7 +2108,7 @@ export default function RulesView({
         <div className="space-y-6 min-w-0">
           <form
             onSubmit={handleCreateScheduleSubmit}
-            className="bg-[#0E1626] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
+            className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-4"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -2137,7 +2137,7 @@ export default function RulesView({
                     setSchedTargetJid('');
                     setSchedTargetLabel('');
                   }}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                 >
                   <option value="custom">Phone Number or JID</option>
                   <option value="contact">Saved Contact</option>
@@ -2158,7 +2158,7 @@ export default function RulesView({
                       const found = contacts.find((c) => `${c.phone}@s.whatsapp.net` === val);
                       setSchedTargetLabel(found?.name || val);
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                    className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                   >
                     <option value="">Select contact...</option>
                     {contacts
@@ -2178,7 +2178,7 @@ export default function RulesView({
                       const found = groupConfigs.find((g) => g.groupJid === val);
                       setSchedTargetLabel(found?.subject || val);
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                    className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                   >
                     <option value="">Select group...</option>
                     {groupConfigs.map((g) => (
@@ -2196,7 +2196,7 @@ export default function RulesView({
                       setSchedTargetLabel(e.target.value);
                     }}
                     placeholder="2348012345678"
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500"
+                    className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500"
                   />
                 )}
               </div>
@@ -2209,7 +2209,7 @@ export default function RulesView({
                   type="datetime-local"
                   value={schedSendAt}
                   onChange={(e) => setSchedSendAt(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                 />
               </div>
 
@@ -2220,7 +2220,7 @@ export default function RulesView({
                 <select
                   value={schedRepeat}
                   onChange={(e) => setSchedRepeat(e.target.value as 'none' | 'daily' | 'weekly')}
-                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100"
                 >
                   <option value="none">One-Time</option>
                   <option value="daily">Daily</option>
@@ -2239,13 +2239,13 @@ export default function RulesView({
                   value={schedMessage}
                   onChange={(e) => setSchedMessage(e.target.value)}
                   placeholder="Write the WhatsApp message to send automatically..."
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500"
                 />
               </div>
               <button
                 type="submit"
                 disabled={creatingSchedule}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#6EF7D2] text-[#07131C] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#57e5bf] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#5FF7CE] text-[#041418] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:bg-[#47E4BA] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
                 {creatingSchedule ? 'Scheduling...' : 'Schedule Message'}
@@ -2254,7 +2254,7 @@ export default function RulesView({
             {scheduleError && <p className="text-xs text-red-400">{scheduleError}</p>}
           </form>
 
-          <div className="bg-[#0E1626] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
+          <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl overflow-hidden divide-y divide-slate-800/70">
             {schedulesLoading ? (
               <div className="p-8 text-center text-xs text-slate-400">Loading scheduled tasks...</div>
             ) : schedules.length === 0 ? (
@@ -2263,7 +2263,7 @@ export default function RulesView({
                 <p className="text-sm font-medium text-slate-200">No scheduled messages yet</p>
                 <p className="text-xs text-slate-400">
                   Create a schedule above or send{' '}
-                  <span className="font-mono text-[#6EF7D2]">{config.menuPrefix}schedule 30m Reminder text</span>{' '}
+                  <span className="font-mono text-[#5FF7CE]">{config.menuPrefix}schedule 30m Reminder text</span>{' '}
                   inside WhatsApp.
                 </p>
               </div>
@@ -2289,7 +2289,7 @@ export default function RulesView({
                             ? 'text-emerald-300'
                             : task.status === 'failed'
                               ? 'text-red-300'
-                              : 'text-[#6EF7D2]'
+                              : 'text-[#5FF7CE]'
                         }`}
                       >
                         {task.status}
@@ -2313,7 +2313,7 @@ export default function RulesView({
                         }}
                         className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border cursor-pointer ${
                           task.enabled
-                            ? 'bg-[#6EF7D2]/15 text-[#6EF7D2] border-[#6EF7D2]/40'
+                            ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
                             : 'bg-slate-800 text-slate-400 border-slate-700'
                         }`}
                       >
@@ -2344,7 +2344,7 @@ export default function RulesView({
       {/* Contact Selection / Import Modal */}
       {importModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4">
-          <div className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-[#0E1626] border border-slate-800 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-[#0B1220] border border-slate-800 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-white">Choose Contacts to Auto-Reply</h3>
@@ -2370,7 +2370,7 @@ export default function RulesView({
                   value={importSearch}
                   onChange={(e) => setImportSearch(e.target.value)}
                   placeholder="Search name or phone..."
-                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#080D18] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#6EF7D2]"
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-[#060A13] border border-slate-800 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-[#5FF7CE]"
                 />
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -2433,7 +2433,7 @@ export default function RulesView({
                                 return next;
                               });
                             }}
-                            className="w-4 h-4 accent-[#6EF7D2] rounded shrink-0"
+                            className="w-4 h-4 accent-[#5FF7CE] rounded shrink-0"
                           />
                           <div className="min-w-0">
                             <p className="text-sm font-medium text-white truncate">{c.name}</p>
@@ -2463,7 +2463,7 @@ export default function RulesView({
                 type="button"
                 disabled={importingSelected || selectedImportKeys.size === 0}
                 onClick={handleConfirmImport}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#6EF7D2] hover:bg-[#57e5bf] text-[#07131C] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] text-[#041418] text-xs font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {importingSelected
                   ? 'Importing...'
