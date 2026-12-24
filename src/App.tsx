@@ -10,8 +10,6 @@ import {
   Archive,
   Terminal,
   Cpu,
-  Copy,
-  Check,
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
@@ -172,8 +170,6 @@ export default function App() {
   const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [isAccessBlocked, setIsAccessBlocked] = useState(false);
-  const [uidCopied, setUidCopied] = useState(false);
   const [waStatus, setWaStatus] = useState<WhatsAppLinkStatus>(INITIAL_WA_STATUS);
   const [telemetry, setTelemetry] = useState<BotTelemetryStats | undefined>(undefined);
   const [uptimeFormatted, setUptimeFormatted] = useState<string>('0m');
@@ -201,7 +197,6 @@ export default function App() {
         setWaStatus(INITIAL_WA_STATUS);
         setTelemetry(undefined);
         setLoadError(null);
-        setIsAccessBlocked(false);
         setDataLoading(false);
       }
     });
@@ -216,7 +211,6 @@ export default function App() {
 
     setDataLoading(true);
     setLoadError(null);
-    setIsAccessBlocked(false);
     void testConnection();
 
     ensureUserDocuments(
@@ -279,7 +273,7 @@ export default function App() {
         for (const [threadId, thread] of Object.entries(threads)) {
           memory[thread.id || threadId] = thread.messages;
         }
-        const syncRes = await fetch('/api/sync-config', {
+        await fetch('/api/sync-config', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -291,14 +285,6 @@ export default function App() {
             memory,
           }),
         });
-        if (syncRes.status === 403) {
-          setIsAccessBlocked(true);
-          setLoadError(
-            `Backend access denied (403). Add your Account UID (${user.uid}) to ALLOWED_UIDS on Railway and redeploy.`
-          );
-        } else if (syncRes.ok) {
-          setIsAccessBlocked(false);
-        }
       } catch {
         // Non-fatal background sync
       }
@@ -326,16 +312,7 @@ export default function App() {
         ]);
       }
 
-      if (statusRes.status === 403 || dashRes?.status === 403) {
-        setIsAccessBlocked(true);
-        setLoadError(
-          `Backend access denied (403). Add your Account UID (${current.uid}) to ALLOWED_UIDS on Railway and redeploy.`
-        );
-        return;
-      }
-
       if (statusRes.ok) {
-        setIsAccessBlocked(false);
         const data = await readApiJson<
           WhatsAppLinkStatus & {
             events?: PendingWhatsAppEvent[];
@@ -987,38 +964,6 @@ export default function App() {
     [user, contacts, rules, getAuthHeaders]
   );
 
-  async function handleCopyUid() {
-    if (!user?.uid) return;
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(user.uid);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
-    if (!copied) {
-      try {
-        const input = document.createElement('textarea');
-        input.value = user.uid;
-        input.setAttribute('readonly', '');
-        input.style.position = 'fixed';
-        input.style.opacity = '0';
-        document.body.appendChild(input);
-        input.select();
-        copied = document.execCommand('copy');
-        document.body.removeChild(input);
-      } catch {
-        copied = false;
-      }
-    }
-    if (copied) {
-      setUidCopied(true);
-      setTimeout(() => setUidCopied(false), 2000);
-    }
-  }
-
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex items-center justify-center p-6">
@@ -1101,36 +1046,21 @@ export default function App() {
 
           <PWAInstallButton compact />
 
-          <div className="pt-2.5 border-t border-slate-800/70 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-slate-200 truncate">
-                  {user.displayName || 'Account'}
-                </p>
-                <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => signOut(auth)}
-                aria-label="Sign out"
-                title="Sign out"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+          <div className="pt-2.5 border-t border-slate-800/70 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-200 truncate">
+                {user.displayName || 'Account'}
+              </p>
+              <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
             </div>
             <button
               type="button"
-              onClick={() => void handleCopyUid()}
-              className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg bg-[#060A13] border border-slate-800/90 hover:border-[#5FF7CE]/35 text-[11px] font-mono text-slate-400 hover:text-slate-200 flex items-center justify-between gap-2 transition-colors cursor-pointer"
-              title="Copy your Account UID for Railway ALLOWED_UIDS"
+              onClick={() => signOut(auth)}
+              aria-label="Sign out"
+              title="Sign out"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors shrink-0 cursor-pointer"
             >
-              <span className="truncate">UID: {user.uid.slice(0, 12)}…</span>
-              {uidCopied ? (
-                <Check className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
-              ) : (
-                <Copy className="w-3.5 h-3.5 shrink-0" />
-              )}
+              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -1139,22 +1069,22 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Compact Sticky Top Bar */}
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[#05080F]/82 backdrop-blur-lg border-b border-slate-800/75 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="lg:hidden font-display text-sm sm:text-base font-bold text-[#5FF7CE] whitespace-nowrap shrink-0">
+        <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[#05080F]/82 backdrop-blur-lg border-b border-slate-800/75 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="lg:hidden font-display text-sm font-bold text-[#5FF7CE] whitespace-nowrap shrink-0">
               X-Corp AI
             </span>
             <span className="hidden lg:inline text-sm text-slate-400">Workspace</span>
             <span className="text-slate-600 shrink-0" aria-hidden="true">
               /
             </span>
-            <h1 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+            <h1 className="font-display text-sm sm:text-base font-semibold text-white whitespace-nowrap truncate">
               <span className="sm:hidden">{currentTabMeta.label}</span>
               <span className="hidden sm:inline">{currentTabMeta.desktopLabel}</span>
             </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div className="lg:hidden">
               <PWAInstallButton compact />
             </div>
@@ -1166,13 +1096,13 @@ export default function App() {
                   pauseUntil: null,
                 })
               }
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 config.automationEnabled
                   ? 'deck-primary-btn'
                   : 'bg-[#0B1220] text-slate-200 border border-slate-700/80 hover:bg-slate-800'
               }`}
             >
-              <Power className="w-3.5 h-3.5" />
+              <Power className="w-3.5 h-3.5 shrink-0" />
               <span>{config.automationEnabled ? 'Active' : 'Paused'}</span>
             </button>
             <button
@@ -1198,16 +1128,6 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {isAccessBlocked && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyUid()}
-                    className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    {uidCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{uidCopied ? 'Copied UID' : 'Copy UID'}</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
@@ -1326,8 +1246,6 @@ export default function App() {
                   config={config}
                   advancedConfig={advancedConfig}
                   waStatus={waStatus}
-                  accountUid={user.uid}
-                  accountEmail={user.email ?? ''}
                   onRequestPairingCode={handleRequestPairingCode}
                   onDisconnectWhatsApp={handleDisconnectWhatsApp}
                   onRefreshStatus={pollWhatsAppStatus}

@@ -10158,24 +10158,6 @@ function consumeRateLimit(key: string, limit: number): boolean {
   return true;
 }
 
-function getAllowedUids(): Set<string> {
-  const raw = process.env.ALLOWED_UIDS ?? '';
-  return new Set(
-    raw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-  );
-}
-
-function isUidAllowed(uid: string): boolean {
-  const allowed = getAllowedUids();
-  if (allowed.size === 0) {
-    return process.env.NODE_ENV !== 'production';
-  }
-  return allowed.has(uid);
-}
-
 const VALID_TONES = new Set<TonePreset>(['casual', 'professional', 'busy', 'concise', 'custom']);
 const VALID_BOT_MODES = new Set(['public', 'private']);
 const VALID_PERSONALITY_STYLES = new Set<PersonalityStyle>([
@@ -10889,10 +10871,6 @@ async function requireFirebaseAuth(
     uid = decoded.uid;
   } catch {
     res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
-    return null;
-  }
-  if (!isUidAllowed(uid)) {
-    res.status(403).json({ error: 'Access denied. Account is not in ALLOWED_UIDS.' });
     return null;
   }
   const isMutation = req.method !== 'GET' && req.method !== 'HEAD';

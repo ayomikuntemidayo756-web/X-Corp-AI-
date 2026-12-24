@@ -29,8 +29,6 @@ interface ConnectViewProps {
   config: BotConfig;
   advancedConfig: BotAdvancedConfig;
   waStatus: WhatsAppLinkStatus;
-  accountUid?: string;
-  accountEmail?: string;
   onRequestPairingCode: (phone: string) => Promise<void>;
   onDisconnectWhatsApp: () => Promise<void>;
   onRefreshStatus: () => Promise<void>;
@@ -49,8 +47,6 @@ export default function ConnectView({
   config,
   advancedConfig,
   waStatus,
-  accountUid = '',
-  accountEmail = '',
   onRequestPairingCode,
   onDisconnectWhatsApp,
   onRefreshStatus,
@@ -74,7 +70,6 @@ export default function ConnectView({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [copiedUid, setCopiedUid] = useState(false);
   const [rateLimitStats, setRateLimitStats] = useState<{ blockedRequests: number; activeBuckets: number } | null>(null);
 
   // WhatsApp Profile & Bot Settings
@@ -240,9 +235,11 @@ export default function ConnectView({
         </div>
 
         {(error || waStatus.errorMessage) && (
-          <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-800/70 flex items-start gap-2.5 text-xs text-red-200">
-            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <span>{error || waStatus.errorMessage}</span>
+          <div className="p-3.5 rounded-xl bg-rose-950/45 border border-rose-500/35 flex items-start gap-2.5 text-xs text-rose-100">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed break-words [overflow-wrap:anywhere]">
+              {error || waStatus.errorMessage}
+            </span>
           </div>
         )}
 
@@ -869,61 +866,6 @@ export default function ConnectView({
             </p>
           </div>
         </div>
-
-        {accountUid && (
-          <div className="pt-3 border-t border-slate-800/80 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-white">
-                  Account UID (use for Railway <span className="font-mono text-[#5FF7CE]">ALLOWED_UIDS</span>)
-                </p>
-                {accountEmail && (
-                  <p className="text-[11px] text-slate-400 truncate">{accountEmail}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  let ok = false;
-                  try {
-                    if (navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(accountUid);
-                      ok = true;
-                    }
-                  } catch {
-                    ok = false;
-                  }
-                  if (!ok) {
-                    try {
-                      const el = document.createElement('textarea');
-                      el.value = accountUid;
-                      el.setAttribute('readonly', '');
-                      el.style.position = 'fixed';
-                      el.style.opacity = '0';
-                      document.body.appendChild(el);
-                      el.select();
-                      ok = document.execCommand('copy');
-                      document.body.removeChild(el);
-                    } catch {
-                      ok = false;
-                    }
-                  }
-                  if (ok) {
-                    setCopiedUid(true);
-                    setTimeout(() => setCopiedUid(false), 2000);
-                  }
-                }}
-                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#5FF7CE]/12 hover:bg-[#5FF7CE]/20 border border-[#5FF7CE]/35 text-xs font-semibold text-[#5FF7CE] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                {copiedUid ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedUid ? 'Copied' : 'Copy UID'}</span>
-              </button>
-            </div>
-            <div className="px-3 py-2.5 rounded-xl bg-[#060A13] border border-slate-800 font-mono text-xs text-slate-200 select-all break-all">
-              {accountUid}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Footer Note */}
