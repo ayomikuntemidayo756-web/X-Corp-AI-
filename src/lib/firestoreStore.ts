@@ -94,6 +94,7 @@ export function createDefaultBotConfig(): BotConfig {
     responseLength: 'balanced',
     emojiLevel: 'balanced',
     replyDelayMs: 600,
+    unansweredReplyDelayMin: 5,
     aiModel: 'gemini-3.5-flash-lite',
     aiTemperature: 0.7,
     reactionsEnabled: true,
@@ -208,6 +209,7 @@ const ALLOWED_BOT_SETTINGS_KEYS = new Set([
   'responseLength',
   'emojiLevel',
   'replyDelayMs',
+  'unansweredReplyDelayMin',
   'aiModel',
   'aiTemperature',
   'reactionsEnabled',
@@ -406,6 +408,9 @@ function isValidExistingBotDoc(data: Record<string, unknown>, uid: string): bool
   }
   if ('emojiLevel' in data && !VALID_EMOJI_LEVELS.has(data.emojiLevel as EmojiLevel)) return false;
   if ('replyDelayMs' in data && !isIntInRange(data.replyDelayMs, 0, 15000)) return false;
+  if ('unansweredReplyDelayMin' in data && !isIntInRange(data.unansweredReplyDelayMin, 0, 60)) {
+    return false;
+  }
   if ('aiModel' in data && !VALID_AI_MODELS.has(data.aiModel as AiModelChoice)) return false;
   if (
     'aiTemperature' in data &&
@@ -568,6 +573,10 @@ function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<
   const replyDelayMs = Number.isFinite(rawDelay)
     ? Math.max(0, Math.min(15000, Math.round(rawDelay)))
     : 600;
+  const rawUnansweredDelay = Number(raw.unansweredReplyDelayMin);
+  const unansweredReplyDelayMin = Number.isFinite(rawUnansweredDelay)
+    ? Math.max(0, Math.min(60, Math.round(rawUnansweredDelay)))
+    : 5;
   const rawTz = Number(raw.quietHoursTimezoneOffset);
   const quietHoursTimezoneOffset = Number.isFinite(rawTz)
     ? Math.max(-12, Math.min(14, Math.round(rawTz)))
@@ -609,6 +618,7 @@ function sanitizeBotConfigPayload(uid: string, raw: Partial<BotConfig>): Record<
     responseLength,
     emojiLevel,
     replyDelayMs,
+    unansweredReplyDelayMin,
     aiModel,
     aiTemperature,
     reactionsEnabled: Boolean(raw.reactionsEnabled ?? true),

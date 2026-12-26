@@ -10,6 +10,7 @@ import {
   Archive,
   Terminal,
   Cpu,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
@@ -59,6 +60,7 @@ import type {
   WhatsAppGroupInfo,
   WhatsAppLinkStatus,
   WhatsAppStatusPrivacy,
+  AdminOverviewSnapshot,
 } from './types/bot';
 import AuthGate from './components/AuthGate';
 import HomeView from './components/HomeView';
@@ -67,9 +69,10 @@ import RulesView from './components/RulesView';
 import CommandsView, { type GifTestResult } from './components/CommandsView';
 import CapabilitiesView from './components/CapabilitiesView';
 import ConnectView from './components/ConnectView';
+import AdminView from './components/AdminView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
-type TabKey = 'home' | 'rules' | 'commands' | 'capabilities' | 'vault' | 'connect';
+type TabKey = 'home' | 'rules' | 'commands' | 'capabilities' | 'vault' | 'connect' | 'admin';
 
 const NAV_TABS: Array<{
   key: TabKey;
@@ -84,6 +87,13 @@ const NAV_TABS: Array<{
   { key: 'vault', label: 'Vault', desktopLabel: 'Recovery Vault', icon: Archive },
   { key: 'connect', label: 'Settings', desktopLabel: 'Settings & Link', icon: Link2 },
 ];
+
+const ADMIN_NAV_TAB = {
+  key: 'admin' as TabKey,
+  label: 'Admin',
+  desktopLabel: 'Admin Console',
+  icon: ShieldCheck,
+};
 
 const INITIAL_WA_STATUS: WhatsAppLinkStatus = {
   status: 'disconnected',
@@ -791,6 +801,55 @@ export default function App() {
     return data;
   }, [getAuthHeaders]);
 
+  const handleFetchAdminOverview = useCallback(async (): Promise<AdminOverviewSnapshot> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/admin/overview', { headers });
+    const data = await readApiJson<AdminOverviewSnapshot & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Admin access required.');
+    }
+    return data;
+  }, [getAuthHeaders]);
+
+  const handleTestSandboxReply = useCallback(
+    async (
+      message: string,
+      senderName = 'Test Contact'
+    ): Promise<{
+      reply: string;
+      engine: string;
+      latencyMs: number;
+      reason: string;
+      skipped?: boolean;
+    }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/reply', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contact: senderName, message }),
+      });
+      const data = await readApiJson<{
+        reply?: string;
+        engine?: string;
+        latencyMs?: number;
+        reason?: string;
+        skipped?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not generate a test reply.');
+      }
+      return {
+        reply: data.reply || '',
+        engine: data.engine || 'policy',
+        latencyMs: data.latencyMs || 0,
+        reason: data.reason || '',
+        skipped: Boolean(data.skipped),
+      };
+    },
+    [getAuthHeaders]
+  );
+
   const handleFetchSchedules = useCallback(async (): Promise<ScheduledTask[]> => {
     const headers = await getAuthHeaders();
     const res = await fetch('/api/bot/schedules', { headers });
@@ -976,7 +1035,10 @@ export default function App() {
     return <AuthGate />;
   }
 
-  const currentTabMeta = NAV_TABS.find((t) => t.key === activeTab) ?? NAV_TABS[0];
+  const isAdminUser = Boolean(telemetry?.quota?.isAdmin || waStatus.telemetry?.quota?.isAdmin);
+  const visibleNavTabs = isAdminUser ? [...NAV_TABS, ADMIN_NAV_TAB] : NAV_TABS;
+  const effectiveTab: TabKey = activeTab === 'admin' && !isAdminUser ? 'home' : activeTab;
+  const currentTabMeta = visibleNavTabs.find((t) => t.key === effectiveTab) ?? NAV_TABS[0];
 
   return (
     <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex flex-col lg:flex-row min-w-0 overflow-x-hidden">
@@ -1001,9 +1063,9 @@ export default function App() {
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto">
-          {NAV_TABS.map((item) => {
+          {visibleNavTabs.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.key;
+            const active = effectiveTab === item.key;
             return (
               <button
                 key={item.key}
@@ -1154,7 +1216,7 @@ export default function App() {
             </div>
           ) : (
             <>
-              {activeTab === 'home' && (
+              {effectiveTab === 'home' && (
                 <HomeView
                   config={config}
                   contacts={contacts}
@@ -1178,6 +1240,7 @@ export default function App() {
                   onSaveStatusPrivacy={handleSaveStatusPrivacy}
                   onFetchGroups={handleFetchWhatsAppGroups}
                   onSendGroupReply={handleSendGroupReply}
+                  onTestReply={handleTestSandboxReply}
                 />
               )}
               {activeTab === 'rules' && (
@@ -1256,6 +1319,9 @@ export default function App() {
                   onFetchAnalytics={handleFetchAnalytics}
                 />
               )}
+              {effectiveTab === 'admin' && isAdminUser && (
+                <AdminView onFetchOverview={handleFetchAdminOverview} />
+              )}
             </>
           )}
         </main>
@@ -1264,11 +1330,13 @@ export default function App() {
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Primary mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#080D18]/95 backdrop-blur-lg border-t border-slate-800/85 grid grid-cols-6 items-center px-1"
+        className={`lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#080D18]/95 backdrop-blur-lg border-t border-slate-800/85 grid ${
+          isAdminUser ? 'grid-cols-7' : 'grid-cols-6'
+        } items-center px-1`}
       >
-        {NAV_TABS.map((tab) => {
+        {visibleNavTabs.map((tab) => {
           const Icon = tab.icon;
-          const active = activeTab === tab.key;
+          const active = effectiveTab === tab.key;
           return (
             <button
               key={tab.key}

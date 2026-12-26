@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Power,
   ChevronRight,
+  ChevronDown,
   CheckCircle2,
   Sparkles,
   Link2,
@@ -67,6 +68,16 @@ interface HomeViewProps {
   onSaveStatusPrivacy: (privacy: WhatsAppStatusPrivacy) => Promise<void>;
   onFetchGroups: () => Promise<WhatsAppGroupInfo[]>;
   onSendGroupReply: (payload: SendGroupReplyPayload) => Promise<{ summary: string }>;
+  onTestReply?: (
+    message: string,
+    senderName?: string
+  ) => Promise<{
+    reply: string;
+    engine: string;
+    latencyMs: number;
+    reason: string;
+    skipped?: boolean;
+  }>;
 }
 
 const QUICK_PERSONALITIES: Array<{ value: PersonalityStyle; label: string; desc: string }> = [
@@ -163,6 +174,7 @@ export default function HomeView({
   onSaveStatusPrivacy,
   onFetchGroups,
   onSendGroupReply,
+  onTestReply,
 }: HomeViewProps) {
   const repliedLogs = logs.filter((l) => l.status === 'replied');
   const activeContacts = contacts.filter((c) => c.enabled && !c.blocked);
@@ -189,6 +201,60 @@ export default function HomeView({
   const [clearingLogs, setClearingLogs] = useState(false);
   const [togglingCalls, setTogglingCalls] = useState(false);
   const callsBlocked = isCallsBlocked ?? Boolean(advancedConfig?.capabilityToggles?.antiCall);
+
+  // Mobile-first collapsible sections (collapsed by default on mobile to simplify top-level layout, expanded on desktop)
+  const [showQuickToggles, setShowQuickToggles] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [showPersonalityPanel, setShowPersonalityPanel] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [showStatusPanel, setShowStatusPanel] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [showGroupPanel, setShowGroupPanel] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [showSandboxPanel, setShowSandboxPanel] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 || waStatus.status !== 'connected' : true
+  );
+
+  // Live AI Test Sandbox state
+  const sandboxRef = useRef<HTMLFormElement | null>(null);
+  const [sandboxPrompt, setSandboxPrompt] = useState('Who created you and how can you help me?');
+  const [sandboxLoading, setSandboxLoading] = useState(false);
+  const [sandboxTested, setSandboxTested] = useState(false);
+  const [sandboxResult, setSandboxResult] = useState<{
+    reply: string;
+    engine: string;
+    latencyMs: number;
+    reason: string;
+    skipped?: boolean;
+  } | null>(null);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
+
+  async function handleSandboxSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onTestReply || !sandboxPrompt.trim()) return;
+    setSandboxLoading(true);
+    setSandboxError(null);
+    try {
+      const res = await onTestReply(sandboxPrompt.trim(), 'Sandbox Tester');
+      setSandboxResult(res);
+      setSandboxTested(true);
+    } catch (err) {
+      setSandboxError(err instanceof Error ? err.message : 'Unable to run test reply.');
+    } finally {
+      setSandboxLoading(false);
+    }
+  }
+
+  const quota = telemetry?.quota;
+  const aiHealth = telemetry?.aiHealth;
+  const quotaPct =
+    quota && !quota.isAdmin && quota.limitToday > 0
+      ? Math.min(100, Math.round((quota.usedToday / quota.limitToday) * 100))
+      : 0;
 
   // Status uploader state
   const [statusMode, setStatusMode] = useState<'media' | 'text'>('media');
@@ -445,31 +511,78 @@ export default function HomeView({
 
   return (
     <div className="space-y-6 min-w-0">
-      {/* Guided Setup Strip when WhatsApp isn't linked yet */}
+      {/* 3-Step Setup Guide when WhatsApp isn't linked yet */}
       {!isLinked && (
-        <div className="deck-panel-accent rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
-          <div className="space-y-1.5 min-w-0">
-            <p className="text-xs font-semibold text-[#5FF7CE]">Ready to Connect</p>
-            <h2 className="font-display text-lg font-bold text-white">
-              {waStatus.status === 'pairing'
-                ? `Enter pairing code ${waStatus.pairingCode} in WhatsApp`
-                : waStatus.status === 'connecting'
-                  ? 'Finishing WhatsApp link connection...'
-                  : 'Link your WhatsApp number to start auto-replying'}
-            </h2>
-            <p className="text-xs text-slate-300 leading-relaxed max-w-xl">
-              Enter your WhatsApp phone number to generate an 8-character Linked Device code and activate automation, GIF reactions, and games.
-            </p>
+        <div className="deck-panel-accent rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <p className="text-xs font-semibold text-[#5FF7CE]">Quick Start · 3 Steps</p>
+              <h2 className="font-display text-lg font-bold text-white">
+                {waStatus.status === 'pairing'
+                  ? `Enter pairing code ${waStatus.pairingCode} in WhatsApp`
+                  : waStatus.status === 'connecting'
+                    ? 'Finishing WhatsApp link connection...'
+                    : 'Get your WhatsApp AI assistant live in minutes'}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('connect')}
+              className="min-h-[42px] px-4 py-2 rounded-xl deck-primary-btn font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Link2 className="w-4 h-4" />
+              <span>{waStatus.status === 'pairing' ? 'View Pairing Code' : 'Link WhatsApp Now'}</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onNavigate('connect')}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl deck-primary-btn font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Link2 className="w-4 h-4" />
-            <span>{waStatus.status === 'pairing' ? 'View Pairing Code' : 'Link WhatsApp Now'}</span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#5FF7CE]/15">
+            <button
+              type="button"
+              onClick={() => onNavigate('connect')}
+              className="rounded-xl bg-[#060A13]/85 border border-slate-800 hover:border-[#5FF7CE]/40 p-3 text-left transition-colors cursor-pointer"
+            >
+              <p className="text-[11px] font-mono text-[#5FF7CE]">Step 1</p>
+              <p className="text-xs font-semibold text-white mt-0.5">Link WhatsApp</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {waStatus.status === 'pairing'
+                  ? 'Pairing code ready'
+                  : 'Generate 8-character code'}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowPersonalityPanel(true);
+                onNavigate('rules');
+              }}
+              className="rounded-xl bg-[#060A13]/85 border border-slate-800 hover:border-[#5FF7CE]/40 p-3 text-left transition-colors cursor-pointer"
+            >
+              <p className="text-[11px] font-mono text-[#5FF7CE]">Step 2</p>
+              <p className="text-xs font-semibold text-white mt-0.5">Pick Personality</p>
+              <p className="text-[11px] text-slate-400 mt-0.5 capitalize">
+                {currentPersonality.replace(/_/g, ' ')} · {botMode}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowSandboxPanel(true);
+                sandboxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
+              className="rounded-xl bg-[#060A13]/85 border border-slate-800 hover:border-[#5FF7CE]/40 p-3 text-left transition-colors cursor-pointer"
+            >
+              <p className="text-[11px] font-mono text-[#5FF7CE] flex items-center justify-between">
+                <span>Step 3</span>
+                {sandboxTested && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
+              </p>
+              <p className="text-xs font-semibold text-white mt-0.5">Test Your Bot</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {sandboxTested ? 'Sandbox reply verified' : 'Try a live message below'}
+              </p>
+            </button>
+          </div>
         </div>
       )}
 
@@ -716,6 +829,47 @@ export default function HomeView({
               </p>
             </div>
           </div>
+
+          {/* Daily AI Quota & Smart Fallback Summary */}
+          {quota && (
+            <div className="pt-3 border-t border-slate-800/80 space-y-2 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-300 font-medium">
+                  Daily AI Quota
+                  {quota.isAdmin ? (
+                    <span className="ml-2 text-[#5FF7CE] font-semibold">Admin · Unlimited</span>
+                  ) : (
+                    <span className="ml-2 text-slate-400 font-mono tabular-nums">
+                      {quota.usedToday}/{quota.limitToday} text · {quota.mediaUsedToday}/{quota.mediaLimitToday} media
+                    </span>
+                  )}
+                </span>
+                {aiHealth?.quotaPressureActive ? (
+                  <span className="text-[11px] font-medium text-amber-300">
+                    Concise fallback active
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-slate-400">
+                    Resets {quota.resetsAtUtc.slice(11, 16)} UTC
+                  </span>
+                )}
+              </div>
+              {!quota.isAdmin && (
+                <div className="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      quota.quotaExhausted
+                        ? 'bg-rose-400'
+                        : quotaPct >= 80
+                          ? 'bg-amber-400'
+                          : 'bg-[#5FF7CE]'
+                    }`}
+                    style={{ width: `${Math.max(quota.usedToday > 0 ? 3 : 0, quotaPct)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Linked Device, Status & Feature Quick Toggles */}
@@ -755,6 +909,19 @@ export default function HomeView({
           </div>
 
           <div className="space-y-2 pt-3 border-t border-slate-800/80 min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowQuickToggles((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer lg:hidden pb-1"
+            >
+              <span>Quick Device Toggles</span>
+              <ChevronDown
+                className={`w-4 h-4 text-[#5FF7CE] transition-transform ${
+                  showQuickToggles ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            <div className={`space-y-2 ${showQuickToggles ? 'block' : 'hidden lg:block'}`}>
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
                 <MessageSquare className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
@@ -786,6 +953,28 @@ export default function HomeView({
                   Groups {config.autoReplyGroups ? 'On' : 'Off'}
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-300 inline-flex items-center gap-2 min-w-0 truncate">
+                <Clock className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
+                <span className="truncate">Unanswered DM Delay</span>
+              </span>
+              <select
+                aria-label="Unanswered DM reply delay"
+                value={config.unansweredReplyDelayMin ?? 5}
+                onChange={(e) =>
+                  onUpdateConfig({ unansweredReplyDelayMin: Number(e.target.value) })
+                }
+                className="min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#060A13] text-slate-100 border border-slate-700 focus:border-[#5FF7CE]/60 focus:outline-none cursor-pointer shrink-0"
+              >
+                <option value={0}>Instant</option>
+                <option value={1}>1 min</option>
+                <option value={2}>2 min</option>
+                <option value={5}>5 min</option>
+                <option value={10}>10 min</option>
+                <option value={15}>15 min</option>
+              </select>
             </div>
 
             <div className="flex items-center justify-between gap-3">
@@ -962,6 +1151,7 @@ export default function HomeView({
                 <ChevronRight className="w-3.5 h-3.5 text-[#5FF7CE] shrink-0" />
               </button>
             </div>
+            </div>
           </div>
         </div>
       </div>
@@ -969,20 +1159,36 @@ export default function HomeView({
       {/* Quick Personality Mode Selector */}
       <div className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowPersonalityPanel((prev) => !prev)}
+            className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+          >
             <Sparkles className="w-4 h-4 text-[#5FF7CE] shrink-0" />
             <h3 className="text-sm font-semibold text-slate-100">Quick AI Personality Mode</h3>
-          </div>
+            <span className="text-xs text-slate-400 capitalize hidden sm:inline">
+              · {currentPersonality.replace(/_/g, ' ')}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                showPersonalityPanel ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('rules')}
             className="text-xs font-medium text-[#5FF7CE] hover:underline whitespace-nowrap cursor-pointer"
           >
-            Open Full Automation &amp; Personality Studio
+            Open Full Studio
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+        <div
+          className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 ${
+            showPersonalityPanel ? '' : 'hidden'
+          }`}
+        >
           {QUICK_PERSONALITIES.map((mode) => {
             const active = currentPersonality === mode.value;
             return (
@@ -1018,11 +1224,20 @@ export default function HomeView({
           className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowStatusPanel((prev) => !prev)}
+              className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+            >
               <Upload className="w-4 h-4 text-[#5FF7CE] shrink-0" />
               <h3 className="text-sm font-semibold text-slate-100">Upload to WhatsApp Status</h3>
-            </div>
-            <div className="inline-flex rounded-xl bg-[#060A13] border border-slate-800 p-1">
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                  showStatusPanel ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            <div className={`inline-flex rounded-xl bg-[#060A13] border border-slate-800 p-1 ${showStatusPanel ? '' : 'hidden'}`}>
               <button
                 type="button"
                 onClick={() => {
@@ -1056,6 +1271,7 @@ export default function HomeView({
             </div>
           </div>
 
+          <div className={showStatusPanel ? 'space-y-4' : 'hidden'}>
           {statusMode === 'media' ? (
             <div className="space-y-3">
               <input
@@ -1253,6 +1469,7 @@ export default function HomeView({
                   : 'Upload to WhatsApp Status'}
             </span>
           </button>
+          </div>
         </form>
 
         {/* Exact Group Chat Reply Panel */}
@@ -1261,21 +1478,31 @@ export default function HomeView({
           className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowGroupPanel((prev) => !prev)}
+              className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+            >
               <Users className="w-4 h-4 text-[#5FF7CE] shrink-0" />
               <h3 className="text-sm font-semibold text-slate-100">Reply in Group Chat</h3>
-            </div>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                  showGroupPanel ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
             <button
               type="button"
               disabled={!isLinked || groupsLoading}
               onClick={() => void loadGroups()}
-              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#060A13] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg bg-[#060A13] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer ${showGroupPanel ? '' : 'hidden'}`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${groupsLoading ? 'animate-spin' : ''}`} />
               <span>{groupsLoading ? 'Loading...' : 'Refresh Groups'}</span>
             </button>
           </div>
 
+          <div className={showGroupPanel ? 'space-y-4' : 'hidden'}>
           <div className="space-y-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Select WhatsApp group</label>
@@ -1384,8 +1611,81 @@ export default function HomeView({
                   : 'Send Exact Reply'}
             </span>
           </button>
+          </div>
         </form>
       </div>
+
+      {/* Live AI Test Sandbox */}
+      {onTestReply && (
+        <form
+          ref={sandboxRef}
+          onSubmit={handleSandboxSubmit}
+          className="deck-panel rounded-2xl p-4 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSandboxPanel((prev) => !prev)}
+              className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4 text-[#5FF7CE] shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-100">AI Test Sandbox</h3>
+              <span className="text-xs text-slate-400 hidden sm:inline">
+                · Preview live replies before auto-replying
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                  showSandboxPanel ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {sandboxResult && (
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {sandboxResult.engine} · {sandboxResult.latencyMs} ms
+              </span>
+            )}
+          </div>
+
+          <div className={showSandboxPanel ? 'space-y-3' : 'hidden'}>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={sandboxPrompt}
+                onChange={(e) => setSandboxPrompt(e.target.value)}
+                placeholder="Type a sample incoming WhatsApp message..."
+                className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-[#060A13] border border-slate-800 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#5FF7CE]/60"
+              />
+              <button
+                type="submit"
+                disabled={sandboxLoading || !sandboxPrompt.trim()}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#5FF7CE] hover:bg-[#47E4BA] disabled:bg-slate-800 disabled:text-slate-500 text-[#041418] font-semibold text-sm inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+              >
+                <Send className="w-4 h-4" />
+                <span>{sandboxLoading ? 'Testing...' : 'Test Reply'}</span>
+              </button>
+            </div>
+
+            {sandboxError && (
+              <div className="rounded-xl bg-rose-950/35 border border-rose-500/35 p-3 text-xs text-rose-100">
+                {formatDisplayErrorMessage(sandboxError)}
+              </div>
+            )}
+
+            {sandboxResult && (
+              <div className="rounded-xl bg-[#060A13] border border-slate-800 p-3.5 space-y-1.5">
+                <p className="text-xs text-slate-100 leading-relaxed whitespace-pre-wrap">
+                  {sandboxResult.reply || 'No reply generated (message was skipped by your current policy).'}
+                </p>
+                {sandboxResult.reason && (
+                  <p className="text-[11px] text-slate-400">
+                    {sandboxResult.reason}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </form>
+      )}
 
       {/* Live Automation & Message Logs */}
       <div className="deck-panel rounded-2xl overflow-hidden min-w-0">

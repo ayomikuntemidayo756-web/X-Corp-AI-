@@ -54,7 +54,7 @@ service cloud.firestore {
           'forwardRecoveredToSelf', 'autoSaveMedia', 'autoViewStatus',
           'autoReactStatus', 'statusReactEmoji',
           'pauseUntil', 'personalityStyle', 'responseLength', 'emojiLevel',
-          'replyDelayMs', 'aiModel', 'aiTemperature', 'reactionsEnabled',
+          'replyDelayMs', 'unansweredReplyDelayMin', 'aiModel', 'aiTemperature', 'reactionsEnabled',
           'reactionPrefix', 'gifProvider',
           'defaultLanguage', 'voiceAutoTranscribe', 'voiceAutoReplyTts', 'ttsLanguage', 'ttsVoice',
           'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'quietHoursTimezoneOffset',
@@ -92,6 +92,7 @@ service cloud.firestore {
         && (!('responseLength' in data) || data.responseLength in ['short', 'balanced', 'detailed'])
         && (!('emojiLevel' in data) || data.emojiLevel in ['minimal', 'balanced', 'rich'])
         && (!('replyDelayMs' in data) || (data.replyDelayMs is int && data.replyDelayMs >= 0 && data.replyDelayMs <= 15000))
+        && (!('unansweredReplyDelayMin' in data) || (data.unansweredReplyDelayMin is int && data.unansweredReplyDelayMin >= 0 && data.unansweredReplyDelayMin <= 60))
         && (!('aiModel' in data) || data.aiModel in ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-4-hydrogen'])
         && (!('aiTemperature' in data) || ((data.aiTemperature is number) && data.aiTemperature >= 0 && data.aiTemperature <= 1))
         && (!('reactionsEnabled' in data) || data.reactionsEnabled is bool)
@@ -323,7 +324,7 @@ service cloud.firestore {
                 'antiDeleteEnabled', 'antiViewOnceEnabled', 'forwardRecoveredToSelf',
                 'autoSaveMedia', 'autoViewStatus', 'autoReactStatus', 'statusReactEmoji',
                 'pauseUntil', 'personalityStyle', 'responseLength', 'emojiLevel',
-                'replyDelayMs', 'aiModel', 'aiTemperature', 'reactionsEnabled',
+                'replyDelayMs', 'unansweredReplyDelayMin', 'aiModel', 'aiTemperature', 'reactionsEnabled',
                 'reactionPrefix', 'gifProvider',
                 'defaultLanguage', 'voiceAutoTranscribe', 'voiceAutoReplyTts', 'ttsLanguage', 'ttsVoice',
                 'quietHoursEnabled', 'quietHoursStart', 'quietHoursEnd', 'quietHoursTimezoneOffset',

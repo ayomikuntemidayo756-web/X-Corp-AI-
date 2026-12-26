@@ -96,6 +96,7 @@ export interface BotConfig {
   responseLength?: ResponseLength;
   emojiLevel?: EmojiLevel;
   replyDelayMs?: number;
+  unansweredReplyDelayMin?: number;
   aiModel?: AiModelChoice;
   aiTemperature?: number;
   reactionsEnabled?: boolean;
@@ -218,6 +219,32 @@ export interface ErrorNotificationItem {
   message: string;
 }
 
+export interface BotQuotaSnapshot {
+  usedToday: number;
+  limitToday: number;
+  mediaUsedToday: number;
+  mediaLimitToday: number;
+  resetsAtUtc: string;
+  isAdmin: boolean;
+  quotaExhausted: boolean;
+}
+
+export interface AiModelHealthEntry {
+  model: string;
+  status: 'healthy' | 'cooldown';
+  cooldownSecondsRemaining: number;
+  consecutiveFailures: number;
+  totalSuccesses: number;
+  totalFailures: number;
+  lastError?: string;
+}
+
+export interface AiModelHealthSnapshot {
+  primaryModel: string;
+  quotaPressureActive: boolean;
+  models: AiModelHealthEntry[];
+}
+
 export interface BotTelemetryStats {
   totalMessagesReceived: number;
   totalMessagesAnswered: number;
@@ -232,6 +259,8 @@ export interface BotTelemetryStats {
     tenor: boolean;
     giphy: boolean;
   };
+  quota?: BotQuotaSnapshot;
+  aiHealth?: AiModelHealthSnapshot;
 }
 
 export type CapabilityClassification =
@@ -371,4 +400,26 @@ export interface AnalyticsSnapshot {
     blockedRequests: number;
     activeBuckets: number;
   };
+}
+
+export interface AdminAccountSummary {
+  uidPrefix: string;
+  maskedEmail: string | null;
+  status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';
+  isAdmin: boolean;
+  usedToday: number;
+  mediaUsedToday: number;
+  totalAnswered: number;
+}
+
+export interface AdminOverviewSnapshot {
+  uptimeSeconds: number;
+  totalAccountsLoaded: number;
+  connectedSessions: number;
+  maxSessions?: number;
+  dailyAiLimit: number;
+  dailyMediaLimit: number;
+  totalBlockedRequests: number;
+  aiHealth: AiModelHealthSnapshot;
+  accounts: AdminAccountSummary[];
 }

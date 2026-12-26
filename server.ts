@@ -77,6 +77,43 @@ import {
   tryHandlePendingCallConfirmation,
 } from './server/callsAndCapabilities.ts';
 import { extractDocumentContent } from './server/docExtractor.ts';
+import {
+  PRIMARY_GEMINI_MODEL,
+  SECONDARY_GEMINI_MODEL,
+  TERTIARY_GEMINI_MODEL,
+  defaultAiHealthTracker,
+  formatReadableAiError,
+  isTransientGeminiError,
+  resolveModelThinkingLevel,
+} from './server/aiHealth.ts';
+import {
+  buildQuotaSnapshot as buildQuotaSnapshotFromState,
+  clampDailyLimit,
+  consumeDailyAiQuota as consumeDailyAiQuotaFromState,
+  ensureDailyAiUsageCurrent,
+  getUtcDateKey,
+  isAdminEmail as checkAdminEmail,
+  isAdminPhone as checkAdminPhone,
+  parseAdminEmails,
+  parseAdminPhones,
+} from './server/quota.ts';
+import { buildConversationContextBlock, filterCleanMemoryTurns } from './server/memory.ts';
+import {
+  DEFAULT_UNANSWERED_REPLY_DELAY_MIN,
+  ReplyDelayScheduler,
+  clampUnansweredReplyDelayMin,
+  shouldDelayDirectMessage,
+} from './server/replyDelay.ts';
+import { canStartNewSession, clampMaxSessions } from './server/sessionCap.ts';
+import {
+  BOT_CONFIG_INT_RULES,
+  isPlainObject,
+  isValidInt,
+  isValidNumber,
+  isValidString,
+  validateIntRules,
+  type ValidationResult,
+} from './server/validators.ts';
 
 const SERVER_STARTED_AT = Date.now();
 
@@ -126,64 +163,47 @@ const ai = new GoogleGenAI({
 
 const baileyLogger = pino({ level: 'error' });
 
-const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
-const SECONDARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-const TERTIARY_GEMINI_MODEL = 'gemini-3.5-flash';
+const ADMIN_EMAILS = parseAdminEmails(process.env.ADMIN_EMAILS);
+const ADMIN_PHONES = parseAdminPhones(process.env.ADMIN_PHONES);
+const DAILY_AI_LIMIT = clampDailyLimit(process.env.DAILY_AI_LIMIT, 150, 10, 10000);
+const DAILY_MEDIA_LIMIT = clampDailyLimit(process.env.DAILY_MEDIA_LIMIT, 30, 5, 5000);
+const DAILY_LIMITS = { text: DAILY_AI_LIMIT, media: DAILY_MEDIA_LIMIT };
+const MAX_CONCURRENT_SESSIONS = clampMaxSessions(process.env.MAX_CONCURRENT_SESSIONS);
 
-function isTransientGeminiError(err: unknown): boolean {
-  if (!err) return false;
-  const msg = err instanceof Error ? err.message : String(err);
-  return (
-    msg.includes('503') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('high demand') ||
-    msg.includes('429') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('quota') ||
-    msg.includes('rate limit') ||
-    msg.includes('ECONNRESET') ||
-    msg.includes('ETIMEDOUT') ||
-    msg.includes('fetch failed') ||
-    msg.includes('socket hang up') ||
-    msg.includes('network timeout') ||
-    msg.includes('AbortError') ||
-    msg.includes('aborted')
-  );
+function isAdminEmail(email: string | undefined | null, emailVerified: boolean | undefined): boolean {
+  return checkAdminEmail(email, emailVerified, ADMIN_EMAILS);
 }
 
-function formatReadableAiError(raw: unknown): string {
-  if (!raw) return 'Unknown error';
-  const rawStr = raw instanceof Error ? raw.message : String(raw);
+function isAdminWhatsAppPhone(phoneOrJid: string | undefined | null): boolean {
+  return checkAdminPhone(phoneOrJid, ADMIN_PHONES);
+}
 
-  let extracted = rawStr;
-  try {
-    const jsonMatch = rawStr.match(/\{[\s\S]*"message"\s*:\s*"([^"]+)"[\s\S]*\}/);
-    if (jsonMatch && jsonMatch[1]) {
-      extracted = jsonMatch[1];
-    } else {
-      const parsed = JSON.parse(rawStr);
-      if (parsed?.error?.message) extracted = parsed.error.message;
-    }
-  } catch {
-    // not JSON
-  }
+function cancelPendingContactReply(runtime: UserBotRuntime, ...keys: Array<string | undefined | null>): void {
+  runtime.replyDelayScheduler.cancel(...keys);
+}
 
-  if (rawStr.includes('503') || rawStr.includes('high demand') || rawStr.includes('UNAVAILABLE')) {
-    return 'Google AI servers experiencing high traffic; automatic failover engaged.';
-  }
-  if (rawStr.includes('429') || rawStr.includes('RESOURCE_EXHAUSTED')) {
-    return 'Google AI quota rate limit reached; retrying with backoff.';
-  }
-  if (
-    rawStr.includes('ECONNRESET') ||
-    rawStr.includes('ETIMEDOUT') ||
-    rawStr.includes('fetch failed') ||
-    rawStr.includes('network timeout') ||
-    rawStr.includes('aborted')
-  ) {
-    return 'Network timeout reaching Google AI servers; retried.';
-  }
-  return extracted.slice(0, 200);
+function clearAllPendingContactReplies(runtime: UserBotRuntime): void {
+  runtime.replyDelayScheduler.clearAll();
+}
+
+function recordModelOutcome(model: string, ok: boolean, errMsg?: string): void {
+  defaultAiHealthTracker.recordOutcome(model, ok, errMsg);
+}
+
+function isQuotaPressureActive(): boolean {
+  return defaultAiHealthTracker.isQuotaPressureActive();
+}
+
+function orderModelsByHealth(chain: string[]): string[] {
+  return defaultAiHealthTracker.orderModelsByHealth(chain);
+}
+
+function getModelHealth(model: string) {
+  return defaultAiHealthTracker.getRecord(model);
+}
+
+function buildAiHealthSnapshot() {
+  return defaultAiHealthTracker.getSnapshot();
 }
 
 const BOT_CREATOR_NAME = 'Temidayo Ayomide Odunayo';
@@ -230,20 +250,6 @@ interface GeminiResilientResult {
   summary: string;
 }
 
-function resolveModelThinkingLevel(model: string, requested?: ThinkingLevel, isFallback = false): ThinkingLevel {
-  if (model === 'gemini-4-hydrogen') {
-    if (!requested || requested === ThinkingLevel.MINIMAL) {
-      return isFallback ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
-    }
-    return requested;
-  }
-  if (model === 'gemini-3.5-flash' && isFallback) {
-    // Keep tertiary fallback snappy under tight WhatsApp timeouts
-    return requested === ThinkingLevel.HIGH ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
-  }
-  return requested ?? ThinkingLevel.LOW;
-}
-
 async function callGeminiWithResilience(
   options: GeminiResilientRequest
 ): Promise<GeminiResilientResult> {
@@ -265,7 +271,11 @@ async function callGeminiWithResilience(
     }
   }
 
-  const baseMaxRetries = options.maxRetriesPerModel ?? 2;
+  modelChain = orderModelsByHealth(modelChain);
+  const pressureAtStart = isQuotaPressureActive();
+  const baseMaxRetries = pressureAtStart
+    ? Math.min(options.maxRetriesPerModel ?? 2, 1)
+    : (options.maxRetriesPerModel ?? 2);
   const baseTimeoutMs = options.timeoutMs ?? 25000;
   const startMs = Date.now();
 
@@ -274,14 +284,27 @@ async function callGeminiWithResilience(
 
   for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
     const currentModel = modelChain[mIdx];
-    const isFallback = mIdx > 0;
-    const maxRetries = mIdx >= 2 ? Math.min(baseMaxRetries, 0) : baseMaxRetries;
-    const attemptTimeoutMs = currentModel === 'gemini-3.5-flash' ? Math.min(baseTimeoutMs, 15000) : baseTimeoutMs;
+    const isFallback = mIdx > 0 || currentModel !== primary;
+    const pressureNow = pressureAtStart || isQuotaPressureActive() || isFallback;
+    const rec = getModelHealth(currentModel);
+    const inCooldown = rec.cooldownUntil > Date.now();
+    const maxRetries =
+      mIdx >= 2 || inCooldown
+        ? 0
+        : isFallback
+          ? Math.min(baseMaxRetries, 1)
+          : baseMaxRetries;
+    const attemptTimeoutMs =
+      currentModel === 'gemini-3.5-flash'
+        ? Math.min(baseTimeoutMs, 15000)
+        : pressureNow
+          ? Math.min(baseTimeoutMs, 18000)
+          : baseTimeoutMs;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         totalRetries++;
-        const backoffMs = Math.min(2500, 300 * Math.pow(2, attempt - 1) + Math.random() * 200);
+        const backoffMs = Math.min(2200, 300 * Math.pow(2, attempt - 1) + Math.random() * 180);
         await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
 
@@ -290,11 +313,19 @@ async function callGeminiWithResilience(
           abortSignal: AbortSignal.timeout(attemptTimeoutMs),
         };
         if (options.systemInstruction) {
-          config.systemInstruction = options.systemInstruction;
+          config.systemInstruction =
+            isFallback && pressureNow
+              ? `${options.systemInstruction}\n\n[CONCISE FALLBACK MODE]: Free-tier traffic is currently elevated. Reply directly, accurately, and concisely in 1-3 short sentences (keep exact facts/numbers intact).`
+              : options.systemInstruction;
         }
 
         config.thinkingConfig = {
-          thinkingLevel: resolveModelThinkingLevel(currentModel, options.thinkingLevel, isFallback),
+          thinkingLevel: resolveModelThinkingLevel(
+            currentModel,
+            options.thinkingLevel,
+            isFallback,
+            pressureNow
+          ),
         };
 
         if (currentModel !== 'gemini-4-hydrogen' && typeof options.temperature === 'number') {
@@ -311,10 +342,11 @@ async function callGeminiWithResilience(
           config,
         });
 
+        recordModelOutcome(currentModel, true);
         const text = (resp.text ?? '').trim();
         const latencyMs = Date.now() - startMs;
         const summary = isFallback
-          ? `Fallback to ${currentModel} (retries: ${totalRetries}, latency: ${latencyMs}ms)`
+          ? `Fallback to ${currentModel}${pressureNow ? ' [concise]' : ''} (retries: ${totalRetries}, latency: ${latencyMs}ms)`
           : `Primary ${currentModel}${totalRetries > 0 ? ` (retries: ${totalRetries})` : ''} (${latencyMs}ms)`;
 
         if (isFallback || totalRetries > 0) {
@@ -339,6 +371,7 @@ async function callGeminiWithResilience(
       } catch (err) {
         lastError = err;
         const errMsg = err instanceof Error ? err.message : String(err);
+        recordModelOutcome(currentModel, false, errMsg);
         console.warn(
           `[Gemini:${options.contextTag || 'ai'}] Model ${currentModel} attempt ${attempt} failed:`,
           errMsg.slice(0, 140)
@@ -351,8 +384,13 @@ async function callGeminiWithResilience(
           details: errMsg.slice(0, 220),
         });
 
-        if (hasTools && options.fastFailOnToolError && (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED'))) {
+        const isRateLimitNow = errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED');
+        if (hasTools && options.fastFailOnToolError && isRateLimitNow) {
           mIdx = modelChain.length;
+          break;
+        }
+        // Fail straight over to the next healthy model on 429 instead of retrying the rate-limited model
+        if (isRateLimitNow && mIdx < modelChain.length - 1) {
           break;
         }
 
@@ -820,6 +858,14 @@ interface UserBotRuntime {
   >;
   processedMessageIds: Map<string, number>;
   greetedChats: Map<string, number>;
+  replyDelayScheduler: ReplyDelayScheduler;
+  accountEmail: string | null;
+  isAdminAccount: boolean;
+  dailyAiUsage: {
+    date: string;
+    count: number;
+    mediaCount: number;
+  };
 }
 
 const userRuntimes = new Map<string, UserBotRuntime>();
@@ -859,6 +905,7 @@ function defaultRuntimeConfig(): BotConfig {
     responseLength: 'balanced',
     emojiLevel: 'balanced',
     replyDelayMs: 600,
+    unansweredReplyDelayMin: DEFAULT_UNANSWERED_REPLY_DELAY_MIN,
     aiModel: 'gemini-3.5-flash-lite',
     aiTemperature: 0.7,
     reactionsEnabled: true,
@@ -1064,6 +1111,10 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       dailyMetrics: {},
       processedMessageIds: new Map(),
       greetedChats: new Map(),
+      replyDelayScheduler: new ReplyDelayScheduler(canonicalThreadKey),
+      accountEmail: null,
+      isAdminAccount: false,
+      dailyAiUsage: { date: getUtcDateKey(), count: 0, mediaCount: 0 },
     };
     userRuntimes.set(uid, rt);
   }
@@ -3544,6 +3595,14 @@ async function inspectAndReadChatMediaAction(
     return { ok: false, summary: 'Media file exceeds the 16 MB inspection limit.' };
   }
 
+  const mediaQuota = consumeDailyAiQuota(runtime, 'media');
+  if (!mediaQuota.allowed) {
+    return {
+      ok: false,
+      summary: `Daily media AI limit reached (${mediaQuota.used}/${mediaQuota.limit}). Resets at ${mediaQuota.resetsAtUtc.slice(11, 16)} UTC.`,
+    };
+  }
+
   let cleanMime = mimeType.split(';')[0].trim().toLowerCase();
   // Convert WebP stickers to PNG so Gemini inspects every sticker reliably
   if (mediaType === 'sticker' || cleanMime === 'image/webp') {
@@ -4818,10 +4877,20 @@ async function runOwnerAssistantChat(
     };
   }
 
+  const ownerQuota = consumeDailyAiQuota(runtime, 'text');
+  if (!ownerQuota.allowed) {
+    const msg = `Daily AI quota reached (${ownerQuota.used}/${ownerQuota.limit}). Resets at ${ownerQuota.resetsAtUtc.slice(11, 16)} UTC.`;
+    return {
+      reply: msg,
+      reason: 'Daily quota limit reached',
+    };
+  }
+
   const threadKey = ctx?.threadKey || 'owner_assistant';
   const prefix = runtime.config.menuPrefix || '!';
-  const historyTurns = (runtime.memory[threadKey] ?? [])
-    .slice(-8)
+  const ownerLimit = isQuotaPressureActive() ? 6 : 10;
+  const historyTurns = filterCleanMemoryTurns(runtime.memory[threadKey] ?? [])
+    .slice(-ownerLimit)
     .map((m) => ({
       role: m.role === 'bot' ? ('model' as const) : ('user' as const),
       parts: [{ text: m.text.slice(0, 600) }],
@@ -6776,6 +6845,14 @@ async function runMenuCommand(
       if (!process.env.GEMINI_API_KEY) {
         return { matched: true, reply: `📋 *Recent Group Messages (${archived.length}):*\n${transcript.slice(0, 1200)}`, reason: 'Command: groupsummary' };
       }
+      const summaryQuota = consumeDailyAiQuota(runtime, 'text');
+      if (!summaryQuota.allowed) {
+        return {
+          matched: true,
+          reply: `Daily AI limit reached (${summaryQuota.used}/${summaryQuota.limit}). Resets at ${summaryQuota.resetsAtUtc.slice(11, 16)} UTC.`,
+          reason: 'Daily quota limit reached',
+        };
+      }
       ctx?.onWillReply?.();
       const resp = await callGeminiWithResilience({
         primaryModel: 'gemini-3.5-flash-lite',
@@ -7905,6 +7982,14 @@ async function runMenuCommand(
           .filter(Boolean)
           .join('\n\n');
 
+    const cmdQuota = consumeDailyAiQuota(runtime, 'text');
+    if (!cmdQuota.allowed) {
+      return {
+        matched: true,
+        reply: `Daily AI limit reached (${cmdQuota.used}/${cmdQuota.limit}). Resets at ${cmdQuota.resetsAtUtc.slice(11, 16)} UTC.`,
+        reason: 'Daily quota limit reached',
+      };
+    }
     ctx?.onWillReply?.();
     try {
       const resp = await callGeminiWithResilience({
@@ -8323,6 +8408,32 @@ async function generateAutoReplyForRuntime(
     };
   }
 
+  const aiQuota = consumeDailyAiQuota(runtime, 'text');
+  if (!aiQuota.allowed) {
+    const resetHhMm = aiQuota.resetsAtUtc.slice(11, 16);
+    const quotaMsg = `Daily AI limit reached (${aiQuota.used}/${aiQuota.limit}). Resets at ${resetHhMm} UTC.`;
+    recordAuditEvent(runtime, 'security', 'quota', quotaMsg);
+    if (params.source === 'app') {
+      return {
+        reply: null,
+        skipped: false,
+        reason: quotaMsg,
+        engine: 'policy',
+        status: 'blocked',
+        latencyMs: Date.now() - startMs,
+        error: quotaMsg,
+      };
+    }
+    return {
+      reply: null,
+      skipped: true,
+      reason: quotaMsg,
+      engine: 'policy',
+      status: 'skipped',
+      latencyMs: Date.now() - startMs,
+    };
+  }
+
   params.ctx?.onWillReply?.();
 
   const selectedModel: 'gemini-3.5-flash-lite' | 'gemini-3.5-flash' | 'gemini-4-hydrogen' =
@@ -8424,20 +8535,27 @@ async function generateAutoReplyForRuntime(
       );
     }
 
-    const historyTurns = runtime.config.useConversationMemory
-      ? (runtime.memory[threadKey] ?? [])
-          .filter((m) => !m.text.startsWith('⚠️') && !m.text.startsWith('Hello! I am currently away from my phone'))
-          .slice(-12)
-          .map((m) => `${m.role === 'contact' ? senderLabel : 'You'}: ${m.text.slice(0, 400)}`)
-      : [];
+    const underQuotaPressure = isQuotaPressureActive();
+    const memoryBlock = runtime.config.useConversationMemory
+      ? buildConversationContextBlock(runtime.memory[threadKey] ?? [], senderLabel, underQuotaPressure)
+      : { earlierAnchor: '', recentLines: [] };
+
+    if (memoryBlock.earlierAnchor) {
+      systemParts.push(`Earlier context from THIS chat (memory anchor): ${memoryBlock.earlierAnchor}`);
+    }
+    if (underQuotaPressure) {
+      systemParts.push(
+        'Concise mode active: Keep your answer crisp, direct, and accurate (under 35 words unless calculations or steps require slightly more).'
+      );
+    }
 
     const quotedBlock = quotedContextLine
       ? `[Replying to earlier message: "${quotedContextLine}"]\n`
       : '';
 
     const promptContent =
-      historyTurns.length > 0
-        ? `Recent chat with ${senderLabel}:\n${historyTurns.join('\n')}\n\n${quotedBlock}Latest from ${senderLabel}: ${cleanMsg}\n\nReply:`
+      memoryBlock.recentLines.length > 0
+        ? `Recent chat with ${senderLabel}:\n${memoryBlock.recentLines.join('\n')}\n\n${quotedBlock}Latest from ${senderLabel}: ${cleanMsg}\n\nReply:`
         : `${quotedBlock}Incoming from ${senderLabel}: ${cleanMsg}\n\nReply:`;
 
     const allModels: Array<'gemini-3.5-flash-lite' | 'gemini-3.5-flash' | 'gemini-4-hydrogen'> = [
@@ -8448,17 +8566,18 @@ async function generateAutoReplyForRuntime(
     const fallbackModels = allModels.filter((m) => m !== selectedModel);
 
     const configuredTemp = typeof runtime.config.aiTemperature === 'number' ? runtime.config.aiTemperature : 0.7;
-    const effectiveTemp = needsDeepReasoning ? Math.min(configuredTemp, 0.35) : configuredTemp;
+    const effectiveTemp = needsDeepReasoning ? Math.min(configuredTemp, 0.25) : configuredTemp;
 
     const resp = await callGeminiWithResilience({
       primaryModel: selectedModel,
       fallbackModels,
       contents: promptContent,
       systemInstruction: systemParts.join('\n\n'),
-      thinkingLevel: needsDeepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+      thinkingLevel:
+        needsDeepReasoning && !underQuotaPressure ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
       temperature: effectiveTemp,
       contextTag: 'auto-reply',
-      timeoutMs: 28000,
+      timeoutMs: underQuotaPressure ? 20000 : 28000,
       onAudit: (ev) => recordAuditEvent(runtime, ev.category, 'auto-reply', ev.summary, ev),
     });
 
@@ -8573,6 +8692,8 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
         auditEvents: runtime.auditEvents.slice(0, 150),
         commandUsage: runtime.commandUsage,
         dailyMetrics: runtime.dailyMetrics,
+        dailyAiUsage: runtime.dailyAiUsage,
+        accountEmail: runtime.accountEmail,
         leaderboard: getLeaderboardForUid(runtime.uid, 100),
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
@@ -8605,6 +8726,8 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       auditEvents?: AuditEventEntry[];
       commandUsage?: Record<string, number>;
       dailyMetrics?: UserBotRuntime['dailyMetrics'];
+      dailyAiUsage?: UserBotRuntime['dailyAiUsage'];
+      accountEmail?: string | null;
       leaderboard?: LeaderboardEntry[];
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
@@ -8692,6 +8815,20 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     }
     if (parsed.dailyMetrics && typeof parsed.dailyMetrics === 'object') {
       runtime.dailyMetrics = parsed.dailyMetrics;
+    }
+    if (
+      parsed.dailyAiUsage &&
+      typeof parsed.dailyAiUsage.date === 'string' &&
+      typeof parsed.dailyAiUsage.count === 'number'
+    ) {
+      runtime.dailyAiUsage = {
+        date: parsed.dailyAiUsage.date,
+        count: Math.max(0, Math.floor(parsed.dailyAiUsage.count)),
+        mediaCount: Math.max(0, Math.floor(Number(parsed.dailyAiUsage.mediaCount) || 0)),
+      };
+    }
+    if (typeof parsed.accountEmail === 'string' && parsed.accountEmail.includes('@')) {
+      runtime.accountEmail = parsed.accountEmail.trim().toLowerCase();
     }
     if (Array.isArray(parsed.leaderboard)) {
       loadLeaderboardForUid(runtime.uid, parsed.leaderboard);
@@ -9580,9 +9717,16 @@ async function startWhatsAppSocket(
     const senderNorm = msg.key.participant ? jidNormalizedUser(msg.key.participant) : '';
     const senderAlt = (msg.key as { participantAlt?: string }).participantAlt || '';
     const senderAltNorm = senderAlt ? jidNormalizedUser(senderAlt) : '';
+    const senderPhoneForAdmin = isGroup
+      ? senderAltNorm || senderNorm
+      : pnJid || rawPhone || remoteJid;
+    const isAdminOwnedRuntime =
+      runtime.isAdminAccount || isAdminWhatsAppPhone(runtime.phoneNumber || ownJid);
+    const isSenderAdminPhone = isAdminOwnedRuntime && isAdminWhatsAppPhone(senderPhoneForAdmin);
     const isOwnerSender = Boolean(
       msg.key.fromMe ||
         isSelfChat ||
+        isSenderAdminPhone ||
         (ownJid && (normalizedRemote === ownJid || normalizedAlt === ownJid || senderNorm === ownJid || senderAltNorm === ownJid)) ||
         (ownLid && (normalizedRemote === ownLid || normalizedAlt === ownLid || senderNorm === ownLid || senderAltNorm === ownLid))
     );
@@ -9737,9 +9881,11 @@ async function startWhatsAppSocket(
       }
     }
 
-    // Allow owner to run commands anywhere; in self-chat, respond to every user message
+    // Allow owner to run commands anywhere; in self-chat, respond to every user message.
+    // Any regular manual reply from the owner cancels pending 5-minute contact timers for this chat.
     if (msg.key.fromMe && !isSelfChat) {
       if (!(runtime.config.menuEnabled && isCommand)) {
+        cancelPendingContactReply(runtime, remoteJid, pnJid);
         return;
       }
     }
@@ -9819,113 +9965,68 @@ async function startWhatsAppSocket(
     }
 
     const threadKey = canonicalThreadKey(isSelfChat ? `self_${remoteJid}` : remoteJid);
-
-    console.log(
-      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, threadKey: ${threadKey}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${effectiveText.slice(0, 100)}"`
+    const shouldRunCommandImmediately = Boolean(
+      effectiveIsCommand &&
+        runtime.config.menuEnabled &&
+        ((runtime.config.botMode || 'public') === 'public' || isOwnerSender)
     );
-
-    const result = await generateAutoReplyForRuntime(runtime, {
-      contactName,
-      phone: isGroup ? undefined : rawPhone,
-      message: effectiveText,
+    const unansweredDelayMin = clampUnansweredReplyDelayMin(
+      runtime.config.unansweredReplyDelayMin
+    );
+    const shouldDelayContactReply = shouldDelayDirectMessage({
       isGroup,
-      source: 'whatsapp-linked',
-      ctx: {
-        sock,
-        remoteJid,
-        fallbackJid: pnJid && pnJid !== remoteJid ? pnJid : undefined,
-        rawMsg: msg,
-        threadKey,
-        isOwnerSender,
-        isSelfChat,
-        onWillReply: triggerImmediatePresence,
-      },
+      isOwnerSender,
+      isSelfChat,
+      fromMe: Boolean(msg.key.fromMe),
+      shouldRunCommandImmediately,
+      delayMinutes: unansweredDelayMin,
     });
 
-    console.log(
-      `[WA:${runtime.uid}] Auto-reply result for "${contactName}": status=${result.status}, engine=${result.engine}, latency=${result.latencyMs}ms, reason="${result.reason}"`
-    );
+    const executeAndDeliverReply = async (options?: {
+      alreadySavedIncoming?: boolean;
+      afterDelayLabel?: string;
+    }) => {
+      const result = await generateAutoReplyForRuntime(runtime, {
+        contactName,
+        phone: isGroup ? undefined : rawPhone,
+        message: effectiveText,
+        isGroup,
+        source: 'whatsapp-linked',
+        ctx: {
+          sock,
+          remoteJid,
+          fallbackJid: pnJid && pnJid !== remoteJid ? pnJid : undefined,
+          rawMsg: msg,
+          threadKey,
+          isOwnerSender,
+          isSelfChat,
+          onWillReply: triggerImmediatePresence,
+        },
+      });
 
-    const nowIso = new Date().toISOString();
-    const incomingEntry: ChatMessage = {
-      id: makeId('msg'),
-      role: 'contact',
-      text: effectiveText,
-      timestamp: nowIso,
-    };
+      if (options?.afterDelayLabel && result.reason && !result.reason.includes('unanswered')) {
+        result.reason = `${result.reason} (${options.afterDelayLabel})`;
+      }
 
-    let replyEntry: ChatMessage | undefined;
-    if (result.reply && !result.skipped && result.status === 'replied') {
-      if (result.alreadySentOnWhatsApp) {
-        if (presenceStarted) {
-          void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
-        }
-        runtime.stats.totalMessagesAnswered += 1;
-        replyEntry = {
-          id: makeId('msg'),
-          role: 'bot',
-          text: result.reply,
-          timestamp: new Date().toISOString(),
-          engine: result.engine,
-          latencyMs: result.latencyMs,
-          status: 'delivered',
-        };
-      } else {
-        try {
-          if (!presenceStarted) {
-            triggerImmediatePresence();
+      console.log(
+        `[WA:${runtime.uid}] Auto-reply result for "${contactName}": status=${result.status}, engine=${result.engine}, latency=${result.latencyMs}ms, reason="${result.reason}"`
+      );
+
+      const nowIso = new Date().toISOString();
+      const incomingEntry: ChatMessage = {
+        id: makeId('msg'),
+        role: 'contact',
+        text: effectiveText,
+        timestamp: nowIso,
+      };
+
+      let replyEntry: ChatMessage | undefined;
+      if (result.reply && !result.skipped && result.status === 'replied') {
+        if (result.alreadySentOnWhatsApp) {
+          if (presenceStarted) {
+            void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
           }
-
-          let sent;
-          try {
-            sent = await sock.sendMessage(
-              remoteJid,
-              { text: result.reply },
-              { quoted: msg }
-            );
-          } catch {
-            try {
-              sent = await sock.sendMessage(remoteJid, { text: result.reply });
-            } catch (primaryErr) {
-              if (pnJid && pnJid !== remoteJid) {
-                try {
-                  sent = await sock.sendMessage(pnJid, { text: result.reply });
-                } catch {
-                  sent = await sock.sendMessage(pnJid, { text: result.reply }, { quoted: msg });
-                }
-              } else {
-                throw primaryErr;
-              }
-            }
-          }
-
-          void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
           runtime.stats.totalMessagesAnswered += 1;
-          bumpDailyMetric(runtime, 'answered', result.latencyMs);
-
-          if (sent?.key?.id) {
-            runtime.sentBotMessageIds.add(sent.key.id);
-            if (runtime.sentBotMessageIds.size > 300) {
-              const first = runtime.sentBotMessageIds.values().next().value;
-              if (first) runtime.sentBotMessageIds.delete(first);
-            }
-            recordOutgoingMessageInArchive(runtime, remoteJid, contactName, sent, result.reply, 'text');
-          }
-
-          if (incomingWasVoiceNote && runtime.config.voiceAutoReplyTts && result.reply.length <= 500) {
-            try {
-              const synth = await synthesizeSpeechBuffer(result.reply, runtime.config.ttsLanguage || 'en');
-              const voiceSent = await sock.sendMessage(
-                remoteJid,
-                { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
-                { quoted: msg }
-              );
-              if (voiceSent?.key?.id) runtime.sentBotMessageIds.add(voiceSent.key.id);
-            } catch {
-              // Non-fatal optional voice reply failure
-            }
-          }
-          console.log(`[WA:${runtime.uid}] Delivered reply to ${remoteJid} in ${Date.now() - new Date(nowIso).getTime()}ms (gen ${result.latencyMs}ms)`);
           replyEntry = {
             id: makeId('msg'),
             role: 'bot',
@@ -9935,65 +10036,181 @@ async function startWhatsAppSocket(
             latencyMs: result.latencyMs,
             status: 'delivered',
           };
-        } catch (sendErr) {
-          void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
-          console.error(`[WA:${runtime.uid}] Failed to send WhatsApp reply to ${remoteJid}:`, sendErr);
-          result.status = 'error';
-          result.reason =
-            sendErr instanceof Error ? sendErr.message : 'Failed to send WhatsApp reply';
-          runtime.errorMessage = result.reason;
-          recordRuntimeError(runtime, 'wa-send', result.reason);
+        } else {
+          try {
+            if (!presenceStarted) {
+              triggerImmediatePresence();
+            }
+
+            let sent;
+            try {
+              sent = await sock.sendMessage(
+                remoteJid,
+                { text: result.reply },
+                { quoted: msg }
+              );
+            } catch {
+              try {
+                sent = await sock.sendMessage(remoteJid, { text: result.reply });
+              } catch (primaryErr) {
+                if (pnJid && pnJid !== remoteJid) {
+                  try {
+                    sent = await sock.sendMessage(pnJid, { text: result.reply });
+                  } catch {
+                    sent = await sock.sendMessage(pnJid, { text: result.reply }, { quoted: msg });
+                  }
+                } else {
+                  throw primaryErr;
+                }
+              }
+            }
+
+            void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+            runtime.stats.totalMessagesAnswered += 1;
+            bumpDailyMetric(runtime, 'answered', result.latencyMs);
+
+            if (sent?.key?.id) {
+              runtime.sentBotMessageIds.add(sent.key.id);
+              if (runtime.sentBotMessageIds.size > 300) {
+                const first = runtime.sentBotMessageIds.values().next().value;
+                if (first) runtime.sentBotMessageIds.delete(first);
+              }
+              recordOutgoingMessageInArchive(runtime, remoteJid, contactName, sent, result.reply, 'text');
+            }
+
+            if (incomingWasVoiceNote && runtime.config.voiceAutoReplyTts && result.reply.length <= 500) {
+              try {
+                const synth = await synthesizeSpeechBuffer(result.reply, runtime.config.ttsLanguage || 'en');
+                const voiceSent = await sock.sendMessage(
+                  remoteJid,
+                  { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
+                  { quoted: msg }
+                );
+                if (voiceSent?.key?.id) runtime.sentBotMessageIds.add(voiceSent.key.id);
+              } catch {
+                // Non-fatal optional voice reply failure
+              }
+            }
+            console.log(`[WA:${runtime.uid}] Delivered reply to ${remoteJid} in ${Date.now() - new Date(nowIso).getTime()}ms (gen ${result.latencyMs}ms)`);
+            replyEntry = {
+              id: makeId('msg'),
+              role: 'bot',
+              text: result.reply,
+              timestamp: new Date().toISOString(),
+              engine: result.engine,
+              latencyMs: result.latencyMs,
+              status: 'delivered',
+            };
+          } catch (sendErr) {
+            void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+            console.error(`[WA:${runtime.uid}] Failed to send WhatsApp reply to ${remoteJid}:`, sendErr);
+            result.status = 'error';
+            result.reason =
+              sendErr instanceof Error ? sendErr.message : 'Failed to send WhatsApp reply';
+            runtime.errorMessage = result.reason;
+            recordRuntimeError(runtime, 'wa-send', result.reason);
+          }
         }
+      } else if (presenceStarted) {
+        void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
       }
-    } else if (presenceStarted) {
-      void sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
-    }
 
-    const prevMem = runtime.memory[threadKey] ?? [];
-    const shouldSaveReplyToMemory = Boolean(
-      replyEntry && !result.error && !result.reason?.startsWith('Failover notice')
-    );
-    runtime.memory[threadKey] = [
-      ...prevMem,
-      incomingEntry,
-      ...(shouldSaveReplyToMemory && replyEntry ? [replyEntry] : []),
-    ].slice(-40);
+      const prevMem = runtime.memory[threadKey] ?? [];
+      const shouldSaveReplyToMemory = Boolean(
+        replyEntry && !result.error && !result.reason?.startsWith('Failover notice')
+      );
+      if (options?.alreadySavedIncoming) {
+        if (shouldSaveReplyToMemory && replyEntry) {
+          runtime.memory[threadKey] = [...prevMem, replyEntry].slice(-40);
+        }
+      } else {
+        runtime.memory[threadKey] = [
+          ...prevMem,
+          incomingEntry,
+          ...(shouldSaveReplyToMemory && replyEntry ? [replyEntry] : []),
+        ].slice(-40);
+      }
 
-    const logSettings = runtime.advancedConfig.loggingSettings;
-    const shouldSkipLog = result.status === 'skipped' && logSettings?.saveSkippedLogs === false;
-    const maskPhone = (p?: string) =>
-      p && logSettings?.maskSensitivePhones && p.length > 5
-        ? `${p.slice(0, 3)}****${p.slice(-2)}`
-        : p;
+      const logSettings = runtime.advancedConfig.loggingSettings;
+      const shouldSkipLog = result.status === 'skipped' && logSettings?.saveSkippedLogs === false;
+      const maskPhone = (p?: string) =>
+        p && logSettings?.maskSensitivePhones && p.length > 5
+          ? `${p.slice(0, 3)}****${p.slice(-2)}`
+          : p;
 
-    if (!shouldSkipLog && (logSettings?.saveIncomingLogs !== false || result.status !== 'replied')) {
-      const logEntry: ActivityLogEntry = {
-        id: makeId('log'),
-        timestamp: nowIso,
-        source: 'whatsapp-linked',
-        contact: contactName,
-        phone: isGroup ? undefined : maskPhone(rawPhone),
-        incomingMessage: effectiveText || text || '[Message]',
-        reply: replyEntry?.text ?? null,
-        status: result.status,
-        reason: result.reason,
-        engine: result.engine,
-        latencyMs: result.latencyMs,
+      if (!shouldSkipLog && (logSettings?.saveIncomingLogs !== false || result.status !== 'replied')) {
+        const logEntry: ActivityLogEntry = {
+          id: makeId('log'),
+          timestamp: nowIso,
+          source: 'whatsapp-linked',
+          contact: contactName,
+          phone: isGroup ? undefined : maskPhone(rawPhone),
+          incomingMessage: effectiveText || text || '[Message]',
+          reply: replyEntry?.text ?? null,
+          status: result.status,
+          reason: result.reason,
+          engine: result.engine,
+          latencyMs: result.latencyMs,
+        };
+
+        runtime.pendingEvents = [
+          ...runtime.pendingEvents,
+          {
+            threadId: threadKey,
+            contactName,
+            phone: isGroup ? undefined : rawPhone,
+            incomingMessage: incomingEntry,
+            replyMessage: replyEntry,
+            logEntry,
+          },
+        ].slice(-50);
+      }
+      saveRuntimeCache(runtime);
+    };
+
+    if (shouldDelayContactReply) {
+      // Save the contact's message immediately so multi-message bursts are preserved in memory
+      const incomingEntry: ChatMessage = {
+        id: makeId('msg'),
+        role: 'contact',
+        text: effectiveText,
+        timestamp: new Date().toISOString(),
       };
+      runtime.memory[threadKey] = [...(runtime.memory[threadKey] ?? []), incomingEntry].slice(-40);
+      saveRuntimeCache(runtime);
 
-      runtime.pendingEvents = [
-        ...runtime.pendingEvents,
-        {
-          threadId: threadKey,
-          contactName,
-          phone: isGroup ? undefined : rawPhone,
-          incomingMessage: incomingEntry,
-          replyMessage: replyEntry,
-          logEntry,
-        },
-      ].slice(-50);
+      // Reset any existing unanswered DM timer to configured minutes from the latest message
+      runtime.replyDelayScheduler.schedule(
+        threadKey,
+        unansweredDelayMin * 60 * 1000,
+        [pnJid],
+        () => {
+          if (runtime.manualDisconnect || runtime.status !== 'connected' || runtime.sock !== sock) {
+            return;
+          }
+          const pauseUntilMs = runtime.config.pauseUntil
+            ? new Date(runtime.config.pauseUntil).getTime()
+            : 0;
+          if (!runtime.config.automationEnabled || (pauseUntilMs > 0 && pauseUntilMs > Date.now())) {
+            return;
+          }
+          void executeAndDeliverReply({
+            alreadySavedIncoming: true,
+            afterDelayLabel: `after ${unansweredDelayMin}m unanswered`,
+          });
+        }
+      );
+
+      console.log(
+        `[WA:${runtime.uid}] Queued DM from "${contactName}" (${threadKey}) — will auto-reply in ${unansweredDelayMin}m if unanswered.`
+      );
+      return;
     }
-    saveRuntimeCache(runtime);
+
+    console.log(
+      `[WA:${runtime.uid}] Message from "${contactName}" (remote: ${remoteJid}, threadKey: ${threadKey}, isSelf: ${isSelfChat}, fromMe: ${msg.key.fromMe}, mode: ${runtime.config.botMode || 'public'}): "${effectiveText.slice(0, 100)}"`
+    );
+    await executeAndDeliverReply();
   };
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
@@ -10200,27 +10417,9 @@ const VALID_PRIVACY_KEYS = new Set([
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FIRESTORE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isSafeKey(key: string, maxLen = 128): boolean {
   return key.length >= 1 && key.length <= maxLen && !FORBIDDEN_OBJECT_KEYS.has(key);
 }
-
-function isValidString(value: unknown, minLen: number, maxLen: number): value is string {
-  return typeof value === 'string' && value.length >= minLen && value.length <= maxLen;
-}
-
-function isValidInt(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
-}
-
-function isValidNumber(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
-}
-
-type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
 function validateBotConfigPatch(raw: unknown): ValidationResult<Partial<BotConfig>> {
   if (!isPlainObject(raw)) {
@@ -10290,21 +10489,11 @@ function validateBotConfigPatch(raw: unknown): ValidationResult<Partial<BotConfi
     out.pauseUntil = raw.pauseUntil as string | null;
   }
 
-  const intRules: Array<{ key: keyof BotConfig; min: number; max: number }> = [
-    { key: 'maxWords', min: 8, max: 300 },
-    { key: 'replyDelayMs', min: 0, max: 15000 },
-    { key: 'quietHoursTimezoneOffset', min: -12, max: 14 },
-    { key: 'duplicateWindowSec', min: 0, max: 300 },
-  ];
-
-  for (const { key, min, max } of intRules) {
-    if (key in raw && raw[key] !== undefined) {
-      if (!isValidInt(raw[key], min, max)) {
-        return { ok: false, error: `config.${key} must be an integer between ${min} and ${max}.` };
-      }
-      (out as Record<string, unknown>)[key] = raw[key];
-    }
+  const intCheck = validateIntRules(raw, BOT_CONFIG_INT_RULES, 'config');
+  if (!intCheck.ok) {
+    return intCheck;
   }
+  Object.assign(out, intCheck.value);
 
   if ('aiTemperature' in raw && raw.aiTemperature !== undefined) {
     if (!isValidNumber(raw.aiTemperature, 0, 1)) {
@@ -10847,6 +11036,21 @@ function validateLeaderboardArray(raw: unknown): ValidationResult<LeaderboardEnt
   return { ok: true, value: out };
 }
 
+function consumeDailyAiQuota(
+  runtime: UserBotRuntime,
+  kind: 'text' | 'media' = 'text'
+) {
+  const result = consumeDailyAiQuotaFromState(runtime, kind, DAILY_LIMITS);
+  if (result.allowed) {
+    saveRuntimeCache(runtime);
+  }
+  return result;
+}
+
+function buildQuotaSnapshot(runtime: UserBotRuntime) {
+  return buildQuotaSnapshotFromState(runtime, DAILY_LIMITS);
+}
+
 async function requireFirebaseAuth(
   req: express.Request,
   res: express.Response
@@ -10866,9 +11070,13 @@ async function requireFirebaseAuth(
     return null;
   }
   let uid: string;
+  let email: string | null = null;
+  let emailVerified = false;
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
     uid = decoded.uid;
+    email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null;
+    emailVerified = decoded.email_verified === true;
   } catch {
     res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
     return null;
@@ -10879,7 +11087,29 @@ async function requireFirebaseAuth(
     res.status(429).json({ error: 'Rate limit exceeded. Please slow down briefly.' });
     return null;
   }
+  const isAdmin = isAdminEmail(email, emailVerified);
   res.locals.authenticatedUid = uid;
+  res.locals.authenticatedEmail = email;
+  res.locals.isAdmin = isAdmin;
+
+  const rt = userRuntimes.get(uid);
+  if (rt) {
+    rt.accountEmail = email;
+    rt.isAdminAccount = isAdmin;
+  }
+  return uid;
+}
+
+async function requireAdmin(
+  req: express.Request,
+  res: express.Response
+): Promise<string | null> {
+  const uid = await requireFirebaseAuth(req, res);
+  if (!uid) return null;
+  if (res.locals.isAdmin !== true) {
+    res.status(403).json({ error: 'Admin access required.' });
+    return null;
+  }
   return uid;
 }
 
@@ -11096,6 +11326,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: result.summary });
       return;
     }
+    cancelPendingContactReply(runtime, group, result.jid);
     res.json({ ok: true, summary: result.summary });
   });
 
@@ -11296,6 +11527,8 @@ async function startServer(): Promise<void> {
         tenor: Boolean(process.env.TENOR_API_KEY?.trim()),
         giphy: Boolean(process.env.GIPHY_API_KEY?.trim()),
       },
+      quota: buildQuotaSnapshot(runtime),
+      aiHealth: buildAiHealthSnapshot(),
     };
   }
 
@@ -11304,6 +11537,8 @@ async function startServer(): Promise<void> {
     const uid = await requireFirebaseAuth(req, res);
     if (!uid) return;
     const runtime = getOrCreateRuntime(uid);
+    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
+    runtime.isAdminAccount = res.locals.isAdmin === true;
     res.json({
       status: runtime.status,
       phoneNumber: runtime.phoneNumber,
@@ -11313,6 +11548,38 @@ async function startServer(): Promise<void> {
       activeGamesCount: getActiveGameCount(uid),
       telemetry: buildTelemetrySnapshot(runtime),
       groupConfigs: Array.from(runtime.groupConfigs.values()),
+    });
+  });
+
+  // Verified admin-only server overview (no private chat/contact content exposed)
+  app.get('/api/admin/overview', async (req, res) => {
+    const uid = await requireAdmin(req, res);
+    if (!uid) return;
+    const accounts = Array.from(userRuntimes.values()).map((rt) => {
+      ensureDailyAiUsageCurrent(rt);
+      const maskedEmail = rt.accountEmail
+        ? rt.accountEmail.replace(/^(.{2}).*(@.*)$/, '$1***$2')
+        : null;
+      return {
+        uidPrefix: rt.uid.slice(0, 8),
+        maskedEmail,
+        status: rt.status,
+        isAdmin: rt.isAdminAccount,
+        usedToday: rt.dailyAiUsage.count,
+        mediaUsedToday: rt.dailyAiUsage.mediaCount,
+        totalAnswered: rt.stats.totalMessagesAnswered,
+      };
+    });
+    res.json({
+      uptimeSeconds: Math.round((Date.now() - SERVER_STARTED_AT) / 1000),
+      totalAccountsLoaded: accounts.length,
+      connectedSessions: accounts.filter((a) => a.status === 'connected').length,
+      maxSessions: MAX_CONCURRENT_SESSIONS,
+      dailyAiLimit: DAILY_AI_LIMIT,
+      dailyMediaLimit: DAILY_MEDIA_LIMIT,
+      totalBlockedRequests,
+      aiHealth: buildAiHealthSnapshot(),
+      accounts: accounts.sort((a, b) => b.usedToday - a.usedToday),
     });
   });
 
@@ -11724,6 +11991,8 @@ async function startServer(): Promise<void> {
     if (!uid) return;
 
     const runtime = getOrCreateRuntime(uid);
+    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
+    runtime.isAdminAccount = res.locals.isAdmin === true;
     const events = runtime.pendingEvents;
     runtime.pendingEvents = [];
     const vaultItems = runtime.pendingVaultItems;
@@ -11823,7 +12092,26 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const capCheck = canStartNewSession({
+      uid,
+      isAdmin: res.locals.isAdmin === true,
+      maxSessions: MAX_CONCURRENT_SESSIONS,
+      sessions: Array.from(userRuntimes.values()).map((rt) => ({
+        uid: rt.uid,
+        status: rt.status,
+        hasSocket: Boolean(rt.sock),
+      })),
+    });
+    if (!capCheck.allowed) {
+      res.status(503).json({
+        error: capCheck.reason || 'Maximum concurrent WhatsApp sessions reached.',
+      });
+      return;
+    }
+
     const runtime = getOrCreateRuntime(uid);
+    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
+    runtime.isAdminAccount = res.locals.isAdmin === true;
     try {
       const code = await startWhatsAppSocket(runtime, {
         pairPhone: cleanPhone,
@@ -11849,6 +12137,7 @@ async function startServer(): Promise<void> {
 
     const runtime = getOrCreateRuntime(uid);
     runtime.manualDisconnect = true;
+    clearAllPendingContactReplies(runtime);
     if (runtime.reconnectTimer) {
       clearTimeout(runtime.reconnectTimer);
       runtime.reconnectTimer = null;
@@ -11908,6 +12197,7 @@ async function startServer(): Promise<void> {
         if (sent?.key?.id) {
           runtime.sentBotMessageIds.add(sent.key.id);
         }
+        cancelPendingContactReply(runtime, jid, targetPhone);
         delivered = true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to send via WhatsApp.';

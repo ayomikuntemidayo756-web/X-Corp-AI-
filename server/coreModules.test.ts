@@ -1,0 +1,449 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { ThinkingLevel } from '@google/genai';
+import {
+  AiHealthTracker,
+  PRIMARY_GEMINI_MODEL,
+  SECONDARY_GEMINI_MODEL,
+  TERTIARY_GEMINI_MODEL,
+  formatReadableAiError,
+  isTransientGeminiError,
+  resolveModelThinkingLevel,
+} from './aiHealth.ts';
+import {
+  DEFAULT_ADMIN_EMAILS,
+  DEFAULT_ADMIN_PHONES,
+  buildQuotaSnapshot,
+  clampDailyLimit,
+  consumeDailyAiQuota,
+  ensureDailyAiUsageCurrent,
+  getNextUtcMidnightIso,
+  getUtcDateKey,
+  isAdminEmail,
+  isAdminPhone,
+  parseAdminEmails,
+  parseAdminPhones,
+} from './quota.ts';
+import { buildConversationContextBlock, filterCleanMemoryTurns } from './memory.ts';
+import {
+  DEFAULT_UNANSWERED_REPLY_DELAY_MIN,
+  ReplyDelayScheduler,
+  clampUnansweredReplyDelayMin,
+  shouldDelayDirectMessage,
+} from './replyDelay.ts';
+import {
+  DEFAULT_MAX_CONCURRENT_SESSIONS,
+  canStartNewSession,
+  clampMaxSessions,
+  countActiveSessions,
+} from './sessionCap.ts';
+import {
+  BOT_CONFIG_INT_RULES,
+  isPlainObject,
+  isValidInt,
+  isValidNumber,
+  isValidString,
+  validateIntRules,
+} from './validators.ts';
+
+describe('server/aiHealth', () => {
+  it('detects transient errors accurately and formats readable messages', () => {
+    assert.equal(isTransientGeminiError(new Error('HTTP 503 UNAVAILABLE')), true);
+    assert.equal(isTransientGeminiError(new Error('429 RESOURCE_EXHAUSTED')), true);
+    assert.equal(isTransientGeminiError(new Error('ETIMEDOUT')), true);
+    assert.equal(isTransientGeminiError(new Error('INVALID_ARGUMENT')), false);
+
+    assert.match(formatReadableAiError('503 UNAVAILABLE'), /high traffic/i);
+    assert.match(formatReadableAiError('429 RESOURCE_EXHAUSTED'), /rate limit/i);
+    assert.match(formatReadableAiError('fetch failed'), /timeout/i);
+  });
+
+  it('trips circuit breaker immediately on 429 and routes healthy models first', () => {
+    const tracker = new AiHealthTracker();
+    const t0 = 1_700_000_000_000;
+
+    tracker.recordOutcome(PRIMARY_GEMINI_MODEL, false, '429 RESOURCE_EXHAUSTED', t0);
+    assert.equal(tracker.isQuotaPressureActive(t0 + 1_000), true);
+
+    const ordered = tracker.orderModelsByHealth(
+      [PRIMARY_GEMINI_MODEL, SECONDARY_GEMINI_MODEL, TERTIARY_GEMINI_MODEL],
+      t0 + 1_000
+    );
+    assert.equal(ordered[0], SECONDARY_GEMINI_MODEL);
+    assert.equal(ordered[1], TERTIARY_GEMINI_MODEL);
+    assert.equal(ordered[2], PRIMARY_GEMINI_MODEL);
+
+    const snap = tracker.getSnapshot(t0 + 1_000);
+    assert.equal(snap.quotaPressureActive, true);
+    assert.equal(snap.models[0].status, 'cooldown');
+    assert.ok(snap.models[0].cooldownSecondsRemaining >= 58);
+
+    // Recovers cleanly once a call succeeds
+    tracker.recordOutcome(PRIMARY_GEMINI_MODEL, true, undefined, t0 + 5_000);
+    assert.equal(tracker.isQuotaPressureActive(t0 + 5_000), false);
+    assert.equal(tracker.getSnapshot(t0 + 5_000).models[0].status, 'healthy');
+  });
+
+  it('requires two consecutive 503 failures before cooling down and respects recovery expiry', () => {
+    const tracker = new AiHealthTracker();
+    const t0 = 1_700_000_000_000;
+
+    tracker.recordOutcome(SECONDARY_GEMINI_MODEL, false, '503 UNAVAILABLE', t0);
+    assert.equal(tracker.getSnapshot(t0).models[1].status, 'healthy');
+
+    tracker.recordOutcome(SECONDARY_GEMINI_MODEL, false, '503 UNAVAILABLE', t0 + 500);
+    assert.equal(tracker.getSnapshot(t0 + 500).models[1].status, 'cooldown');
+
+    // After cooldown expires, model is healthy again
+    assert.equal(tracker.getSnapshot(t0 + 30_000).models[1].status, 'healthy');
+  });
+
+  it('lowers thinking level under fallback or quota pressure', () => {
+    assert.equal(
+      resolveModelThinkingLevel(SECONDARY_GEMINI_MODEL, ThinkingLevel.HIGH, true, false),
+      ThinkingLevel.LOW
+    );
+    assert.equal(
+      resolveModelThinkingLevel(PRIMARY_GEMINI_MODEL, ThinkingLevel.MEDIUM, false, true),
+      ThinkingLevel.LOW
+    );
+    assert.equal(
+      resolveModelThinkingLevel(PRIMARY_GEMINI_MODEL, ThinkingLevel.MINIMAL, true, true),
+      ThinkingLevel.MINIMAL
+    );
+    assert.equal(
+      resolveModelThinkingLevel(SECONDARY_GEMINI_MODEL, ThinkingLevel.MINIMAL, false, false),
+      ThinkingLevel.MEDIUM
+    );
+  });
+});
+
+describe('server/quota', () => {
+  it('defaults admin emails and phone numbers to empty and enforces env-configured values', () => {
+    assert.deepEqual(DEFAULT_ADMIN_EMAILS, []);
+    assert.deepEqual(DEFAULT_ADMIN_PHONES, []);
+    assert.equal(parseAdminEmails().size, 0);
+    assert.equal(parseAdminPhones().size, 0);
+
+    const admins = parseAdminEmails('Owner@Example.com, second@example.com');
+    assert.equal(isAdminEmail('owner@example.com', true, admins), true);
+    assert.equal(isAdminEmail('OWNER@EXAMPLE.COM', false, admins), false);
+    assert.equal(isAdminEmail('stranger@example.com', true, admins), false);
+    assert.equal(isAdminEmail(null, true, admins), false);
+
+    const phones = parseAdminPhones('+1 555 123 4567, 447700900123');
+    assert.equal(isAdminPhone('15551234567', phones), true);
+    assert.equal(isAdminPhone('+1 555 123 4567', phones), true);
+    assert.equal(isAdminPhone('15551234567@s.whatsapp.net', phones), true);
+    assert.equal(isAdminPhone('447700900123:2@s.whatsapp.net', phones), true);
+    assert.equal(isAdminPhone('15550000000@s.whatsapp.net', phones), false);
+  });
+
+  it('clamps configured limits safely', () => {
+    assert.equal(clampDailyLimit('250', 150, 10, 10000), 250);
+    assert.equal(clampDailyLimit('1', 150, 10, 10000), 10);
+    assert.equal(clampDailyLimit('invalid', 150, 10, 10000), 150);
+  });
+
+  it('tracks text and media quotas, exempts admins, and resets on UTC date rollover', () => {
+    const day1 = new Date('2026-12-26T12:00:00.000Z');
+    const day2 = new Date('2026-12-27T00:05:00.000Z');
+    const limits = { text: 2, media: 1 };
+
+    const user = {
+      isAdminAccount: false,
+      dailyAiUsage: { date: getUtcDateKey(day1), count: 0, mediaCount: 0 },
+    };
+
+    assert.equal(consumeDailyAiQuota(user, 'text', limits, day1).allowed, true);
+    assert.equal(consumeDailyAiQuota(user, 'text', limits, day1).allowed, true);
+    const blocked = consumeDailyAiQuota(user, 'text', limits, day1);
+    assert.equal(blocked.allowed, false);
+    assert.equal(blocked.resetsAtUtc, getNextUtcMidnightIso(day1));
+    assert.equal(buildQuotaSnapshot(user, limits, day1).quotaExhausted, true);
+
+    assert.equal(consumeDailyAiQuota(user, 'media', limits, day1).allowed, true);
+    assert.equal(consumeDailyAiQuota(user, 'media', limits, day1).allowed, false);
+
+    // UTC rollover clears counters cleanly
+    ensureDailyAiUsageCurrent(user, day2);
+    assert.equal(user.dailyAiUsage.count, 0);
+    assert.equal(user.dailyAiUsage.mediaCount, 0);
+    assert.equal(consumeDailyAiQuota(user, 'text', limits, day2).allowed, true);
+
+    // Verified admin bypasses caps
+    const admin = {
+      isAdminAccount: true,
+      dailyAiUsage: { date: getUtcDateKey(day1), count: 99, mediaCount: 99 },
+    };
+    assert.equal(consumeDailyAiQuota(admin, 'text', limits, day1).allowed, true);
+    assert.equal(buildQuotaSnapshot(admin, limits, day1).quotaExhausted, false);
+  });
+});
+
+describe('server/memory', () => {
+  it('filters noise and deduplicates consecutive identical messages', () => {
+    const cleaned = filterCleanMemoryTurns([
+      { role: 'contact', text: '   ' },
+      { role: 'bot', text: '⚠️ temporary error' },
+      { role: 'bot', text: 'Hello! I am currently away from my phone.' },
+      { role: 'contact', text: 'Hello there' },
+      { role: 'contact', text: 'hello there' },
+      { role: 'bot', text: 'Hi! How can I help?' },
+      { role: 'bot', text: 'Daily AI limit reached (150/150).' },
+    ]);
+    assert.equal(cleaned.length, 2);
+    assert.equal(cleaned[0].text, 'Hello there');
+    assert.equal(cleaned[1].text, 'Hi! How can I help?');
+  });
+
+  it('builds an earlier-context anchor for long threads and shrinks under quota pressure', () => {
+    const turns = Array.from({ length: 20 }, (_, i) => ({
+      role: i % 2 === 0 ? ('contact' as const) : ('bot' as const),
+      text: `Message number ${i + 1}`,
+    }));
+
+    const normal = buildConversationContextBlock(turns, 'Ada', false);
+    assert.equal(normal.recentLines.length, 14);
+    assert.match(normal.earlierAnchor, /Message number 1/);
+    assert.match(normal.recentLines[normal.recentLines.length - 1], /Message number 20/);
+
+    const pressured = buildConversationContextBlock(turns, 'Ada', true);
+    assert.equal(pressured.recentLines.length, 8);
+    assert.equal(pressured.earlierAnchor, '');
+  });
+});
+
+describe('server/replyDelay', () => {
+  it('clamps delay minutes safely with a 5-minute default', () => {
+    assert.equal(DEFAULT_UNANSWERED_REPLY_DELAY_MIN, 5);
+    assert.equal(clampUnansweredReplyDelayMin(undefined), 5);
+    assert.equal(clampUnansweredReplyDelayMin('invalid'), 5);
+    assert.equal(clampUnansweredReplyDelayMin(-4), 0);
+    assert.equal(clampUnansweredReplyDelayMin(0), 0);
+    assert.equal(clampUnansweredReplyDelayMin(999), 60);
+    assert.equal(clampUnansweredReplyDelayMin(4.6), 5);
+  });
+
+  it('applies unanswered delay only to non-owner, non-command direct messages', () => {
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: false,
+        isOwnerSender: false,
+        isSelfChat: false,
+        fromMe: false,
+        shouldRunCommandImmediately: false,
+        delayMinutes: 5,
+      }),
+      true
+    );
+    // Groups never delay
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: true,
+        isOwnerSender: false,
+        isSelfChat: false,
+        fromMe: false,
+        shouldRunCommandImmediately: false,
+        delayMinutes: 5,
+      }),
+      false
+    );
+    // Instant (0m) never delays
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: false,
+        isOwnerSender: false,
+        isSelfChat: false,
+        fromMe: false,
+        shouldRunCommandImmediately: false,
+        delayMinutes: 0,
+      }),
+      false
+    );
+    // Commands, self-chat, owner, and fromMe never delay
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: false,
+        isOwnerSender: false,
+        isSelfChat: false,
+        fromMe: false,
+        shouldRunCommandImmediately: true,
+        delayMinutes: 5,
+      }),
+      false
+    );
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: false,
+        isOwnerSender: true,
+        isSelfChat: false,
+        fromMe: false,
+        shouldRunCommandImmediately: false,
+        delayMinutes: 5,
+      }),
+      false
+    );
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: false,
+        isOwnerSender: false,
+        isSelfChat: true,
+        fromMe: false,
+        shouldRunCommandImmediately: false,
+        delayMinutes: 5,
+      }),
+      false
+    );
+    assert.equal(
+      shouldDelayDirectMessage({
+        isGroup: false,
+        isOwnerSender: false,
+        isSelfChat: false,
+        fromMe: true,
+        shouldRunCommandImmediately: false,
+        delayMinutes: 5,
+      }),
+      false
+    );
+  });
+
+  it('resets burst timers, cancels via alias keys, and clears all pending timers', async () => {
+    const scheduler = new ReplyDelayScheduler((k) => k.trim().toLowerCase());
+    let fired = 0;
+
+    scheduler.schedule('15551234567@lid', 40, ['15551234567@s.whatsapp.net'], () => {
+      fired += 1;
+    }, 1000);
+    assert.equal(scheduler.size, 1);
+    assert.equal(scheduler.hasPending('15551234567@S.WHATSAPP.NET'), true);
+
+    // Burst reset cancels the earlier schedule so it only fires once
+    scheduler.schedule('15551234567@lid', 30, ['15551234567@s.whatsapp.net'], () => {
+      fired += 10;
+    }, 1005);
+
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(fired, 10);
+    assert.equal(scheduler.size, 0);
+
+    // Cancelling via alias stops delivery
+    let cancelledFired = false;
+    scheduler.schedule('chat-lid', 30, ['15559998888@s.whatsapp.net'], () => {
+      cancelledFired = true;
+    }, 2000);
+    assert.equal(scheduler.cancel('15559998888@s.whatsapp.net'), true);
+    assert.equal(scheduler.size, 0);
+
+    // clearAll cancels every pending entry
+    scheduler.schedule('a', 30, [], () => {
+      cancelledFired = true;
+    }, 3000);
+    scheduler.schedule('b', 30, [], () => {
+      cancelledFired = true;
+    }, 3001);
+    assert.equal(scheduler.size, 2);
+    scheduler.clearAll();
+    assert.equal(scheduler.size, 0);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(cancelledFired, false);
+  });
+});
+
+describe('server/sessionCap', () => {
+  it('clamps max concurrent sessions safely', () => {
+    assert.equal(DEFAULT_MAX_CONCURRENT_SESSIONS, 10);
+    assert.equal(clampMaxSessions(undefined), 10);
+    assert.equal(clampMaxSessions('0'), 10);
+    assert.equal(clampMaxSessions('-5'), 10);
+    assert.equal(clampMaxSessions('25'), 25);
+    assert.equal(clampMaxSessions('999'), 500);
+  });
+
+  it('enforces cap for new users while allowing active reconnects and verified admins', () => {
+    const sessions = [
+      { uid: 'u1', status: 'connected' as const, hasSocket: true },
+      { uid: 'u2', status: 'connecting' as const, hasSocket: false },
+      { uid: 'u3', status: 'disconnected' as const, hasSocket: false },
+    ];
+    assert.equal(countActiveSessions(sessions), 2);
+
+    const blocked = canStartNewSession({
+      uid: 'u4',
+      isAdmin: false,
+      maxSessions: 2,
+      sessions,
+    });
+    assert.equal(blocked.allowed, false);
+    assert.match(blocked.reason ?? '', /2\/2/);
+
+    // Existing active UID can reconnect even at capacity
+    const reconnect = canStartNewSession({
+      uid: 'u1',
+      isAdmin: false,
+      maxSessions: 2,
+      sessions,
+    });
+    assert.equal(reconnect.allowed, true);
+
+    // Verified admin bypasses capacity
+    const admin = canStartNewSession({
+      uid: 'admin-1',
+      isAdmin: true,
+      maxSessions: 2,
+      sessions,
+    });
+    assert.equal(admin.allowed, true);
+  });
+});
+
+describe('server/validators', () => {
+  it('validates plain objects, strings, ints, and numbers strictly', () => {
+    assert.equal(isPlainObject({ a: 1 }), true);
+    assert.equal(isPlainObject(Object.create(null)), true);
+    assert.equal(isPlainObject([]), false);
+    assert.equal(isPlainObject(null), false);
+    assert.equal(isPlainObject(new Date()), false);
+
+    assert.equal(isValidString('ok', 1, 10), true);
+    assert.equal(isValidString('', 1, 10), false);
+    assert.equal(isValidInt(5, 0, 60), true);
+    assert.equal(isValidInt(5.5, 0, 60), false);
+    assert.equal(isValidInt(-1, 0, 60), false);
+    assert.equal(isValidNumber(0.5, 0, 1), true);
+    assert.equal(isValidNumber(Number.NaN, 0, 1), false);
+  });
+
+  it('validates unansweredReplyDelayMin (0-60) and rejects invalid config patches', () => {
+    const valid = validateIntRules(
+      { unansweredReplyDelayMin: 5, maxWords: 45, duplicateWindowSec: 20 },
+      BOT_CONFIG_INT_RULES
+    );
+    assert.deepEqual(valid, {
+      ok: true,
+      value: { unansweredReplyDelayMin: 5, maxWords: 45, duplicateWindowSec: 20 },
+    });
+
+    assert.equal(
+      validateIntRules({ unansweredReplyDelayMin: 0 }, BOT_CONFIG_INT_RULES).ok,
+      true
+    );
+    assert.equal(
+      validateIntRules({ unansweredReplyDelayMin: 60 }, BOT_CONFIG_INT_RULES).ok,
+      true
+    );
+
+    const tooHigh = validateIntRules({ unansweredReplyDelayMin: 61 }, BOT_CONFIG_INT_RULES);
+    assert.equal(tooHigh.ok, false);
+
+    const negative = validateIntRules({ unansweredReplyDelayMin: -1 }, BOT_CONFIG_INT_RULES);
+    assert.equal(negative.ok, false);
+
+    const fractional = validateIntRules({ unansweredReplyDelayMin: 2.5 }, BOT_CONFIG_INT_RULES);
+    assert.equal(fractional.ok, false);
+
+    const wrongType = validateIntRules({ unansweredReplyDelayMin: '5' }, BOT_CONFIG_INT_RULES);
+    assert.equal(wrongType.ok, false);
+  });
+});
