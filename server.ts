@@ -111,6 +111,7 @@ import {
 } from './server/replyDelay.ts';
 import { formatTextForWhatsApp } from './server/whatsappFormat.ts';
 import { renderAnswerCardPng } from './server/visualCard.ts';
+import { parseTtsCommandInput, synthesizeVoiceNote } from './server/voiceNote.ts';
 import { registerAdminRoutes } from './server/adminRoutes.ts';
 import { registerWhatsAppRoutes } from './server/whatsappRoutes.ts';
 import { canStartNewSession, clampMaxSessions } from './server/sessionCap.ts';
@@ -2155,116 +2156,6 @@ const OWNER_ONLY_COMMANDS = new Set([
   'cancelcall',
 ]);
 
-function splitTtsChunks(text: string, maxLen = 175): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
-  const chunks: string[] = [];
-  let cursor = 0;
-  while (cursor < clean.length && chunks.length < 5) {
-    let end = Math.min(clean.length, cursor + maxLen);
-    if (end < clean.length) {
-      const punct = Math.max(
-        clean.lastIndexOf('. ', end),
-        clean.lastIndexOf('? ', end),
-        clean.lastIndexOf('! ', end),
-        clean.lastIndexOf(', ', end)
-      );
-      if (punct > cursor + 40) {
-        end = punct + 1;
-      } else {
-        const sp = clean.lastIndexOf(' ', end);
-        if (sp > cursor + 40) end = sp;
-      }
-    }
-    chunks.push(clean.slice(cursor, end).trim());
-    cursor = end;
-  }
-  return chunks.filter(Boolean);
-}
-
-async function synthesizeSpeechBuffer(
-  text: string,
-  lang = 'en'
-): Promise<{ buffer: Buffer; mimetype: string }> {
-  const safeLang = /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(lang.trim()) ? lang.trim() : 'en';
-  const chunks = splitTtsChunks(text, 175);
-  if (chunks.length === 0) throw new Error('No text provided for speech synthesis.');
-
-  const mp3Buffers: Buffer[] = [];
-  for (const part of chunks) {
-    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(safeLang)}&client=tw-ob&q=${encodeURIComponent(part)}`;
-    const audioRes = await fetch(ttsUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!audioRes.ok) throw new Error(`TTS service error (${audioRes.status})`);
-    const buf = Buffer.from(await audioRes.arrayBuffer());
-    if (buf.length > 80) mp3Buffers.push(buf);
-  }
-  if (mp3Buffers.length === 0) throw new Error('Empty audio response from TTS.');
-
-  // Convert concatenated MP3 into native WhatsApp OGG Opus voice note via FFmpeg
-  const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  const partPaths: string[] = [];
-  const concatListPath = path.join(os.tmpdir(), `xcorp_tts_${id}.txt`);
-  const tmpOut = path.join(os.tmpdir(), `xcorp_tts_${id}.ogg`);
-
-  try {
-    for (let i = 0; i < mp3Buffers.length; i++) {
-      const p = path.join(os.tmpdir(), `xcorp_tts_${id}_${i}.mp3`);
-      await fs.promises.writeFile(p, mp3Buffers[i]);
-      partPaths.push(p);
-    }
-    const concatBody = partPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n');
-    await fs.promises.writeFile(concatListPath, concatBody);
-
-    const oggBuf = await new Promise<Buffer | null>((resolve) => {
-      execFile(
-        'ffmpeg',
-        [
-          '-y',
-          '-f',
-          'concat',
-          '-safe',
-          '0',
-          '-i',
-          concatListPath,
-          '-c:a',
-          'libopus',
-          '-b:a',
-          '48k',
-          '-vbr',
-          'on',
-          '-ar',
-          '48000',
-          '-ac',
-          '1',
-          tmpOut,
-        ],
-        { timeout: 12000 },
-        async (err) => {
-          if (err) {
-            resolve(null);
-            return;
-          }
-          const out = await fs.promises.readFile(tmpOut).catch(() => null);
-          resolve(out && out.length > 100 ? out : null);
-        }
-      );
-    });
-    if (oggBuf) {
-      return { buffer: oggBuf, mimetype: 'audio/ogg; codecs=opus' };
-    }
-  } finally {
-    for (const p of partPaths) fs.promises.unlink(p).catch(() => {});
-    fs.promises.unlink(concatListPath).catch(() => {});
-    fs.promises.unlink(tmpOut).catch(() => {});
-  }
-
-  return { buffer: Buffer.concat(mp3Buffers), mimetype: 'audio/mpeg' };
-}
-
 function escapeXml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -3185,20 +3076,24 @@ async function sendWhatsAppMessageAction(
     }
 
     if (!sent && options?.asVoiceNote && cleanMsg) {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en&client=tw-ob&q=${encodeURIComponent(cleanMsg.slice(0, 200))}`;
-      const audioRes = await fetch(ttsUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-      if (audioRes.ok) {
-        const audioBuf = Buffer.from(await audioRes.arrayBuffer());
-        if (audioBuf.length >= 100) {
-          sent = await sock.sendMessage(
-            resolved.jid,
-            { audio: audioBuf, mimetype: 'audio/mpeg', ptt: true },
-            quotedTarget ? { quoted: quotedTarget } : undefined
-          ).catch(() =>
-            sock.sendMessage(resolved.jid!, { audio: audioBuf, mimetype: 'audio/mpeg', ptt: true })
-          );
-          sentMediaType = 'audio';
-        }
+      try {
+        const vn = await synthesizeVoiceNote(cleanMsg, runtime.config.ttsLanguage || 'en');
+        const audioPayload: AnyMessageContent = {
+          audio: vn.buffer,
+          mimetype: vn.mimetype,
+          ptt: vn.ptt,
+          seconds: vn.seconds,
+          ...(vn.waveform ? { waveform: vn.waveform } : {}),
+        };
+        sent = await sock.sendMessage(
+          resolved.jid,
+          audioPayload,
+          quotedTarget ? { quoted: quotedTarget } : undefined
+        ).catch(() => sock.sendMessage(resolved.jid!, audioPayload));
+        sentMediaType = 'audio';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to generate voice note.';
+        return { ok: false, summary: `Voice note failed: ${msg}` };
       }
     }
 
@@ -6755,30 +6650,40 @@ async function runMenuCommand(
   if (cmd === 'tts' || cmd === 'speak') {
     const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
     const quotedText = ctxInfo?.quotedMessage ? extractWhatsAppText({ message: ctxInfo.quotedMessage }).trim() : '';
-    const ttsText = (arg || quotedText).trim();
+    const parsedInput = cmd === 'tts'
+      ? parseTtsCommandInput(arg, runtime.config.ttsLanguage || 'en')
+      : { lang: runtime.config.ttsLanguage || 'en', text: arg.trim() };
+    const ttsText = (parsedInput.text || quotedText).trim();
+    const ttsLang = parsedInput.lang || runtime.config.ttsLanguage || 'en';
     if (!ttsText) {
       return {
         matched: true,
-        reply: `Usage: *${prefix}${cmd} Hello everyone!* (or reply to a text message with *${prefix}${cmd}*)`,
+        reply: `Usage: *${prefix}${cmd} Hello everyone!* (or *${prefix}tts fr Bonjour*, or reply to a text message)`,
         reason: `Command: ${cmd} hint`,
       };
     }
     if (!ctx?.sock || !ctx.remoteJid) {
-      return { matched: true, reply: `🔊 TTS ready (${runtime.config.ttsLanguage || 'en'}): "${ttsText.slice(0, 120)}"`, reason: `Command: ${cmd}` };
+      return { matched: true, reply: `🔊 TTS ready (${ttsLang}): "${ttsText.slice(0, 120)}"`, reason: `Command: ${cmd}` };
     }
     try {
       ctx.onWillReply?.();
-      const synth = await synthesizeSpeechBuffer(ttsText, runtime.config.ttsLanguage || 'en');
+      const vn = await synthesizeVoiceNote(ttsText, ttsLang);
       await sendMediaOrTextToJid(
         runtime,
         ctx.sock,
         ctx.remoteJid,
-        { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
+        {
+          audio: vn.buffer,
+          mimetype: vn.mimetype,
+          ptt: vn.ptt,
+          seconds: vn.seconds,
+          ...(vn.waveform ? { waveform: vn.waveform } : {}),
+        },
         ctx.rawMsg
       );
       return {
         matched: true,
-        reply: `Sent voice note for "${ttsText.slice(0, 50)}"`,
+        reply: `Sent voice note (${vn.seconds}s, ${ttsLang}) for "${ttsText.slice(0, 50)}"`,
         alreadySentOnWhatsApp: true,
         reason: `Command: ${cmd}`,
       };
@@ -10674,10 +10579,16 @@ async function startWhatsAppSocket(
 
             if (incomingWasVoiceNote && runtime.config.voiceAutoReplyTts && result.reply.length <= 500) {
               try {
-                const synth = await synthesizeSpeechBuffer(result.reply, runtime.config.ttsLanguage || 'en');
+                const vn = await synthesizeVoiceNote(result.reply, runtime.config.ttsLanguage || 'en');
                 const voiceSent = await sock.sendMessage(
                   remoteJid,
-                  { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
+                  {
+                    audio: vn.buffer,
+                    mimetype: vn.mimetype,
+                    ptt: vn.ptt,
+                    seconds: vn.seconds,
+                    ...(vn.waveform ? { waveform: vn.waveform } : {}),
+                  },
                   { quoted: msg }
                 );
                 if (voiceSent?.key?.id) runtime.sentBotMessageIds.add(voiceSent.key.id);

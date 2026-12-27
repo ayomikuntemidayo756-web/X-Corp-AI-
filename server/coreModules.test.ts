@@ -37,6 +37,13 @@ import {
 } from './replyDelay.ts';
 import { formatTextForWhatsApp } from './whatsappFormat.ts';
 import { renderAnswerCardPng } from './visualCard.ts';
+import {
+  cleanTextForSpeech,
+  computeWaveformFromPcm,
+  parseTtsCommandInput,
+  splitSpeechChunks,
+  synthesizeVoiceNote,
+} from './voiceNote.ts';
 import { computeAccountKey, isValidAccountKey } from './adminRoutes.ts';
 import {
   DEFAULT_MAX_CONCURRENT_SESSIONS,
@@ -504,6 +511,57 @@ describe('server/visualCard', () => {
       Array.from(png.subarray(0, 8)),
       [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
     );
+  });
+});
+
+describe('server/voiceNote', () => {
+  it('cleans markdown/math/URLs/emojis for natural speech and parses [lang] prefixes', () => {
+    const speech = cleanTextForSpeech('### *Answer:* $\\frac{17}{30}$ ✅ https://example.com 6 × 2 = 12');
+    assert.doesNotMatch(speech, /https?:\/\//);
+    assert.doesNotMatch(speech, /[#*\\✅]/);
+    assert.match(speech, /17 over 30/);
+    assert.match(speech, /6 times 2 = 12/);
+
+    const chunks = splitSpeechChunks('First sentence is here. Second sentence follows cleanly. Third one finishes it.', 45);
+    assert.ok(chunks.length >= 2);
+    assert.ok(chunks.every((c) => c.length <= 45));
+
+    assert.deepEqual(parseTtsCommandInput('fr Bonjour le monde', 'en'), {
+      lang: 'fr',
+      text: 'Bonjour le monde',
+    });
+    assert.deepEqual(parseTtsCommandInput('hello everyone', 'en'), {
+      lang: 'en',
+      text: 'hello everyone',
+    });
+    assert.deepEqual(parseTtsCommandInput('do not skip me', 'es'), {
+      lang: 'es',
+      text: 'do not skip me',
+    });
+  });
+
+  it('computes a 64-bar WhatsApp waveform from signed 16-bit PCM', () => {
+    const samples = 6400;
+    const pcm = Buffer.alloc(samples * 2);
+    for (let i = 0; i < samples; i += 1) {
+      const amp = i < samples / 2 ? 2000 : 20000;
+      const val = Math.round(Math.sin(i / 8) * amp);
+      pcm.writeInt16LE(val, i * 2);
+    }
+    const wf = computeWaveformFromPcm(pcm, 64);
+    assert.equal(wf.length, 64);
+    assert.ok(wf[50] > wf[10], 'Expected louder second half to produce taller bars');
+    assert.ok(Array.from(wf).every((v) => v >= 0 && v <= 100));
+  });
+
+  it('synthesizes a valid native WhatsApp OGG/Opus PTT voice note with duration and waveform', async () => {
+    const vn = await synthesizeVoiceNote('Hello there, your voice note is working now!', 'en');
+    assert.equal(vn.mimetype, 'audio/ogg; codecs=opus');
+    assert.equal(vn.ptt, true);
+    assert.ok(vn.seconds >= 1, `Expected duration >= 1s, got ${vn.seconds}`);
+    assert.equal(vn.buffer.subarray(0, 4).toString('ascii'), 'OggS');
+    assert.ok(vn.waveform && vn.waveform.length === 64, 'Expected 64-byte waveform');
+    assert.ok(Math.max(...Array.from(vn.waveform)) >= 50, 'Expected non-flat waveform');
   });
 });
 
