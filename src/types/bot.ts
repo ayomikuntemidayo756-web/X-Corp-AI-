@@ -403,6 +403,7 @@ export interface AnalyticsSnapshot {
 }
 
 export interface AdminAccountSummary {
+  accountKey?: string;
   uidPrefix: string;
   maskedEmail: string | null;
   status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';

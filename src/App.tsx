@@ -811,6 +811,42 @@ export default function App() {
     return data;
   }, [getAuthHeaders]);
 
+  const handleAdminDisconnectSession = useCallback(
+    async (accountKey: string): Promise<void> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(
+        `/api/admin/sessions/${encodeURIComponent(accountKey)}/disconnect`,
+        {
+          method: 'POST',
+          headers,
+        }
+      );
+      const data = await readApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to disconnect session.');
+      }
+    },
+    [getAuthHeaders]
+  );
+
+  const handleAdminResetQuota = useCallback(
+    async (accountKey: string): Promise<void> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(
+        `/api/admin/accounts/${encodeURIComponent(accountKey)}/reset-quota`,
+        {
+          method: 'POST',
+          headers,
+        }
+      );
+      const data = await readApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to reset user quota.');
+      }
+    },
+    [getAuthHeaders]
+  );
+
   const handleTestSandboxReply = useCallback(
     async (
       message: string,
@@ -1320,7 +1356,11 @@ export default function App() {
                 />
               )}
               {effectiveTab === 'admin' && isAdminUser && (
-                <AdminView onFetchOverview={handleFetchAdminOverview} />
+                <AdminView
+                  onFetchOverview={handleFetchAdminOverview}
+                  onDisconnectSession={handleAdminDisconnectSession}
+                  onResetQuota={handleAdminResetQuota}
+                />
               )}
             </>
           )}

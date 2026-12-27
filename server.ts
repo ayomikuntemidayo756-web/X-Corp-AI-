@@ -102,8 +102,15 @@ import {
   DEFAULT_UNANSWERED_REPLY_DELAY_MIN,
   ReplyDelayScheduler,
   clampUnansweredReplyDelayMin,
+  hasOwnerRepliedSince,
+  planResumedPendingReplies,
   shouldDelayDirectMessage,
+  type PersistedPendingReply,
 } from './server/replyDelay.ts';
+import { formatTextForWhatsApp } from './server/whatsappFormat.ts';
+import { renderAnswerCardPng } from './server/visualCard.ts';
+import { registerAdminRoutes } from './server/adminRoutes.ts';
+import { registerWhatsAppRoutes } from './server/whatsappRoutes.ts';
 import { canStartNewSession, clampMaxSessions } from './server/sessionCap.ts';
 import {
   BOT_CONFIG_INT_RULES,
@@ -178,12 +185,134 @@ function isAdminWhatsAppPhone(phoneOrJid: string | undefined | null): boolean {
   return checkAdminPhone(phoneOrJid, ADMIN_PHONES);
 }
 
+function recordOwnerReplyAndCancelPending(
+  runtime: UserBotRuntime,
+  keys: Array<string | undefined | null>,
+  options?: { replyText?: string; saveMemory?: boolean; threadKey?: string }
+): void {
+  const now = Date.now();
+  const normalizedKeys = new Set<string>();
+  for (const raw of keys) {
+    if (!raw || !raw.trim()) continue;
+    const key = canonicalThreadKey(raw);
+    if (!key) continue;
+    normalizedKeys.add(key);
+    runtime.lastOwnerReplyAt.set(key, now);
+    // Also record raw digits key so @lid vs @s.whatsapp.net match cleanly when available
+    const digits = raw.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+    if (digits.length >= 7) {
+      normalizedKeys.add(digits);
+      runtime.lastOwnerReplyAt.set(digits, now);
+    }
+  }
+  if (runtime.lastOwnerReplyAt.size > 1000) {
+    const oldest = runtime.lastOwnerReplyAt.keys().next().value;
+    if (oldest) runtime.lastOwnerReplyAt.delete(oldest);
+  }
+
+  const allTargets = Array.from(normalizedKeys);
+  if (allTargets.length > 0) {
+    runtime.replyDelayScheduler.cancel(...allTargets);
+    if (runtime.restoredPendingDmReplies.length > 0) {
+      runtime.restoredPendingDmReplies = runtime.restoredPendingDmReplies.filter((entry) => {
+        const entryKey = canonicalThreadKey(entry.threadKey);
+        if (normalizedKeys.has(entryKey)) return false;
+        const entryPhone = entry.phone?.replace(/\D/g, '') || '';
+        if (entryPhone && normalizedKeys.has(entryPhone)) return false;
+        return !entry.aliases.some((alias) => normalizedKeys.has(canonicalThreadKey(alias)));
+      });
+    }
+  }
+
+  if (options?.saveMemory && options.threadKey) {
+    const tKey = canonicalThreadKey(options.threadKey);
+    const label = (options.replyText || '').trim() || '[Owner replied]';
+    const prev = runtime.memory[tKey] ?? [];
+    runtime.memory[tKey] = [
+      ...prev,
+      {
+        id: makeId('msg'),
+        role: 'owner' as const,
+        text: label.slice(0, 500),
+        timestamp: new Date(now).toISOString(),
+      },
+    ].slice(-40);
+  }
+  saveRuntimeCache(runtime);
+}
+
+function ownerRepliedSinceMessage(
+  runtime: UserBotRuntime,
+  receivedAtMs: number | undefined,
+  threadKey: string,
+  keys: Array<string | undefined | null>
+): boolean {
+  if (!receivedAtMs || !Number.isFinite(receivedAtMs) || receivedAtMs <= 0) return false;
+  const expandedKeys: Array<string | undefined | null> = [threadKey, ...keys];
+  for (const raw of keys) {
+    if (!raw) continue;
+    const digits = raw.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+    if (digits.length >= 7) expandedKeys.push(digits);
+  }
+  if (hasOwnerRepliedSince(runtime.lastOwnerReplyAt, receivedAtMs, expandedKeys, canonicalThreadKey)) {
+    return true;
+  }
+  // Defense-in-depth: also check conversation memory for any owner turn newer than the contact's message
+  const mem = runtime.memory[canonicalThreadKey(threadKey)] ?? [];
+  for (let i = mem.length - 1; i >= 0; i -= 1) {
+    const m = mem[i];
+    if (m.role !== 'owner') continue;
+    const ts = new Date(m.timestamp).getTime();
+    if (Number.isFinite(ts) && ts >= receivedAtMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function cancelPendingContactReply(runtime: UserBotRuntime, ...keys: Array<string | undefined | null>): void {
-  runtime.replyDelayScheduler.cancel(...keys);
+  recordOwnerReplyAndCancelPending(runtime, keys);
 }
 
 function clearAllPendingContactReplies(runtime: UserBotRuntime): void {
+  const hadRestored = runtime.restoredPendingDmReplies.length > 0;
+  runtime.restoredPendingDmReplies = [];
   runtime.replyDelayScheduler.clearAll();
+  if (hadRestored) {
+    saveRuntimeCache(runtime);
+  }
+}
+
+async function disconnectWhatsAppRuntime(runtime: UserBotRuntime, reason = 'Disconnected'): Promise<void> {
+  runtime.manualDisconnect = true;
+  clearAllPendingContactReplies(runtime);
+  if (runtime.reconnectTimer) {
+    clearTimeout(runtime.reconnectTimer);
+    runtime.reconnectTimer = null;
+  }
+  if (runtime.sock) {
+    try {
+      await runtime.sock.logout();
+    } catch {
+      // ignore logout error if already closed
+    }
+    try {
+      runtime.sock.end(undefined);
+    } catch {
+      // ignore close error
+    }
+    runtime.sock = null;
+  }
+  const sessionDir = getSafeSessionDir(runtime.uid);
+  if (fs.existsSync(sessionDir)) {
+    fs.rmSync(sessionDir, { recursive: true, force: true });
+  }
+  runtime.status = 'disconnected';
+  runtime.pairingCode = null;
+  runtime.phoneNumber = null;
+  runtime.accountName = null;
+  runtime.errorMessage = null;
+  console.log(`[WA:${runtime.uid}] ${reason}`);
 }
 
 function recordModelOutcome(model: string, ok: boolean, errMsg?: string): void {
@@ -858,7 +987,9 @@ interface UserBotRuntime {
   >;
   processedMessageIds: Map<string, number>;
   greetedChats: Map<string, number>;
-  replyDelayScheduler: ReplyDelayScheduler;
+  replyDelayScheduler: ReplyDelayScheduler<PersistedPendingReply>;
+  restoredPendingDmReplies: PersistedPendingReply[];
+  lastOwnerReplyAt: Map<string, number>;
   accountEmail: string | null;
   isAdminAccount: boolean;
   dailyAiUsage: {
@@ -1111,11 +1242,20 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       dailyMetrics: {},
       processedMessageIds: new Map(),
       greetedChats: new Map(),
-      replyDelayScheduler: new ReplyDelayScheduler(canonicalThreadKey),
+      replyDelayScheduler: undefined as unknown as ReplyDelayScheduler<PersistedPendingReply>,
+      restoredPendingDmReplies: [],
+      lastOwnerReplyAt: new Map(),
       accountEmail: null,
       isAdminAccount: false,
       dailyAiUsage: { date: getUtcDateKey(), count: 0, mediaCount: 0 },
     };
+    rt.replyDelayScheduler = new ReplyDelayScheduler<PersistedPendingReply>(
+      canonicalThreadKey,
+      () => {
+        const activeRt = userRuntimes.get(uid);
+        if (activeRt) saveRuntimeCache(activeRt);
+      }
+    );
     userRuntimes.set(uid, rt);
   }
   return rt;
@@ -1474,12 +1614,12 @@ function matchesRule(message: string, rule: ReplyRule): boolean {
 }
 
 function formatFinalReply(raw: string, config: BotConfig): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
+  const cleaned = formatTextForWhatsApp(raw);
+  if (!cleaned) return '';
   if (config.appendAutoTag && config.autoTagText.trim()) {
-    return `${trimmed}\n${config.autoTagText.trim()}`;
+    return `${cleaned}\n${config.autoTagText.trim()}`;
   }
-  return trimmed;
+  return cleaned;
 }
 
 function formatUptime(ms: number): string {
@@ -4799,6 +4939,38 @@ const OWNER_ASSISTANT_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'send_visual_card',
+    description:
+      'Render and send a clean visual PNG answer/solution card image directly into the chat (ideal for math solutions, study questions, step-by-step explanations, or when the user asks for a visual/non-text reply).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Short card header, e.g. "Question 21 Solution" or "Quick Summary".',
+        },
+        answer: {
+          type: Type.STRING,
+          description: 'Main bold answer line (plain math, no LaTeX), e.g. "Option A — 17/30".',
+        },
+        steps: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Up to 5 short working steps using plain math (e.g. "Total fruits = 6 + 11 + 13 = 30").',
+        },
+        tip: {
+          type: Type.STRING,
+          description: 'Optional 1-line takeaway tip.',
+        },
+        caption: {
+          type: Type.STRING,
+          description: 'Short clean WhatsApp caption to send with the image.',
+        },
+      },
+      required: ['title', 'answer', 'steps'],
+    },
+  },
+  {
     name: 'update_bot_settings',
     description:
       'Update bot controls such as public/private mode, auto-reply toggle, status view/react, AFK away message, or default status privacy.',
@@ -4951,7 +5123,8 @@ async function runOwnerAssistantChat(
     'ACCURACY & REASONING:',
     '- Think through math, dates, logic, technical questions, and tool arguments carefully step-by-step before replying.',
     '- Never guess or fabricate facts, numbers, message histories, or tool results. If live info is needed and web_search cannot retrieve it, clearly tell the owner instead of guessing.',
-    'CAPABILITIES — You CAN do almost everything on WhatsApp and live web search:',
+    'CAPABILITIES — You are NOT text-only! You CAN do rich multimodal & WhatsApp actions:',
+    '- Send visual PNG answer/solution cards (send_visual_card) for math, exam, or study questions and whenever the user asks for a visual/non-text answer!',
     '- Send messages, voice notes (as_voice_note=true), polls, locations, contact cards (vCards), and moving animated reaction GIFs to DMs or Groups.',
     '- Delete/unsend sent messages (delete_whatsapp_message), edit sent messages (edit_whatsapp_message), react with emojis (react_whatsapp_message), forward messages/media (forward_whatsapp_message), and archive/pin/mute/mark-unread chats (manage_whatsapp_chat).',
     '- Read BOTH personal 1-on-1 DM chat history AND group chat history (list_chats, get_chat_messages, get_group_recent_messages).',
@@ -4960,9 +5133,13 @@ async function runOwnerAssistantChat(
     '- Create and manage WhatsApp groups (create, add/remove/promote/demote, rename, lock/unlock, invite links, join, leave via manage_whatsapp_group) and account settings (check numbers, block/unblock, fetch/set bio, profile pic, display name via manage_whatsapp_account).',
     '- Search the live web and read webpages in real time (web_search).',
     '- Execute all fun/game/GIF reaction commands (run_bot_command sends real moving MP4/gifPlayback animated GIFs directly on WhatsApp!).',
+    'WHATSAPP FORMATTING & META-AI STYLE (MANDATORY):',
+    '- Write short, clean, scannable WhatsApp replies like Meta AI: put the FINAL ANSWER on line 1 (e.g. "You got it right — *Option A: 17/30* ✅"), then "Here\'s why:" with 2–4 short working lines, and an optional 1-line tip.',
+    '- NEVER output raw LaTeX (no $$, $, \\frac, \\text, \\times), NEVER output Markdown headings (###), horizontal rules (---), or double-asterisk (**bold**). Use plain fractions like 17/30, Unicode math (×, ÷, ², √, ≤, ≥, ≠), and single *asterisks* for bold only.',
+    '- When answering a photo/math/study question, send a crisp PNG card with send_visual_card when helpful (or whenever the user asks for non-text/visual answers) plus a short caption — keep answers concise and crystal clear!',
     'CRITICAL RULES:',
     '- VERBATIM MESSAGE RULE: Whenever the owner tells you what to send or reply to someone or to a group chat (e.g. "tell Tech Group I am on my way" or "reply to John in Family group saying Call me at 6"), call send_whatsapp_message with the owner’s EXACT wording unchanged. Never paraphrase or alter the owner’s words unless explicitly asked to compose/draft.',
-    '- Never tell the user you lack WhatsApp capabilities listed above (deleting/editing messages, reading DM history, reading stickers/audio/PDFs, sending real animated GIFs on WhatsApp, applying status privacy filters, or live web search) — USE the tools! Only external non-WhatsApp phone apps (banking, Instagram, phone OS settings) are outside WhatsApp.',
+    '- Never tell the user you lack WhatsApp capabilities listed above (deleting/editing messages, reading DM history, reading stickers/audio/PDFs, sending visual PNG answer cards, sending voice notes, sending real animated GIFs on WhatsApp, applying status privacy filters, or live web search) — USE the tools! Only external non-WhatsApp phone apps (banking, Instagram, phone OS settings) are outside WhatsApp.',
     '- Never claim you sent, edited, deleted, or posted anything unless the tool succeeded.',
     `- Current Bot Mode: ${(runtime.config.botMode || 'public').toUpperCase()} | Auto-Reply: ${runtime.config.automationEnabled ? 'Active' : 'Paused'} | Status Privacy Default: ${runtime.statusPrivacyMode}${runtime.statusPrivacyContacts.length ? ` (${runtime.statusPrivacyContacts.join(', ')})` : ''} | Prefix: ${prefix}`,
     contactsPreview ? `- Saved Contacts: ${contactsPreview}` : '',
@@ -4999,7 +5176,7 @@ async function runOwnerAssistantChat(
       const calls = resp.functionCalls;
       const modelContent = resp.candidates?.[0]?.content;
       if (!calls || calls.length === 0 || !modelContent) {
-        const textOut = (respResult.text || resp.text || '').trim();
+        const textOut = formatTextForWhatsApp(respResult.text || resp.text || '');
         return {
           reply: alreadySentMediaOrPoll ? '' : textOut || actionsTaken.join('\n') || 'Done!',
           alreadySentOnWhatsApp: alreadySentMediaOrPoll,
@@ -5361,6 +5538,35 @@ async function runOwnerAssistantChat(
           const res = await runLiveWebSearchAction(String(args.query || ''));
           if (res.ok) actionsTaken.push('web_search');
           output = { ok: res.ok, summary: res.summary };
+        } else if (call.name === 'send_visual_card') {
+          if (!ctx?.sock || !ctx.remoteJid) {
+            output = { ok: false, summary: 'WhatsApp must be connected to send a visual card.' };
+          } else {
+            const title = String(args.title || 'Solution').trim();
+            const answer = String(args.answer || '').trim();
+            const steps = Array.isArray(args.steps)
+              ? args.steps.map((s) => String(s)).filter(Boolean)
+              : [];
+            const tip = typeof args.tip === 'string' ? args.tip.trim() : undefined;
+            const captionRaw = typeof args.caption === 'string' ? args.caption.trim() : '';
+            const caption = formatTextForWhatsApp(
+              captionRaw || `*${answer}*${tip ? `\n${tip}` : ''}`
+            );
+            const png = await renderAnswerCardPng({ title, answer, steps, tip });
+            if (png) {
+              const sent = await ctx.sock.sendMessage(
+                ctx.remoteJid,
+                { image: png, mimetype: 'image/png', caption },
+                ctx.rawMsg ? { quoted: ctx.rawMsg } : undefined
+              );
+              if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+              alreadySentMediaOrPoll = true;
+              actionsTaken.push('visual_card');
+              output = { ok: true, summary: 'Sent visual PNG solution card on WhatsApp.' };
+            } else {
+              output = { ok: false, summary: 'Visual renderer unavailable; reply cleanly in formatted text.' };
+            }
+          }
         } else if (call.name === 'schedule_whatsapp_message') {
           const delayStr = String(args.delay || '10m');
           const recipient = String(args.recipient || 'me');
@@ -8519,7 +8725,7 @@ async function generateAutoReplyForRuntime(
       `Emoji preference: ${emojiRule}`,
       `Current date & time: ${nowDate} (${new Date().toISOString().slice(0, 10)})`,
       'ACCURACY & HONESTY (MANDATORY): Think carefully before replying. Double-check any math, logic, dates, or factual claims silently first. NEVER guess, bluff, or invent unknown private plans, prices, locations, schedules, or promises on behalf of the owner. If you are not sure about a private detail or live external fact not present in Verified Facts or this chat, be honest and say you will check or ask for clarification instead of giving a wrong answer.',
-      `Target length: Keep reply natural and concise (around or under ${effectiveMaxWords} words). Output ONLY the WhatsApp reply text (no quotes or markdown headers).`,
+      `Target length: Keep reply natural and concise (around or under ${effectiveMaxWords} words). Output ONLY clean WhatsApp text (no quotes, NO ### headings, NO --- rules, NO **double asterisks**, and NO LaTeX like $$, $, \\frac, or \\text). Put the direct answer first, use plain fractions like 17/30, and use Unicode math (×, ÷, ², √, ≤, ≥, ≠).`,
       'CRITICAL ISOLATION: Stay strictly focused on THIS single conversation only. Never mention or carry over topics, names, or promises from any other chat.',
       `Current chat partner: ${senderLabel}${params.isGroup && groupConfig ? ` (in group "${groupConfig.subject}")` : ''}.`,
     ];
@@ -8695,6 +8901,14 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
         dailyAiUsage: runtime.dailyAiUsage,
         accountEmail: runtime.accountEmail,
         leaderboard: getLeaderboardForUid(runtime.uid, 100),
+        pendingDmReplies:
+          runtime.replyDelayScheduler.size > 0
+            ? runtime.replyDelayScheduler
+                .exportPending()
+                .map((p) => p.meta)
+                .filter((m): m is PersistedPendingReply => Boolean(m))
+            : runtime.restoredPendingDmReplies,
+        lastOwnerReplyAt: Object.fromEntries(Array.from(runtime.lastOwnerReplyAt.entries()).slice(-500)),
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
     } catch {
@@ -8729,6 +8943,8 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       dailyAiUsage?: UserBotRuntime['dailyAiUsage'];
       accountEmail?: string | null;
       leaderboard?: LeaderboardEntry[];
+      pendingDmReplies?: PersistedPendingReply[];
+      lastOwnerReplyAt?: Record<string, number>;
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
     if (parsed.advancedConfig) {
@@ -8833,9 +9049,211 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     if (Array.isArray(parsed.leaderboard)) {
       loadLeaderboardForUid(runtime.uid, parsed.leaderboard);
     }
+    if (Array.isArray(parsed.pendingDmReplies)) {
+      runtime.restoredPendingDmReplies = parsed.pendingDmReplies;
+    }
+    if (parsed.lastOwnerReplyAt && typeof parsed.lastOwnerReplyAt === 'object') {
+      for (const [k, v] of Object.entries(parsed.lastOwnerReplyAt)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          runtime.lastOwnerReplyAt.set(k, v);
+        }
+      }
+    }
   } catch {
     // Non-fatal cache read
   }
+}
+
+async function deliverDeferredDmReply(
+  runtime: UserBotRuntime,
+  sock: WASocket,
+  entry: PersistedPendingReply
+): Promise<void> {
+  if (runtime.manualDisconnect || runtime.status !== 'connected' || runtime.sock !== sock) {
+    return;
+  }
+  const pauseUntilMs = runtime.config.pauseUntil
+    ? new Date(runtime.config.pauseUntil).getTime()
+    : 0;
+  if (!runtime.config.automationEnabled || (pauseUntilMs > 0 && pauseUntilMs > Date.now())) {
+    return;
+  }
+  if (
+    ownerRepliedSinceMessage(runtime, entry.receivedAtMs, entry.threadKey, [
+      entry.remoteJid,
+      entry.pnJid,
+      ...entry.aliases,
+    ])
+  ) {
+    console.log(
+      `[WA:${runtime.uid}] Skipping deferred DM reply to "${entry.contactName}" — owner already replied.`
+    );
+    return;
+  }
+
+  const afterDelayLabel = `after ${entry.delayMin}m unanswered`;
+  const result = await generateAutoReplyForRuntime(runtime, {
+    contactName: entry.contactName,
+    phone: entry.phone,
+    message: entry.text,
+    isGroup: false,
+    source: 'whatsapp-linked',
+    ctx: {
+      sock,
+      remoteJid: entry.remoteJid,
+      fallbackJid: entry.pnJid && entry.pnJid !== entry.remoteJid ? entry.pnJid : undefined,
+      threadKey: entry.threadKey,
+      isOwnerSender: false,
+      isSelfChat: false,
+    },
+  });
+
+  if (
+    ownerRepliedSinceMessage(runtime, entry.receivedAtMs, entry.threadKey, [
+      entry.remoteJid,
+      entry.pnJid,
+      ...entry.aliases,
+    ])
+  ) {
+    console.log(
+      `[WA:${runtime.uid}] Aborting deferred DM send to "${entry.contactName}" — owner replied during generation.`
+    );
+    return;
+  }
+
+  if (result.reply) {
+    result.reply = formatTextForWhatsApp(result.reply);
+  }
+  if (result.reason && !result.reason.includes('unanswered')) {
+    result.reason = `${result.reason} (${afterDelayLabel})`;
+  }
+
+  const nowIso = new Date().toISOString();
+  let replyEntry: ChatMessage | undefined;
+  if (result.reply && !result.skipped && result.status === 'replied') {
+    if (result.alreadySentOnWhatsApp) {
+      runtime.stats.totalMessagesAnswered += 1;
+      replyEntry = {
+        id: makeId('msg'),
+        role: 'bot',
+        text: result.reply,
+        timestamp: nowIso,
+        engine: result.engine,
+        latencyMs: result.latencyMs,
+        status: 'delivered',
+      };
+    } else {
+      try {
+        let sent;
+        try {
+          sent = await sock.sendMessage(entry.remoteJid, { text: result.reply });
+        } catch (primaryErr) {
+          if (entry.pnJid && entry.pnJid !== entry.remoteJid) {
+            sent = await sock.sendMessage(entry.pnJid, { text: result.reply });
+          } else {
+            throw primaryErr;
+          }
+        }
+        runtime.stats.totalMessagesAnswered += 1;
+        bumpDailyMetric(runtime, 'answered', result.latencyMs);
+        if (sent?.key?.id) {
+          runtime.sentBotMessageIds.add(sent.key.id);
+          recordOutgoingMessageInArchive(
+            runtime,
+            entry.remoteJid,
+            entry.contactName,
+            sent,
+            result.reply,
+            'text'
+          );
+        }
+        replyEntry = {
+          id: makeId('msg'),
+          role: 'bot',
+          text: result.reply,
+          timestamp: new Date().toISOString(),
+          engine: result.engine,
+          latencyMs: result.latencyMs,
+          status: 'delivered',
+        };
+      } catch (sendErr) {
+        result.status = 'error';
+        result.reason =
+          sendErr instanceof Error ? sendErr.message : 'Failed to send resumed WhatsApp reply';
+        recordRuntimeError(runtime, 'wa-send', result.reason);
+      }
+    }
+  }
+
+  if (replyEntry && !result.error && !result.reason?.startsWith('Failover notice')) {
+    runtime.memory[entry.threadKey] = [...(runtime.memory[entry.threadKey] ?? []), replyEntry].slice(-40);
+  }
+
+  const logSettings = runtime.advancedConfig.loggingSettings;
+  const shouldSkipLog = result.status === 'skipped' && logSettings?.saveSkippedLogs === false;
+  if (!shouldSkipLog && (logSettings?.saveIncomingLogs !== false || result.status !== 'replied')) {
+    const maskPhone = (p?: string) =>
+      p && logSettings?.maskSensitivePhones && p.length > 5
+        ? `${p.slice(0, 3)}****${p.slice(-2)}`
+        : p;
+    runtime.pendingEvents = [
+      ...runtime.pendingEvents,
+      {
+        threadId: entry.threadKey,
+        contactName: entry.contactName,
+        phone: entry.phone,
+        incomingMessage: {
+          id: makeId('msg'),
+          role: 'contact' as const,
+          text: entry.text,
+          timestamp: nowIso,
+        },
+        replyMessage: replyEntry,
+        logEntry: {
+          id: makeId('log'),
+          timestamp: nowIso,
+          source: 'whatsapp-linked' as const,
+          contact: entry.contactName,
+          phone: maskPhone(entry.phone),
+          incomingMessage: entry.text,
+          reply: replyEntry?.text ?? null,
+          status: result.status,
+          reason: result.reason,
+          engine: result.engine,
+          latencyMs: result.latencyMs,
+        },
+      },
+    ].slice(-50);
+  }
+  saveRuntimeCache(runtime);
+}
+
+function resumePersistedDmReplies(runtime: UserBotRuntime, sock: WASocket): void {
+  if (runtime.restoredPendingDmReplies.length === 0) return;
+  const pendingToRestore = runtime.restoredPendingDmReplies;
+  runtime.restoredPendingDmReplies = [];
+  const plan = planResumedPendingReplies(pendingToRestore);
+
+  for (const { entry, delayMs } of plan.toSchedule) {
+    if (runtime.replyDelayScheduler.hasPending(entry.threadKey)) continue;
+    const targetFireAt = Date.now() + delayMs;
+    runtime.replyDelayScheduler.schedule(
+      entry.threadKey,
+      delayMs,
+      entry.aliases,
+      () => {
+        void deliverDeferredDmReply(runtime, sock, entry);
+      },
+      Date.now(),
+      { ...entry, fireAtMs: targetFireAt }
+    );
+  }
+  if (plan.toSchedule.length > 0 || plan.discardedCount > 0) {
+    console.log(
+      `[WA:${runtime.uid}] Restored ${plan.toSchedule.length} pending DM timer(s) (${plan.discardedCount} stale discarded).`
+    );
+  }
+  saveRuntimeCache(runtime);
 }
 
 const ESSENTIAL_KEY_TYPES = [
@@ -9374,6 +9792,7 @@ async function startWhatsAppSocket(
       runtime.accountName = sock.user?.name || 'WhatsApp Linked';
       console.log(`[WA:${runtime.uid}] Connected as +${runtime.phoneNumber}`);
       recordAuditEvent(runtime, 'connection', 'whatsapp', `Linked device connected (+${runtime.phoneNumber || 'unknown'})`);
+      resumePersistedDmReplies(runtime, sock);
     } else if (connection === 'close') {
       if (runtime.manualDisconnect) {
         runtime.status = 'disconnected';
@@ -9882,12 +10301,26 @@ async function startWhatsAppSocket(
     }
 
     // Allow owner to run commands anywhere; in self-chat, respond to every user message.
-    // Any regular manual reply from the owner cancels pending 5-minute contact timers for this chat.
-    if (msg.key.fromMe && !isSelfChat) {
+    // Any manual reply from the owner (text, voice note, photo, sticker, etc.) immediately records lastOwnerReplyAt
+    // and cancels pending unanswered DM timers across every JID alias for this chat.
+    if (msg.key.fromMe && !isSelfChat && !runtime.sentBotMessageIds.has(msgId)) {
+      const ownerAliases = [
+        remoteJid,
+        normalizedRemote,
+        pnJid,
+        remoteAlt,
+        normalizedAlt,
+        rawPhone ? `${rawPhone}@s.whatsapp.net` : undefined,
+      ];
       if (!(runtime.config.menuEnabled && isCommand)) {
-        cancelPendingContactReply(runtime, remoteJid, pnJid);
+        recordOwnerReplyAndCancelPending(runtime, ownerAliases, {
+          replyText: text || '[Owner replied]',
+          saveMemory: !isGroup,
+          threadKey: canonicalThreadKey(remoteJid),
+        });
         return;
       }
+      recordOwnerReplyAndCancelPending(runtime, ownerAliases);
     }
 
     let effectiveText = text;
@@ -9985,7 +10418,25 @@ async function startWhatsAppSocket(
     const executeAndDeliverReply = async (options?: {
       alreadySavedIncoming?: boolean;
       afterDelayLabel?: string;
+      receivedAtMs?: number;
     }) => {
+      if (
+        options?.receivedAtMs &&
+        ownerRepliedSinceMessage(runtime, options.receivedAtMs, threadKey, [
+          remoteJid,
+          normalizedRemote,
+          pnJid,
+          remoteAlt,
+          normalizedAlt,
+          rawPhone ? `${rawPhone}@s.whatsapp.net` : undefined,
+        ])
+      ) {
+        console.log(
+          `[WA:${runtime.uid}] Cancelled delayed DM reply to "${contactName}" — owner already replied.`
+        );
+        return;
+      }
+
       const result = await generateAutoReplyForRuntime(runtime, {
         contactName,
         phone: isGroup ? undefined : rawPhone,
@@ -10004,6 +10455,26 @@ async function startWhatsAppSocket(
         },
       });
 
+      if (
+        options?.receivedAtMs &&
+        ownerRepliedSinceMessage(runtime, options.receivedAtMs, threadKey, [
+          remoteJid,
+          normalizedRemote,
+          pnJid,
+          remoteAlt,
+          normalizedAlt,
+          rawPhone ? `${rawPhone}@s.whatsapp.net` : undefined,
+        ])
+      ) {
+        console.log(
+          `[WA:${runtime.uid}] Aborted delayed DM send to "${contactName}" — owner replied during generation.`
+        );
+        return;
+      }
+
+      if (result.reply) {
+        result.reply = formatTextForWhatsApp(result.reply);
+      }
       if (options?.afterDelayLabel && result.reason && !result.reason.includes('unanswered')) {
         result.reason = `${result.reason} (${options.afterDelayLabel})`;
       }
@@ -10180,10 +10651,38 @@ async function startWhatsAppSocket(
       saveRuntimeCache(runtime);
 
       // Reset any existing unanswered DM timer to configured minutes from the latest message
+      const receivedAtMs = Date.now();
+      const delayMs = unansweredDelayMin * 60 * 1000;
+      const fireAtMs = receivedAtMs + delayMs;
+      const allAliases = Array.from(
+        new Set(
+          [
+            threadKey,
+            remoteJid,
+            normalizedRemote,
+            pnJid,
+            remoteAlt,
+            normalizedAlt,
+            rawPhone ? `${rawPhone}@s.whatsapp.net` : '',
+          ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        )
+      );
+      const persistedMeta: PersistedPendingReply = {
+        threadKey,
+        remoteJid,
+        ...(pnJid ? { pnJid } : {}),
+        contactName,
+        ...(rawPhone ? { phone: rawPhone } : {}),
+        text: effectiveText,
+        delayMin: unansweredDelayMin,
+        fireAtMs,
+        receivedAtMs,
+        aliases: allAliases,
+      };
       runtime.replyDelayScheduler.schedule(
         threadKey,
-        unansweredDelayMin * 60 * 1000,
-        [pnJid],
+        delayMs,
+        allAliases,
         () => {
           if (runtime.manualDisconnect || runtime.status !== 'connected' || runtime.sock !== sock) {
             return;
@@ -10197,8 +10696,11 @@ async function startWhatsAppSocket(
           void executeAndDeliverReply({
             alreadySavedIncoming: true,
             afterDelayLabel: `after ${unansweredDelayMin}m unanswered`,
+            receivedAtMs,
           });
-        }
+        },
+        receivedAtMs,
+        persistedMeta
       );
 
       console.log(
@@ -10214,13 +10716,43 @@ async function startWhatsAppSocket(
   };
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type !== 'notify') return;
+    if (type !== 'notify' && type !== 'append') return;
     for (const msg of messages) {
       const remoteJid = msg.key.remoteJid;
       const msgId = msg.key.id;
       if (!remoteJid || !msgId) continue;
       if (runtime.sentBotMessageIds.has(msgId)) continue;
       if (remoteJid.endsWith('@newsletter')) continue;
+
+      // WhatsApp often syncs manual owner replies sent from a phone/desktop as type === 'append'.
+      // Immediately cancel any pending unanswered DM timer for that chat (never auto-reply on append).
+      if (type === 'append') {
+        if (msg.key.fromMe && remoteJid !== 'status@broadcast') {
+          const normRemote = jidNormalizedUser(remoteJid);
+          const remoteAlt = (msg.key as { remoteJidAlt?: string }).remoteJidAlt;
+          const normAlt = remoteAlt ? jidNormalizedUser(remoteAlt) : '';
+          const ownJid = getOwnWhatsAppJid(sock);
+          const ownLid = (sock.user as { lid?: string } | undefined)?.lid
+            ? jidNormalizedUser((sock.user as { lid?: string }).lid!)
+            : '';
+          const isSelf = Boolean(
+            (ownJid && (normRemote === ownJid || normAlt === ownJid)) ||
+              (ownLid && (normRemote === ownLid || normAlt === ownLid))
+          );
+          if (!isSelf) {
+            recordOwnerReplyAndCancelPending(
+              runtime,
+              [remoteJid, normRemote, remoteAlt, normAlt],
+              {
+                replyText: extractWhatsAppText(msg).trim() || '[Owner replied]',
+                saveMemory: !remoteJid.endsWith('@g.us'),
+                threadKey: canonicalThreadKey(remoteJid),
+              }
+            );
+          }
+        }
+        continue;
+      }
 
       // Auto-View & Auto-React to WhatsApp Status updates (non-blocking)
       if (remoteJid === 'status@broadcast') {
@@ -11235,130 +11767,40 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
   });
 
-  // List joined WhatsApp groups & recent group messages for exact group replies
-  app.get('/api/wa/groups', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    if (!runtime.sock || runtime.status !== 'connected') {
-      res.json({ groups: [] });
-      return;
-    }
-    try {
-      const participating = await runtime.sock.groupFetchAllParticipating();
-      const archivedAll = Array.from(runtime.messageArchive.values());
-      const ownJid = getOwnWhatsAppJid(runtime.sock);
-      const ownLid = (runtime.sock.user as { lid?: string } | undefined)?.lid
-        ? jidNormalizedUser((runtime.sock.user as { lid?: string }).lid!)
-        : '';
-
-      const groups = Object.values(participating)
-        .map((g) => {
-          const isAdmin = Boolean(
-            g.participants?.some(
-              (p) =>
-                (p.admin === 'admin' || p.admin === 'superadmin') &&
-                participantMatchesAnyJid(p as { id?: string; lid?: string; phoneNumber?: string }, [
-                  ownJid,
-                  ownLid,
-                ])
-            )
-          );
-          const recentMessages = archivedAll
-            .filter((m) => m.remoteJid === g.id)
-            .slice(-12)
-            .map((m) => ({
-              id: m.id,
-              sender: m.senderName,
-              fromMe: m.fromMe,
-              text: (m.textContent || m.caption || `[${m.mediaType}]`).slice(0, 180),
-              timestamp: m.timestamp,
-            }));
-          return {
-            id: g.id,
-            subject: g.subject || g.id,
-            participantsCount: g.participants?.length ?? 0,
-            isAdmin,
-            recentMessages,
-          };
-        })
-        .sort((a, b) => a.subject.localeCompare(b.subject));
-      res.json({ groups });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to load WhatsApp groups.',
-      });
-    }
+  registerWhatsAppRoutes(app, {
+    menuCommands: MENU_COMMANDS,
+    maxConcurrentSessions: MAX_CONCURRENT_SESSIONS,
+    requireFirebaseAuth,
+    getOrCreateRuntime,
+    getAllRuntimes: () => Array.from(userRuntimes.values()),
+    getOwnWhatsAppJid,
+    participantMatchesAnyJid,
+    sendWhatsAppMessageAction,
+    cancelPendingContactReply,
+    readMediaBuffer,
+    getSafeMediaPath,
+    recordRuntimeError,
+    buildTelemetrySnapshot,
+    saveRuntimeCache,
+    saveKnownContact,
+    normalizePhone,
+    startWhatsAppSocket,
+    disconnectRuntime: disconnectWhatsAppRuntime,
+    makeId,
   });
 
-  // Send exact verbatim message or quoted reply into a WhatsApp group chat
-  app.post('/api/wa/group-reply', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    const body = (req.body ?? {}) as {
-      group?: unknown;
-      message?: unknown;
-      replyToMessageId?: unknown;
-      gifReaction?: unknown;
-    };
-
-    const group = typeof body.group === 'string' ? body.group.trim() : '';
-    const message = typeof body.message === 'string' ? body.message.trim() : '';
-    const replyToMessageId =
-      typeof body.replyToMessageId === 'string' ? body.replyToMessageId.trim() : undefined;
-    const gifReaction =
-      typeof body.gifReaction === 'string' ? body.gifReaction.trim() : undefined;
-
-    if (!group || !message) {
-      res.status(400).json({ error: 'Select a WhatsApp group and enter the exact message to send.' });
-      return;
-    }
-
-    const result = await sendWhatsAppMessageAction(runtime, runtime.sock, group, message, {
-      preferGroup: true,
-      replyToMsgId: replyToMessageId,
-      gifReaction,
-    });
-    if (!result.ok) {
-      res.status(400).json({ error: result.summary });
-      return;
-    }
-    cancelPendingContactReply(runtime, group, result.jid);
-    res.json({ ok: true, summary: result.summary });
-  });
-
-  // Authenticated Vault media retrieval
-  app.get('/api/wa/media/:mediaId', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-    const rawId = req.params.mediaId ?? '';
-    const media = readMediaBuffer(uid, rawId);
-    if (!media) {
-      res.status(404).json({ error: 'Media item not found.' });
-      return;
-    }
-    res.setHeader('Content-Type', media.mimeType);
-    res.setHeader('Content-Length', String(media.buffer.length));
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.send(media.buffer);
-  });
-
-  app.delete('/api/wa/media/:mediaId', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-    try {
-      const filePath = getSafeMediaPath(uid, req.params.mediaId ?? '');
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      const metaPath = `${filePath}.meta.json`;
-      if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
-    } catch {
-      // Ignore missing or invalid
-    }
-    res.json({ ok: true });
+  registerAdminRoutes(app, {
+    serverStartedAt: SERVER_STARTED_AT,
+    maxConcurrentSessions: MAX_CONCURRENT_SESSIONS,
+    dailyAiLimit: DAILY_AI_LIMIT,
+    dailyMediaLimit: DAILY_MEDIA_LIMIT,
+    getTotalBlockedRequests: () => totalBlockedRequests,
+    buildAiHealthSnapshot,
+    getRuntimes: () => Array.from(userRuntimes.values()),
+    requireAdmin,
+    disconnectRuntime: disconnectWhatsAppRuntime,
+    saveRuntimeCache,
+    recordAdminAudit: (runtime, summary) => recordAuditEvent(runtime, 'admin', 'admin-console', summary),
   });
 
   // Sync user's Firestore settings/advanced/groups/rules/contacts into server memory
@@ -11548,38 +11990,6 @@ async function startServer(): Promise<void> {
       activeGamesCount: getActiveGameCount(uid),
       telemetry: buildTelemetrySnapshot(runtime),
       groupConfigs: Array.from(runtime.groupConfigs.values()),
-    });
-  });
-
-  // Verified admin-only server overview (no private chat/contact content exposed)
-  app.get('/api/admin/overview', async (req, res) => {
-    const uid = await requireAdmin(req, res);
-    if (!uid) return;
-    const accounts = Array.from(userRuntimes.values()).map((rt) => {
-      ensureDailyAiUsageCurrent(rt);
-      const maskedEmail = rt.accountEmail
-        ? rt.accountEmail.replace(/^(.{2}).*(@.*)$/, '$1***$2')
-        : null;
-      return {
-        uidPrefix: rt.uid.slice(0, 8),
-        maskedEmail,
-        status: rt.status,
-        isAdmin: rt.isAdminAccount,
-        usedToday: rt.dailyAiUsage.count,
-        mediaUsedToday: rt.dailyAiUsage.mediaCount,
-        totalAnswered: rt.stats.totalMessagesAnswered,
-      };
-    });
-    res.json({
-      uptimeSeconds: Math.round((Date.now() - SERVER_STARTED_AT) / 1000),
-      totalAccountsLoaded: accounts.length,
-      connectedSessions: accounts.filter((a) => a.status === 'connected').length,
-      maxSessions: MAX_CONCURRENT_SESSIONS,
-      dailyAiLimit: DAILY_AI_LIMIT,
-      dailyMediaLimit: DAILY_MEDIA_LIMIT,
-      totalBlockedRequests,
-      aiHealth: buildAiHealthSnapshot(),
-      accounts: accounts.sort((a, b) => b.usedToday - a.usedToday),
     });
   });
 
@@ -11955,268 +12365,6 @@ async function startServer(): Promise<void> {
       groupConfigs: Array.from(runtime.groupConfigs.values()),
       rules: runtime.rules,
       scheduledTasks: runtime.scheduledTasks,
-    });
-  });
-
-  app.post('/api/wa/profile', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-    const runtime = getOrCreateRuntime(uid);
-    if (!runtime.sock || runtime.status !== 'connected') {
-      res.status(400).json({ error: 'Link WhatsApp first before updating your WhatsApp profile.' });
-      return;
-    }
-    const body = (req.body ?? {}) as { name?: unknown; bio?: unknown };
-    const actions: string[] = [];
-    try {
-      if (typeof body.name === 'string' && body.name.trim()) {
-        await runtime.sock.updateProfileName(body.name.trim().slice(0, 60));
-        actions.push('display name');
-      }
-      if (typeof body.bio === 'string' && body.bio.trim()) {
-        await runtime.sock.updateProfileStatus(body.bio.trim().slice(0, 140));
-        actions.push('About bio');
-      }
-      res.json({ ok: true, summary: actions.length ? `Updated WhatsApp ${actions.join(' & ')}.` : 'No changes submitted.' });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to update WhatsApp profile.';
-      recordRuntimeError(runtime, 'wa-profile', msg);
-      res.status(502).json({ error: msg });
-    }
-  });
-
-  // Get live WhatsApp Linked Device status & drain queued incoming events, vault items & config updates
-  app.get('/api/wa/status', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
-    runtime.isAdminAccount = res.locals.isAdmin === true;
-    const events = runtime.pendingEvents;
-    runtime.pendingEvents = [];
-    const vaultItems = runtime.pendingVaultItems;
-    runtime.pendingVaultItems = [];
-    const configPatch =
-      Object.keys(runtime.pendingConfigPatch).length > 0 ? runtime.pendingConfigPatch : undefined;
-    runtime.pendingConfigPatch = {};
-
-    res.json({
-      status: runtime.status,
-      pairingCode: runtime.pairingCode,
-      phoneNumber: runtime.phoneNumber,
-      accountName: runtime.accountName,
-      errorMessage: runtime.errorMessage,
-      menuCommands: MENU_COMMANDS,
-      statusPrivacy: {
-        mode: runtime.statusPrivacyMode,
-        contacts: runtime.statusPrivacyContacts,
-      },
-      telemetry: buildTelemetrySnapshot(runtime),
-      events,
-      vaultItems,
-      configPatch,
-    });
-  });
-
-  // Update default WhatsApp Status privacy audience (All Contacts / Only Share With / Exclude Contacts)
-  app.post('/api/wa/status-privacy', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    const body = (req.body ?? {}) as { mode?: unknown; contacts?: unknown };
-    const mode: StatusPrivacyMode =
-      body.mode === 'only_share_with' || body.mode === 'exclude_contacts'
-        ? body.mode
-        : 'all_contacts';
-    const contacts = Array.isArray(body.contacts)
-      ? body.contacts.map((v) => String(v).trim()).filter(Boolean)
-      : [];
-
-    runtime.statusPrivacyMode = mode;
-    runtime.statusPrivacyContacts = mode === 'all_contacts' ? [] : contacts;
-    saveRuntimeCache(runtime);
-
-    res.json({
-      ok: true,
-      statusPrivacy: {
-        mode: runtime.statusPrivacyMode,
-        contacts: runtime.statusPrivacyContacts,
-      },
-    });
-  });
-
-  // Discover contacts from linked WhatsApp session & cached chats/groups for selective auto-reply
-  app.get('/api/wa/contacts', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    if (runtime.sock && runtime.status === 'connected') {
-      try {
-        const groups = await runtime.sock.groupFetchAllParticipating();
-        for (const group of Object.values(groups)) {
-          for (const p of group.participants ?? []) {
-            if (p.id && p.id.endsWith('@s.whatsapp.net')) {
-              saveKnownContact(runtime, { jid: p.id });
-            }
-          }
-        }
-      } catch {
-        // Non-fatal group participant scan error
-      }
-    }
-
-    const ownPhone = normalizePhone(runtime.phoneNumber ?? undefined);
-    const list = Array.from(runtime.knownContacts.values())
-      .filter((c) => !ownPhone || c.phone !== ownPhone)
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    res.json({ contacts: list });
-  });
-
-  // Generate an 8-character WhatsApp Linked Device pairing code for user's phone number
-  app.post('/api/wa/pair', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const body = (req.body ?? {}) as { phoneNumber?: unknown };
-    const rawPhone = typeof body.phoneNumber === 'string' ? body.phoneNumber : '';
-    const cleanPhone = normalizePhone(rawPhone);
-
-    if (cleanPhone.length < 8 || cleanPhone.length > 15) {
-      res.status(400).json({
-        error: 'Enter your full WhatsApp number with country code (digits only, e.g. 2348012345678).',
-      });
-      return;
-    }
-
-    const capCheck = canStartNewSession({
-      uid,
-      isAdmin: res.locals.isAdmin === true,
-      maxSessions: MAX_CONCURRENT_SESSIONS,
-      sessions: Array.from(userRuntimes.values()).map((rt) => ({
-        uid: rt.uid,
-        status: rt.status,
-        hasSocket: Boolean(rt.sock),
-      })),
-    });
-    if (!capCheck.allowed) {
-      res.status(503).json({
-        error: capCheck.reason || 'Maximum concurrent WhatsApp sessions reached.',
-      });
-      return;
-    }
-
-    const runtime = getOrCreateRuntime(uid);
-    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
-    runtime.isAdminAccount = res.locals.isAdmin === true;
-    try {
-      const code = await startWhatsAppSocket(runtime, {
-        pairPhone: cleanPhone,
-        resetAuth: true,
-      });
-      res.json({
-        status: runtime.status,
-        pairingCode: code,
-        phoneNumber: cleanPhone,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to generate pairing code.';
-      runtime.status = 'error';
-      runtime.errorMessage = msg;
-      res.status(502).json({ error: msg });
-    }
-  });
-
-  // Unlink / disconnect WhatsApp Linked Device
-  app.post('/api/wa/disconnect', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    runtime.manualDisconnect = true;
-    clearAllPendingContactReplies(runtime);
-    if (runtime.reconnectTimer) {
-      clearTimeout(runtime.reconnectTimer);
-      runtime.reconnectTimer = null;
-    }
-    if (runtime.sock) {
-      try {
-        await runtime.sock.logout();
-      } catch {
-        // ignore logout error if already closed
-      }
-      try {
-        runtime.sock.end(undefined);
-      } catch {
-        // ignore
-      }
-      runtime.sock = null;
-    }
-    const sessionDir = getSafeSessionDir(uid);
-    if (fs.existsSync(sessionDir)) {
-      fs.rmSync(sessionDir, { recursive: true, force: true });
-    }
-    runtime.status = 'disconnected';
-    runtime.pairingCode = null;
-    runtime.phoneNumber = null;
-    runtime.accountName = null;
-    runtime.errorMessage = null;
-
-    res.json({ ok: true });
-  });
-
-  // Send manual WhatsApp message via Linked Device
-  app.post('/api/wa/send', async (req, res) => {
-    const uid = await requireFirebaseAuth(req, res);
-    if (!uid) return;
-
-    const runtime = getOrCreateRuntime(uid);
-    const body = (req.body ?? {}) as { phone?: unknown; contact?: unknown; message?: unknown };
-    const rawPhone = typeof body.phone === 'string' ? normalizePhone(body.phone) : '';
-    const contactName = typeof body.contact === 'string' ? body.contact.trim() : '';
-    const message = typeof body.message === 'string' ? body.message.trim() : '';
-
-    if (!message) {
-      res.status(400).json({ error: 'Message text is required.' });
-      return;
-    }
-
-    const matched = runtime.contacts.find(
-      (c) => c.name.toLowerCase() === contactName.toLowerCase()
-    );
-    const targetPhone = rawPhone || normalizePhone(matched?.phone);
-
-    let delivered = false;
-    if (runtime.sock && runtime.status === 'connected' && targetPhone) {
-      try {
-        const jid = `${targetPhone}@s.whatsapp.net`;
-        const sent = await runtime.sock.sendMessage(jid, { text: message });
-        if (sent?.key?.id) {
-          runtime.sentBotMessageIds.add(sent.key.id);
-        }
-        cancelPendingContactReply(runtime, jid, targetPhone);
-        delivered = true;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to send via WhatsApp.';
-        res.status(502).json({ error: msg });
-        return;
-      }
-    }
-
-    res.json({
-      ok: true,
-      delivered,
-      message: {
-        id: makeId('msg'),
-        role: 'owner',
-        text: message,
-        timestamp: new Date().toISOString(),
-        engine: 'manual',
-        status: delivered ? 'delivered' : 'sent',
-      },
     });
   });
 

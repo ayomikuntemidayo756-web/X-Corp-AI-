@@ -11,7 +11,7 @@ RUN npx esbuild server.ts --bundle --platform=node --format=esm --packages=exter
 
 FROM node:22.18.0-slim AS runner
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg imagemagick fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

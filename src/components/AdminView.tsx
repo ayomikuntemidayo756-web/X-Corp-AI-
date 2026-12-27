@@ -4,14 +4,18 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cpu,
+  PowerOff,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import type { AdminOverviewSnapshot } from '../types/bot';
+import type { AdminAccountSummary, AdminOverviewSnapshot } from '../types/bot';
 
 interface AdminViewProps {
   onFetchOverview: () => Promise<AdminOverviewSnapshot>;
+  onDisconnectSession?: (accountKey: string) => Promise<void>;
+  onResetQuota?: (accountKey: string) => Promise<void>;
 }
 
 function formatDuration(seconds: number): string {
@@ -23,11 +27,18 @@ function formatDuration(seconds: number): string {
   return `${s}s`;
 }
 
-export default function AdminView({ onFetchOverview }: AdminViewProps) {
+export default function AdminView({
+  onFetchOverview,
+  onDisconnectSession,
+  onResetQuota,
+}: AdminViewProps) {
   const [data, setData] = useState<AdminOverviewSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [confirmDisconnectKey, setConfirmDisconnectKey] = useState<string | null>(null);
 
   const load = useCallback(
     async (isManual = false) => {
@@ -51,6 +62,43 @@ export default function AdminView({ onFetchOverview }: AdminViewProps) {
     void load(false);
   }, [load]);
 
+  const handleDisconnect = async (acc: AdminAccountSummary) => {
+    if (!onDisconnectSession || !acc.accountKey) return;
+    if (confirmDisconnectKey !== acc.accountKey) {
+      setConfirmDisconnectKey(acc.accountKey);
+      return;
+    }
+    setBusyAction(`disconnect:${acc.accountKey}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await onDisconnectSession(acc.accountKey);
+      setConfirmDisconnectKey(null);
+      setNotice(`Disconnected session for ${acc.maskedEmail || acc.uidPrefix}.`);
+      await load(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to disconnect session.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetQuota = async (acc: AdminAccountSummary) => {
+    if (!onResetQuota || !acc.accountKey) return;
+    setBusyAction(`quota:${acc.accountKey}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await onResetQuota(acc.accountKey);
+      setNotice(`Reset daily AI quota for ${acc.maskedEmail || acc.uidPrefix}.`);
+      await load(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reset user quota.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div className="space-y-5 min-w-0">
       <div className="deck-panel rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -63,7 +111,7 @@ export default function AdminView({ onFetchOverview }: AdminViewProps) {
             System Overview &amp; Quotas
           </h2>
           <p className="text-xs text-slate-400">
-            Aggregate health across loaded accounts. Private chats, contacts, and phone numbers are never shown.
+            Aggregate health and session controls across loaded accounts. Private chats, contacts, and phone numbers are never shown.
           </p>
         </div>
 
@@ -82,6 +130,13 @@ export default function AdminView({ onFetchOverview }: AdminViewProps) {
         <div className="bg-rose-950/35 border border-rose-500/35 rounded-2xl p-4 flex items-center gap-3 text-sm text-rose-100">
           <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="bg-emerald-950/35 border border-emerald-500/35 rounded-2xl p-4 flex items-center gap-3 text-sm text-emerald-100">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{notice}</span>
         </div>
       )}
 
@@ -219,54 +274,115 @@ export default function AdminView({ onFetchOverview }: AdminViewProps) {
                       <th className="py-3 px-4 text-right">Text Today</th>
                       <th className="py-3 px-4 text-right">Media Today</th>
                       <th className="py-3 px-4 text-right">Answered</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
-                    {data.accounts.map((acc) => (
-                      <tr key={acc.uidPrefix} className="hover:bg-slate-800/30">
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-100">
-                            {acc.maskedEmail || 'Account'}
-                          </div>
-                          <div className="font-mono text-[11px] text-slate-500">
-                            {acc.uidPrefix}…
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`font-semibold ${
-                              acc.isAdmin ? 'text-[#5FF7CE]' : 'text-slate-300'
-                            }`}
-                          >
-                            {acc.isAdmin ? 'Admin' : 'Standard'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`capitalize ${
-                              acc.status === 'connected'
-                                ? 'text-emerald-300'
-                                : acc.status === 'error'
-                                  ? 'text-rose-300'
-                                  : 'text-slate-400'
-                            }`}
-                          >
-                            {acc.status}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-100">
-                          {acc.usedToday}
-                          {!acc.isAdmin ? `/${data.dailyAiLimit}` : ''}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
-                          {acc.mediaUsedToday}
-                          {!acc.isAdmin ? `/${data.dailyMediaLimit}` : ''}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
-                          {acc.totalAnswered}
-                        </td>
-                      </tr>
-                    ))}
+                    {data.accounts.map((acc) => {
+                      const rowKey = acc.accountKey || acc.uidPrefix;
+                      const isSessionActive =
+                        acc.status === 'connected' ||
+                        acc.status === 'connecting' ||
+                        acc.status === 'pairing';
+                      const isConfirming =
+                        Boolean(acc.accountKey) && confirmDisconnectKey === acc.accountKey;
+                      const disconnecting =
+                        Boolean(acc.accountKey) && busyAction === `disconnect:${acc.accountKey}`;
+                      const resetting =
+                        Boolean(acc.accountKey) && busyAction === `quota:${acc.accountKey}`;
+                      const canReset =
+                        Boolean(onResetQuota && acc.accountKey) &&
+                        (acc.usedToday > 0 || acc.mediaUsedToday > 0);
+                      const canDisconnect =
+                        Boolean(onDisconnectSession && acc.accountKey) && isSessionActive;
+
+                      return (
+                        <tr key={rowKey} className="hover:bg-slate-800/30">
+                          <td className="py-3 px-4">
+                            <div className="font-medium text-slate-100">
+                              {acc.maskedEmail || 'Account'}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              {acc.uidPrefix}…
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`font-semibold ${
+                                acc.isAdmin ? 'text-[#5FF7CE]' : 'text-slate-300'
+                              }`}
+                            >
+                              {acc.isAdmin ? 'Admin' : 'Standard'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`capitalize ${
+                                acc.status === 'connected'
+                                  ? 'text-emerald-300'
+                                  : acc.status === 'error'
+                                    ? 'text-rose-300'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {acc.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-100">
+                            {acc.usedToday}
+                            {!acc.isAdmin ? `/${data.dailyAiLimit}` : ''}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
+                            {acc.mediaUsedToday}
+                            {!acc.isAdmin ? `/${data.dailyMediaLimit}` : ''}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
+                            {acc.totalAnswered}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {onResetQuota && acc.accountKey && (
+                                <button
+                                  type="button"
+                                  disabled={!canReset || resetting || disconnecting}
+                                  onClick={() => void handleResetQuota(acc)}
+                                  className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-700 bg-[#060A13] hover:bg-slate-800 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                >
+                                  <RotateCcw
+                                    className={`w-3 h-3 text-[#5FF7CE] ${resetting ? 'animate-spin' : ''}`}
+                                  />
+                                  <span>{resetting ? 'Resetting...' : 'Reset Quota'}</span>
+                                </button>
+                              )}
+                              {onDisconnectSession && acc.accountKey && (
+                                <button
+                                  type="button"
+                                  disabled={!canDisconnect || disconnecting || resetting}
+                                  onBlur={() => {
+                                    if (isConfirming) setConfirmDisconnectKey(null);
+                                  }}
+                                  onClick={() => void handleDisconnect(acc)}
+                                  className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap ${
+                                    isConfirming
+                                      ? 'border-rose-500/70 bg-rose-600/25 text-rose-100'
+                                      : 'border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 text-rose-200'
+                                  }`}
+                                >
+                                  <PowerOff className="w-3 h-3" />
+                                  <span>
+                                    {disconnecting
+                                      ? 'Stopping...'
+                                      : isConfirming
+                                        ? 'Confirm?'
+                                        : 'Disconnect'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -27,10 +27,17 @@ import {
 import { buildConversationContextBlock, filterCleanMemoryTurns } from './memory.ts';
 import {
   DEFAULT_UNANSWERED_REPLY_DELAY_MIN,
+  MAX_PENDING_REPLY_STALE_MS,
   ReplyDelayScheduler,
   clampUnansweredReplyDelayMin,
+  hasOwnerRepliedSince,
+  planResumedPendingReplies,
   shouldDelayDirectMessage,
+  type PersistedPendingReply,
 } from './replyDelay.ts';
+import { formatTextForWhatsApp } from './whatsappFormat.ts';
+import { renderAnswerCardPng } from './visualCard.ts';
+import { computeAccountKey, isValidAccountKey } from './adminRoutes.ts';
 import {
   DEFAULT_MAX_CONCURRENT_SESSIONS,
   canStartNewSession,
@@ -348,6 +355,171 @@ describe('server/replyDelay', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(cancelledFired, false);
+  });
+
+  it('exports metadata with onChange callbacks and plans restart recovery safely', async () => {
+    let changes = 0;
+    const scheduler = new ReplyDelayScheduler<PersistedPendingReply>(
+      (k) => k.trim().toLowerCase(),
+      () => {
+        changes += 1;
+      }
+    );
+
+    const now = 1_700_000_000_000;
+    const meta: PersistedPendingReply = {
+      threadKey: '15551112222@s.whatsapp.net',
+      remoteJid: '15551112222@s.whatsapp.net',
+      contactName: 'Ada',
+      phone: '15551112222',
+      text: 'Are you available?',
+      delayMin: 5,
+      fireAtMs: now + 60_000,
+      aliases: ['15551112222@s.whatsapp.net'],
+    };
+
+    scheduler.schedule(meta.threadKey, 60_000, [], () => {}, now, meta);
+    assert.equal(changes, 1);
+    const exported = scheduler.exportPending();
+    assert.equal(exported.length, 1);
+    assert.equal(exported[0].meta?.text, 'Are you available?');
+    assert.equal(exported[0].fireAtMs, now + 60_000);
+
+    scheduler.clearAll();
+    assert.equal(changes, 2);
+    assert.equal(scheduler.exportPending().length, 0);
+
+    const plan = planResumedPendingReplies(
+      [
+        { ...meta, threadKey: 'future', fireAtMs: now + 120_000 },
+        { ...meta, threadKey: 'overdue-1', fireAtMs: now - 30_000 },
+        { ...meta, threadKey: 'overdue-2', fireAtMs: now - 60_000 },
+        { ...meta, threadKey: 'too-stale', fireAtMs: now - MAX_PENDING_REPLY_STALE_MS - 1_000 },
+        { invalid: true },
+      ],
+      now
+    );
+
+    assert.equal(plan.discardedCount, 2);
+    assert.equal(plan.toSchedule.length, 3);
+    assert.equal(plan.toSchedule[0].entry.threadKey, 'future');
+    assert.equal(plan.toSchedule[0].delayMs, 120_000);
+    assert.equal(plan.toSchedule[1].entry.threadKey, 'overdue-1');
+    assert.equal(plan.toSchedule[1].delayMs, 3_000);
+    assert.equal(plan.toSchedule[2].entry.threadKey, 'overdue-2');
+    assert.equal(plan.toSchedule[2].delayMs, 4_500);
+  });
+
+  it('detects owner replies across alias keys and preserves receivedAtMs on resume', () => {
+    const map = new Map<string, number>();
+    const receivedAtMs = 1_700_000_010_000;
+    map.set('15557654321@s.whatsapp.net', receivedAtMs - 1_000);
+    assert.equal(
+      hasOwnerRepliedSince(map, receivedAtMs, ['999@lid', '15557654321@s.whatsapp.net']),
+      false
+    );
+
+    map.set('15557654321@s.whatsapp.net', receivedAtMs + 5_000);
+    assert.equal(
+      hasOwnerRepliedSince(map, receivedAtMs, ['999@lid', '15557654321@S.WHATSAPP.NET']),
+      true
+    );
+    assert.equal(hasOwnerRepliedSince(map, receivedAtMs, ['unknown@lid']), false);
+    assert.equal(hasOwnerRepliedSince(map, 0, ['15557654321@s.whatsapp.net']), false);
+
+    const plan = planResumedPendingReplies(
+      [
+        {
+          threadKey: '15551112222@s.whatsapp.net',
+          remoteJid: '15551112222@s.whatsapp.net',
+          contactName: 'Ada',
+          text: 'Hello',
+          delayMin: 5,
+          fireAtMs: receivedAtMs + 300_000,
+          receivedAtMs,
+          aliases: ['15551112222@s.whatsapp.net'],
+        },
+      ],
+      receivedAtMs + 10_000
+    );
+    assert.equal(plan.toSchedule.length, 1);
+    assert.equal(plan.toSchedule[0].entry.receivedAtMs, receivedAtMs);
+  });
+});
+
+describe('server/whatsappFormat', () => {
+  it('turns raw Markdown and LaTeX math walls into clean WhatsApp replies', () => {
+    const raw = [
+      "I've reviewed the image you sent! Here is the step-by-step solution:",
+      '',
+      '### *Question:*',
+      'In a basket of fruits, there are 6 grapes, 11 bananas, and 13 oranges.',
+      '',
+      '---',
+      '',
+      '### *Step-by-Step Solution:*',
+      '1. *Find total:*',
+      '$$\\text{Total fruits} = 6 + 11 + 13 = 30$$',
+      '2. *Calculate probability:*',
+      '$$\\text{Probability} = \\frac{\\text{Favorable outcomes}}{\\text{Total outcomes}} = \\frac{17}{30}$$',
+      '',
+      '---',
+      '',
+      '### *Answer:*',
+      'The probability is **$\\frac{17}{30}$** (Option A).',
+    ].join('\n');
+
+    const cleaned = formatTextForWhatsApp(raw);
+    assert.doesNotMatch(cleaned, /###/);
+    assert.doesNotMatch(cleaned, /\$\$/);
+    assert.doesNotMatch(cleaned, /\\text/);
+    assert.doesNotMatch(cleaned, /\\frac/);
+    assert.doesNotMatch(cleaned, /^---$/m);
+    assert.doesNotMatch(cleaned, /\*\*/);
+    assert.match(cleaned, /\*Question:\*/);
+    assert.match(cleaned, /Total fruits = 6 \+ 11 \+ 13 = 30/);
+    assert.match(cleaned, /Probability = \(Favorable outcomes\) \/ \(Total outcomes\) = 17\/30/);
+    assert.match(cleaned, /The probability is \*17\/30\* \(Option A\)\./);
+  });
+
+  it('preserves currency amounts while converting Unicode math symbols', () => {
+    const text = 'It costs $50 and $10 off. Formula: $x^2 + \\sqrt{9} \\times 2 \\leq \\frac{1}{2}$';
+    const cleaned = formatTextForWhatsApp(text);
+    assert.match(cleaned, /\$50 and \$10 off/);
+    assert.match(cleaned, /x² \+ √9 × 2 ≤ ½/);
+  });
+});
+
+describe('server/visualCard', () => {
+  it('renders a valid PNG card buffer locally without shell interpolation', async () => {
+    const png = await renderAnswerCardPng({
+      title: 'Question 21 • 100% Check',
+      answer: 'Option A: $\\frac{17}{30}$',
+      steps: ['Total fruits = 6 + 11 + 13 = 30', 'Grape or banana = 6 + 11 = 17'],
+      tip: 'Either... or means add probabilities. @note',
+    });
+    assert.ok(png !== null, 'Expected ImageMagick convert to return a PNG buffer');
+    assert.ok(png.length > 1_000, 'Expected non-trivial PNG size');
+    assert.deepEqual(
+      Array.from(png.subarray(0, 8)),
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    );
+  });
+});
+
+describe('server/adminRoutes', () => {
+  it('generates deterministic opaque account keys and validates format strictly', () => {
+    const key1 = computeAccountKey('firebase-uid-alpha');
+    const key2 = computeAccountKey('firebase-uid-alpha');
+    const key3 = computeAccountKey('firebase-uid-beta');
+
+    assert.equal(key1, key2);
+    assert.notEqual(key1, key3);
+    assert.equal(isValidAccountKey(key1), true);
+    assert.equal(isValidAccountKey('firebase-uid-alpha'), false);
+    assert.equal(isValidAccountKey('../etc/passwd'), false);
+    assert.equal(isValidAccountKey('ZZZZZZZZZZZZZZZZ'), false);
+    assert.equal(isValidAccountKey(''), false);
   });
 });
 
