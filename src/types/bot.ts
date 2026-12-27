@@ -286,6 +286,7 @@ export interface CapabilityAuditItem {
 export interface WhatsAppLinkStatus {
   status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';
   pairingCode?: string | null;
+  qrDataUrl?: string | null;
   phoneNumber?: string | null;
   accountName?: string | null;
   errorMessage?: string | null;

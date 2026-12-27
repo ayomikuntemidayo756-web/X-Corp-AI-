@@ -34,6 +34,7 @@ export interface WhatsAppRuntimeLike {
   sock: WASocket | null;
   status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';
   pairingCode: string | null;
+  qrDataUrl: string | null;
   phoneNumber: string | null;
   accountName: string | null;
   errorMessage: string | null;
@@ -85,7 +86,7 @@ export interface WhatsAppRoutesDeps<TRuntime extends WhatsAppRuntimeLike> {
   normalizePhone: (raw?: string) => string;
   startWhatsAppSocket: (
     runtime: TRuntime,
-    options: { pairPhone: string; resetAuth: boolean }
+    options: { pairPhone?: string; resetAuth: boolean; expectQr?: boolean }
   ) => Promise<string | null>;
   disconnectRuntime: (runtime: TRuntime, reason: string) => Promise<void>;
   makeId: (prefix: string) => string;
@@ -274,6 +275,7 @@ export function registerWhatsAppRoutes<TRuntime extends WhatsAppRuntimeLike>(
     res.json({
       status: runtime.status,
       pairingCode: runtime.pairingCode,
+      qrDataUrl: runtime.qrDataUrl,
       phoneNumber: runtime.phoneNumber,
       accountName: runtime.accountName,
       errorMessage: runtime.errorMessage,
@@ -391,10 +393,67 @@ export function registerWhatsAppRoutes<TRuntime extends WhatsAppRuntimeLike>(
       res.json({
         status: runtime.status,
         pairingCode: code,
+        qrDataUrl: runtime.qrDataUrl,
         phoneNumber: cleanPhone,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate pairing code.';
+      const hasFallbackQr = Boolean(runtime.qrDataUrl && runtime.status === 'pairing');
+      if (!hasFallbackQr) {
+        runtime.status = 'error';
+      }
+      runtime.errorMessage = msg;
+      const isRateLimit = msg.toLowerCase().includes('rate-limited');
+      res.status(isRateLimit ? 429 : 502).json({
+        error: msg,
+        ...(hasFallbackQr ? { status: runtime.status, qrDataUrl: runtime.qrDataUrl } : {}),
+      });
+    }
+  });
+
+  // Generate a scannable WhatsApp Linked Device QR code (fallback or preferred linking method)
+  app.post('/api/wa/qr', async (req, res) => {
+    const uid = await deps.requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const capCheck = canStartNewSession({
+      uid,
+      isAdmin: res.locals.isAdmin === true,
+      maxSessions: deps.maxConcurrentSessions,
+      sessions: deps.getAllRuntimes().map((rt) => ({
+        uid: rt.uid,
+        status: rt.status,
+        hasSocket: Boolean(rt.sock),
+      })),
+    });
+    if (!capCheck.allowed) {
+      res.status(503).json({
+        error: capCheck.reason || 'Maximum concurrent WhatsApp sessions reached.',
+      });
+      return;
+    }
+
+    const runtime = deps.getOrCreateRuntime(uid);
+    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
+    runtime.isAdminAccount = res.locals.isAdmin === true;
+    try {
+      await deps.startWhatsAppSocket(runtime, {
+        resetAuth: true,
+        expectQr: true,
+      });
+      if (!runtime.qrDataUrl) {
+        res.status(502).json({
+          error: 'WhatsApp did not return a QR code in time. Please try again.',
+        });
+        return;
+      }
+      res.json({
+        status: runtime.status,
+        pairingCode: null,
+        qrDataUrl: runtime.qrDataUrl,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate QR code.';
       runtime.status = 'error';
       runtime.errorMessage = msg;
       res.status(502).json({ error: msg });

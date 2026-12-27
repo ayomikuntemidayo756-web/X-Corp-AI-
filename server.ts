@@ -14,9 +14,11 @@ import { getAuth } from 'firebase-admin/auth';
 import makeWASocket, {
   Browsers,
   BufferJSON,
+  DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   initAuthCreds,
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
@@ -309,6 +311,7 @@ async function disconnectWhatsAppRuntime(runtime: UserBotRuntime, reason = 'Disc
   }
   runtime.status = 'disconnected';
   runtime.pairingCode = null;
+  runtime.qrDataUrl = null;
   runtime.phoneNumber = null;
   runtime.accountName = null;
   runtime.errorMessage = null;
@@ -945,6 +948,7 @@ interface UserBotRuntime {
   sock: WASocket | null;
   status: 'disconnected' | 'pairing' | 'connecting' | 'connected' | 'error';
   pairingCode: string | null;
+  qrDataUrl: string | null;
   phoneNumber: string | null;
   accountName: string | null;
   errorMessage: string | null;
@@ -1211,6 +1215,7 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       sock: null,
       status: 'disconnected',
       pairingCode: null,
+      qrDataUrl: null,
       phoneNumber: null,
       accountName: null,
       errorMessage: null,
@@ -1691,27 +1696,88 @@ function saveKnownContact(
 }
 
 let cachedBaileysVersion: { version: [number, number, number]; fetchedAt: number } | null = null;
-const FALLBACK_BAILEYS_VERSION: [number, number, number] = [2, 3000, 1025190524];
+const BUNDLED_BAILEYS_VERSION: [number, number, number] =
+  Array.isArray(DEFAULT_CONNECTION_CONFIG.version) && DEFAULT_CONNECTION_CONFIG.version.length === 3
+    ? (DEFAULT_CONNECTION_CONFIG.version as [number, number, number])
+    : [2, 3000, 1057620564];
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs)
+    ),
+  ]);
+}
 
 async function getBaileysVersionSafe(): Promise<[number, number, number]> {
   if (cachedBaileysVersion && Date.now() - cachedBaileysVersion.fetchedAt < 6 * 3600 * 1000) {
     return cachedBaileysVersion.version;
   }
   try {
-    const res = await Promise.race([
-      fetchLatestBaileysVersion(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Baileys version timeout')), 5000)
-      ),
-    ]);
-    if (Array.isArray(res.version) && res.version.length === 3) {
+    const waWeb = await withTimeout(fetchLatestWaWebVersion({}), 6000, 'WA Web version');
+    if (Array.isArray(waWeb?.version) && waWeb.version.length === 3) {
+      cachedBaileysVersion = { version: waWeb.version as [number, number, number], fetchedAt: Date.now() };
+      return cachedBaileysVersion.version;
+    }
+  } catch {
+    // Fall through to fetchLatestBaileysVersion
+  }
+  try {
+    const res = await withTimeout(fetchLatestBaileysVersion(), 6000, 'Baileys version');
+    if (Array.isArray(res?.version) && res.version.length === 3) {
       cachedBaileysVersion = { version: res.version as [number, number, number], fetchedAt: Date.now() };
       return cachedBaileysVersion.version;
     }
   } catch {
-    // Fallback below if offline or timeout
+    // Fall through to cached or bundled Baileys version
   }
-  return cachedBaileysVersion?.version ?? FALLBACK_BAILEYS_VERSION;
+  return cachedBaileysVersion?.version ?? BUNDLED_BAILEYS_VERSION;
+}
+
+function clearAuthStateFiles(sessionDir: string): void {
+  if (!fs.existsSync(sessionDir)) return;
+  try {
+    const entries = fs.readdirSync(sessionDir);
+    for (const file of entries) {
+      if (file === 'bot-cache.json') continue;
+      if (
+        file === 'auth-state.json' ||
+        file === 'auth-state.json.bak' ||
+        file === 'auth-state.json.tmp' ||
+        file === 'creds.json' ||
+        file.endsWith('.json')
+      ) {
+        try {
+          fs.unlinkSync(path.join(sessionDir, file));
+        } catch {
+          // ignore individual unlink error
+        }
+      }
+    }
+  } catch {
+    // ignore readdir failure
+  }
+}
+
+function formatPairingErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? 'Unknown pairing error');
+  const statusCode = (err as { output?: { statusCode?: number } })?.output?.statusCode;
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('rate-overlimit') || lower.includes('too many') || statusCode === 429) {
+    return 'WhatsApp temporarily rate-limited pairing codes for this number. Wait a few minutes or scan the QR code below instead.';
+  }
+  if (lower.includes('bad-request') || lower.includes('invalid') || statusCode === 400) {
+    return 'WhatsApp rejected the phone number. Enter the full number with country code (digits only, no leading 0 or +).';
+  }
+  if (statusCode === 405 || lower.includes('connection closed') || lower.includes('connection terminated')) {
+    return 'WhatsApp closed the handshake before returning a code. Tap Generate Pairing Code again or scan the QR code below.';
+  }
+  if (lower.includes('timed out') || lower.includes('timeout')) {
+    return 'WhatsApp took too long to respond with a pairing code. Please try again or scan the QR code below.';
+  }
+  return raw;
 }
 
 function buildMenuText(runtime: UserBotRuntime): string {
@@ -9695,7 +9761,7 @@ function archiveAndInspectMedia(
 
 async function startWhatsAppSocket(
   runtime: UserBotRuntime,
-  options?: { pairPhone?: string; resetAuth?: boolean }
+  options?: { pairPhone?: string; resetAuth?: boolean; expectQr?: boolean }
 ): Promise<string | null> {
   if (runtime.reconnectTimer) {
     clearTimeout(runtime.reconnectTimer);
@@ -9714,15 +9780,20 @@ async function startWhatsAppSocket(
 
   const sessionDir = getSafeSessionDir(runtime.uid);
   if (options?.resetAuth && fs.existsSync(sessionDir)) {
-    fs.rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3 });
+    clearAuthStateFiles(sessionDir);
   }
   if (!fs.existsSync(sessionDir)) {
     fs.mkdirSync(sessionDir, { recursive: true });
   }
 
+  const isPairingFlow = Boolean(options?.pairPhone || options?.expectQr);
   runtime.manualDisconnect = false;
   runtime.errorMessage = null;
-  runtime.status = options?.pairPhone ? 'pairing' : 'connecting';
+  if (options?.resetAuth) {
+    runtime.pairingCode = null;
+    runtime.qrDataUrl = null;
+  }
+  runtime.status = isPairingFlow ? 'pairing' : 'connecting';
 
   const { state, saveCreds, flushNow } = await useFastSingleFileAuthState(sessionDir);
   const version = await getBaileysVersionSafe();
@@ -9755,6 +9826,36 @@ async function startWhatsAppSocket(
     flushNow().catch(() => {});
   });
 
+  let resolvePairingReady: (() => void) | null = null;
+  let rejectPairingReady: ((err: Error) => void) | null = null;
+  let pairingReadySettled = false;
+  const pairingReadyPromise = isPairingFlow
+    ? new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (!pairingReadySettled) {
+            pairingReadySettled = true;
+            reject(new Error('WhatsApp handshake timed out while preparing link code.'));
+          }
+        }, 20000);
+        resolvePairingReady = () => {
+          if (!pairingReadySettled) {
+            pairingReadySettled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        rejectPairingReady = (err: Error) => {
+          if (!pairingReadySettled) {
+            pairingReadySettled = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        };
+      })
+    : null;
+  // Prevent unhandled rejection if caller doesn't await (e.g. background reconnect)
+  pairingReadyPromise?.catch(() => {});
+
   const scheduleReconnect = () => {
     if (runtime.manualDisconnect || runtime.reconnectTimer) return;
     const delay = Math.min(30000, Math.round(2500 * Math.pow(1.5, Math.min(runtime.reconnectAttempts, 6))));
@@ -9772,19 +9873,40 @@ async function startWhatsAppSocket(
   };
 
   sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect } = update;
-    if (connection === 'close' && runtime.sock !== sock) {
+    const { connection, lastDisconnect, qr } = update;
+    if (runtime.sock !== sock) {
       // Stale socket (replaced or closed on purpose): never touch shared state or reconnect.
       return;
     }
+    if (qr && !state.creds.registered) {
+      runtime.status = 'pairing';
+      QRCode.toDataURL(qr, { width: 280, margin: 2, color: { dark: '#041418', light: '#FFFFFF' } })
+        .then((dataUrl) => {
+          if (runtime.sock === sock && runtime.status === 'pairing') {
+            runtime.qrDataUrl = dataUrl;
+          }
+        })
+        .catch(() => {});
+      // Emit of `qr` proves Noise handshake completed and WhatsApp accepted pair-device
+      resolvePairingReady?.();
+    }
     if (connection === 'close') {
-      const code = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output
-        ?.statusCode;
+      const errObj = lastDisconnect?.error as { output?: { statusCode?: number }; message?: string } | undefined;
+      const code = errObj?.output?.statusCode;
       console.log(`[WA:${runtime.uid}] Connection closed, status code: ${code ?? 'unknown'}`);
+      if (!pairingReadySettled) {
+        const closeErr = Object.assign(
+          new Error(errObj?.message || `Connection closed (${code ?? 'unknown'})`),
+          { output: { statusCode: code } }
+        );
+        rejectPairingReady?.(closeErr);
+      }
     }
     if (connection === 'open') {
+      resolvePairingReady?.();
       runtime.status = 'connected';
       runtime.pairingCode = null;
+      runtime.qrDataUrl = null;
       runtime.errorMessage = null;
       runtime.reconnectAttempts = 0;
       const userJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : '';
@@ -9807,11 +9929,12 @@ async function startWhatsAppSocket(
         recordAuditEvent(runtime, 'connection', 'whatsapp', 'WhatsApp session logged out from phone');
         runtime.status = 'disconnected';
         runtime.pairingCode = null;
+        runtime.qrDataUrl = null;
         runtime.phoneNumber = null;
         runtime.accountName = null;
         runtime.reconnectAttempts = 0;
         if (fs.existsSync(sessionDir)) {
-          fs.rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3 });
+          clearAuthStateFiles(sessionDir);
         }
       } else {
         recordAuditEvent(runtime, 'connection', 'whatsapp', `Connection dropped (status ${statusCode ?? 'unknown'}), reconnecting`);
@@ -10870,14 +10993,77 @@ async function startWhatsAppSocket(
   if (options?.pairPhone && !state.creds.registered) {
     const cleanPhone = normalizePhone(options.pairPhone);
     if (cleanPhone.length < 8 || cleanPhone.length > 15) {
+      runtime.manualDisconnect = true;
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      if (runtime.sock === sock) runtime.sock = null;
       throw new Error('Enter a valid phone number with country code (e.g. 15551234567).');
     }
     runtime.phoneNumber = cleanPhone;
-    await new Promise((resolve) => setTimeout(resolve, 1800));
-    const code = await sock.requestPairingCode(cleanPhone);
-    const formatted = formatPairingCode(code);
-    runtime.pairingCode = formatted;
-    return formatted;
+    try {
+      await pairingReadyPromise;
+      if (runtime.sock !== sock) {
+        throw new Error('Pairing request was replaced by a newer attempt.');
+      }
+      const code = await withTimeout(
+        sock.requestPairingCode(cleanPhone),
+        15000,
+        'Pairing code request'
+      );
+      const formatted = formatPairingCode(code);
+      runtime.pairingCode = formatted;
+      runtime.errorMessage = null;
+      return formatted;
+    } catch (err) {
+      const friendlyMsg = formatPairingErrorMessage(err);
+      const isRateLimit = friendlyMsg.toLowerCase().includes('rate-limited');
+      runtime.pairingCode = null;
+      runtime.errorMessage = friendlyMsg;
+      // Keep socket alive on rate-limit if QR fallback is already ready so the user can scan immediately
+      if (isRateLimit && runtime.sock === sock && runtime.qrDataUrl) {
+        runtime.status = 'pairing';
+      } else {
+        runtime.manualDisconnect = true;
+        try {
+          sock.end(undefined);
+        } catch {
+          // ignore
+        }
+        if (runtime.sock === sock) {
+          runtime.sock = null;
+        }
+        runtime.status = 'error';
+      }
+      throw new Error(friendlyMsg);
+    }
+  }
+
+  if (options?.expectQr && !state.creds.registered) {
+    try {
+      await pairingReadyPromise;
+      // Give the async QRCode.toDataURL conversion a brief beat to populate runtime.qrDataUrl
+      for (let i = 0; i < 15 && !runtime.qrDataUrl && runtime.sock === sock; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return null;
+    } catch (err) {
+      const friendlyMsg = formatPairingErrorMessage(err);
+      runtime.manualDisconnect = true;
+      try {
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      if (runtime.sock === sock) {
+        runtime.sock = null;
+      }
+      runtime.status = 'error';
+      runtime.errorMessage = friendlyMsg;
+      throw new Error(friendlyMsg);
+    }
   }
 
   return null;

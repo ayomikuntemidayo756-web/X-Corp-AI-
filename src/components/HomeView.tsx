@@ -519,7 +519,9 @@ export default function HomeView({
               <p className="text-xs font-semibold text-[#5FF7CE]">Quick Start · 3 Steps</p>
               <h2 className="font-display text-lg font-bold text-white">
                 {waStatus.status === 'pairing'
-                  ? `Enter pairing code ${waStatus.pairingCode} in WhatsApp`
+                  ? waStatus.pairingCode
+                    ? `Enter pairing code ${waStatus.pairingCode} in WhatsApp`
+                    : 'Scan the QR code in WhatsApp to link'
                   : waStatus.status === 'connecting'
                     ? 'Finishing WhatsApp link connection...'
                     : 'Get your WhatsApp AI assistant live in minutes'}
@@ -531,7 +533,13 @@ export default function HomeView({
               className="min-h-[42px] px-4 py-2 rounded-xl deck-primary-btn font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Link2 className="w-4 h-4" />
-              <span>{waStatus.status === 'pairing' ? 'View Pairing Code' : 'Link WhatsApp Now'}</span>
+              <span>
+                {waStatus.status === 'pairing'
+                  ? waStatus.pairingCode
+                    ? 'View Pairing Code'
+                    : 'View QR Code'
+                  : 'Link WhatsApp Now'}
+              </span>
             </button>
           </div>
 
@@ -545,8 +553,10 @@ export default function HomeView({
               <p className="text-xs font-semibold text-white mt-0.5">Link WhatsApp</p>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {waStatus.status === 'pairing'
-                  ? 'Pairing code ready'
-                  : 'Generate 8-character code'}
+                  ? waStatus.pairingCode
+                    ? 'Pairing code ready'
+                    : 'QR code ready'
+                  : 'Pairing code or QR scan'}
               </p>
             </button>
 

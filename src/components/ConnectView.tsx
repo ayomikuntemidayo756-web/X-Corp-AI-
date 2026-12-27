@@ -16,6 +16,7 @@ import {
   Phone,
   PhoneOff,
   PhoneCall,
+  QrCode,
 } from 'lucide-react';
 import type {
   AiModelChoice,
@@ -30,6 +31,7 @@ interface ConnectViewProps {
   advancedConfig: BotAdvancedConfig;
   waStatus: WhatsAppLinkStatus;
   onRequestPairingCode: (phone: string) => Promise<void>;
+  onRequestQrCode?: () => Promise<void>;
   onDisconnectWhatsApp: () => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
@@ -48,6 +50,7 @@ export default function ConnectView({
   advancedConfig,
   waStatus,
   onRequestPairingCode,
+  onRequestQrCode,
   onDisconnectWhatsApp,
   onRefreshStatus,
   onUpdateConfig,
@@ -64,6 +67,7 @@ export default function ConnectView({
     }
   });
   const [submitting, setSubmitting] = useState(false);
+  const [loadingQr, setLoadingQr] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [togglingCalls, setTogglingCalls] = useState(false);
   const callsBlocked = Boolean(advancedConfig.capabilityToggles?.antiCall);
@@ -114,6 +118,19 @@ export default function ConnectView({
       setError(err instanceof Error ? err.message : 'Unable to generate pairing code.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleQrRequest() {
+    if (!onRequestQrCode) return;
+    setError(null);
+    setLoadingQr(true);
+    try {
+      await onRequestQrCode();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate QR code.');
+    } finally {
+      setLoadingQr(false);
     }
   }
 
@@ -308,11 +325,22 @@ export default function ConnectView({
                 />
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || loadingQr}
                   className="min-h-[48px] px-6 py-2.5 rounded-xl bg-[#5FF7CE] text-[#041418] font-semibold text-sm hover:bg-[#47E4BA] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {submitting ? 'Generating Code...' : 'Generate Pairing Code'}
                 </button>
+                {onRequestQrCode && (
+                  <button
+                    type="button"
+                    onClick={handleQrRequest}
+                    disabled={submitting || loadingQr}
+                    className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-semibold text-slate-100 inline-flex items-center justify-center gap-2 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4 text-[#5FF7CE]" />
+                    {loadingQr ? 'Loading QR...' : 'QR Code'}
+                  </button>
+                )}
               </div>
               {normalizedPreview.length >= 4 && (
                 <p className="text-xs text-slate-400">
@@ -385,6 +413,31 @@ export default function ConnectView({
                     Type <strong>{waStatus.pairingCode}</strong> to finish linking in seconds.
                   </li>
                 </ol>
+              </div>
+            )}
+
+            {waStatus.qrDataUrl && (
+              <div className="p-4 sm:p-5 rounded-2xl bg-[#060A13] border border-slate-700/80 flex flex-col sm:flex-row items-center gap-5 min-w-0 overflow-hidden">
+                <div className="p-2.5 rounded-2xl bg-white shrink-0">
+                  <img
+                    src={waStatus.qrDataUrl}
+                    alt="WhatsApp Linked Device QR Code"
+                    className="w-44 h-44 sm:w-48 sm:h-48 block"
+                  />
+                </div>
+                <div className="space-y-2.5 min-w-0 text-center sm:text-left">
+                  <p className="text-sm font-semibold text-white">
+                    {waStatus.pairingCode ? 'Or Scan This QR Code' : 'Scan to Link WhatsApp'}
+                  </p>
+                  <ol className="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
+                    <li>Open <strong>WhatsApp</strong> on your phone.</li>
+                    <li>Tap <strong>Linked Devices</strong> &rarr; <strong>Link a Device</strong>.</li>
+                    <li>Point your camera at this QR code to connect instantly.</li>
+                  </ol>
+                  <p className="text-[11px] text-slate-400">
+                    QR codes refresh automatically every ~20 seconds while waiting.
+                  </p>
+                </div>
               </div>
             )}
           </div>

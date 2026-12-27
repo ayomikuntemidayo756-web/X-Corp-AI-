@@ -189,6 +189,8 @@ export default function App() {
   threadsRef.current = threads;
   const configRef = useRef<BotConfig>(config);
   configRef.current = config;
+  const pairActionSeqRef = useRef(0);
+  const pairingInFlightRef = useRef(false);
 
   // 1. Firebase Auth state listener
   useEffect(() => {
@@ -308,6 +310,7 @@ export default function App() {
     const current = auth.currentUser;
     if (!current) return;
     try {
+      const pollSeq = pairActionSeqRef.current;
       let headers = await getAuthHeaders();
       let [statusRes, dashRes] = await Promise.all([
         fetch('/api/wa/status', { headers }),
@@ -331,16 +334,19 @@ export default function App() {
           }
         >(statusRes);
 
-        setWaStatus({
-          status: data.status,
-          pairingCode: data.pairingCode ?? null,
-          phoneNumber: data.phoneNumber ?? null,
-          accountName: data.accountName ?? null,
-          errorMessage: data.errorMessage ?? null,
-          menuCommands: Array.isArray(data.menuCommands) ? data.menuCommands : [],
-          statusPrivacy: data.statusPrivacy,
-          telemetry: data.telemetry,
-        });
+        if (pollSeq === pairActionSeqRef.current && !pairingInFlightRef.current) {
+          setWaStatus({
+            status: data.status,
+            pairingCode: data.pairingCode ?? null,
+            qrDataUrl: data.qrDataUrl ?? null,
+            phoneNumber: data.phoneNumber ?? null,
+            accountName: data.accountName ?? null,
+            errorMessage: data.errorMessage ?? null,
+            menuCommands: Array.isArray(data.menuCommands) ? data.menuCommands : [],
+            statusPrivacy: data.statusPrivacy,
+            telemetry: data.telemetry,
+          });
+        }
         if (data.telemetry) setTelemetry(data.telemetry);
 
         if (data.configPatch && Object.keys(data.configPatch).length > 0) {
@@ -502,31 +508,80 @@ export default function App() {
   }
 
   async function handleRequestPairingCode(phone: string) {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/wa/pair', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ phoneNumber: phone }),
-    });
-    const data = await readApiJson<{
-      status?: WhatsAppLinkStatus['status'];
-      pairingCode?: string | null;
-      phoneNumber?: string | null;
-      error?: string;
-    }>(res);
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to generate pairing code.');
+    pairActionSeqRef.current += 1;
+    pairingInFlightRef.current = true;
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/wa/pair', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ phoneNumber: phone }),
+      });
+      const data = await readApiJson<{
+        status?: WhatsAppLinkStatus['status'];
+        pairingCode?: string | null;
+        qrDataUrl?: string | null;
+        phoneNumber?: string | null;
+        error?: string;
+      }>(res);
+      pairActionSeqRef.current += 1;
+      if (!res.ok) {
+        if (data.qrDataUrl) {
+          setWaStatus((prev) => ({
+            ...prev,
+            status: data.status ?? 'pairing',
+            pairingCode: null,
+            qrDataUrl: data.qrDataUrl ?? null,
+            errorMessage: data.error || 'Failed to generate pairing code.',
+          }));
+        }
+        throw new Error(data.error || 'Failed to generate pairing code.');
+      }
+      setWaStatus((prev) => ({
+        ...prev,
+        status: data.status ?? 'pairing',
+        pairingCode: data.pairingCode ?? null,
+        qrDataUrl: data.qrDataUrl ?? null,
+        phoneNumber: data.phoneNumber ?? phone,
+        errorMessage: null,
+      }));
+    } finally {
+      pairingInFlightRef.current = false;
     }
-    setWaStatus((prev) => ({
-      ...prev,
-      status: data.status ?? 'pairing',
-      pairingCode: data.pairingCode ?? null,
-      phoneNumber: data.phoneNumber ?? phone,
-      errorMessage: null,
-    }));
+  }
+
+  async function handleRequestQrCode() {
+    pairActionSeqRef.current += 1;
+    pairingInFlightRef.current = true;
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/wa/qr', {
+        method: 'POST',
+        headers,
+      });
+      const data = await readApiJson<{
+        status?: WhatsAppLinkStatus['status'];
+        qrDataUrl?: string | null;
+        error?: string;
+      }>(res);
+      pairActionSeqRef.current += 1;
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to generate QR code.');
+      }
+      setWaStatus((prev) => ({
+        ...prev,
+        status: data.status ?? 'pairing',
+        pairingCode: null,
+        qrDataUrl: data.qrDataUrl ?? null,
+        errorMessage: null,
+      }));
+    } finally {
+      pairingInFlightRef.current = false;
+    }
   }
 
   async function handleDisconnectWhatsApp() {
+    pairActionSeqRef.current += 1;
     const headers = await getAuthHeaders();
     const res = await fetch('/api/wa/disconnect', {
       method: 'POST',
@@ -536,10 +591,12 @@ export default function App() {
       const payload = await readApiJson<{ error?: string }>(res);
       throw new Error(payload.error || 'Failed to unlink WhatsApp.');
     }
+    pairActionSeqRef.current += 1;
     setWaStatus((prev) => ({
       ...prev,
       status: 'disconnected',
       pairingCode: null,
+      qrDataUrl: null,
       phoneNumber: null,
       accountName: null,
       errorMessage: null,
@@ -1346,6 +1403,7 @@ export default function App() {
                   advancedConfig={advancedConfig}
                   waStatus={waStatus}
                   onRequestPairingCode={handleRequestPairingCode}
+                  onRequestQrCode={handleRequestQrCode}
                   onDisconnectWhatsApp={handleDisconnectWhatsApp}
                   onRefreshStatus={pollWhatsAppStatus}
                   onUpdateConfig={handleUpdateConfig}
