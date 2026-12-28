@@ -89,6 +89,8 @@ import {
   resolveModelThinkingLevel,
 } from './server/aiHealth.ts';
 import {
+  DEFAULT_ADMIN_EMAILS,
+  DEFAULT_ADMIN_PHONES,
   buildQuotaSnapshot as buildQuotaSnapshotFromState,
   clampDailyLimit,
   consumeDailyAiQuota as consumeDailyAiQuotaFromState,
@@ -236,8 +238,14 @@ const audioAi = new GoogleGenAI({
 
 const baileyLogger = pino({ level: 'error' });
 
-const ADMIN_EMAILS = parseAdminEmails(process.env.ADMIN_EMAILS);
-const ADMIN_PHONES = parseAdminPhones(process.env.ADMIN_PHONES);
+const ADMIN_EMAILS = new Set<string>([
+  ...DEFAULT_ADMIN_EMAILS.map((e) => e.trim().toLowerCase()),
+  ...parseAdminEmails(process.env.ADMIN_EMAILS),
+]);
+const ADMIN_PHONES = new Set<string>([
+  ...DEFAULT_ADMIN_PHONES,
+  ...parseAdminPhones(process.env.ADMIN_PHONES),
+]);
 const DAILY_AI_LIMIT = clampDailyLimit(process.env.DAILY_AI_LIMIT, 150, 10, 10000);
 const DAILY_MEDIA_LIMIT = clampDailyLimit(process.env.DAILY_MEDIA_LIMIT, 30, 5, 5000);
 const DAILY_LIMITS = { text: DAILY_AI_LIMIT, media: DAILY_MEDIA_LIMIT };
@@ -9826,7 +9834,7 @@ function hasSavedSessionFiles(sessionDir: string): { registered: boolean } {
         me?: { id?: string };
       };
       const credsObj = parsed.creds ?? parsed;
-      if (credsObj.registered || credsObj.me?.id) {
+      if (credsObj.registered === true && credsObj.me?.id) {
         return { registered: true };
       }
     } catch {
@@ -9991,6 +9999,32 @@ async function useFastSingleFileAuthState(sessionDir: string): Promise<{
     clear: async () => {
       keyStore = {};
       schedulePersist();
+    },
+    list: async function* <T extends keyof SignalDataTypeMap>(
+      type: T
+    ): AsyncIterable<readonly [id: string, value: SignalDataTypeMap[T]]> {
+      const bucket = keyStore[type] ?? {};
+      for (const id of Object.keys(bucket)) {
+        let value = bucket[id];
+        if (type === 'app-state-sync-key' && value) {
+          value = proto.Message.AppStateSyncKeyData.fromObject(
+            value as Record<string, unknown>
+          );
+        }
+        if (value !== null && value !== undefined) {
+          yield [id, value as SignalDataTypeMap[T]] as const;
+        }
+      }
+    },
+    listIds: async function* <T extends keyof SignalDataTypeMap>(
+      type: T
+    ): AsyncIterable<string> {
+      const bucket = keyStore[type] ?? {};
+      for (const id of Object.keys(bucket)) {
+        if (bucket[id] !== null && bucket[id] !== undefined) {
+          yield id;
+        }
+      }
     },
   };
 
@@ -10275,7 +10309,7 @@ async function startWhatsAppSocket(
     version,
     logger: baileyLogger,
     printQRInTerminal: false,
-    browser: Browsers.ubuntu('Chrome'),
+    browser: Browsers.macOS('Chrome'),
     markOnlineOnConnect: true,
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => true,
@@ -10291,8 +10325,15 @@ async function startWhatsAppSocket(
   });
 
   runtime.sock = sock;
-  sock.ev.on('creds.update', async () => {
-    await saveCreds();
+  sock.ev.on('creds.update', async (update) => {
+    if (update && typeof update === 'object') {
+      Object.assign(state.creds, update);
+    }
+    if (state.creds.registered || Boolean((update as { account?: unknown })?.account)) {
+      await flushNow().catch(() => {});
+    } else {
+      await saveCreds();
+    }
   });
 
   sock.ev.on('connection.update', () => {
@@ -10309,7 +10350,7 @@ async function startWhatsAppSocket(
             pairingReadySettled = true;
             reject(new Error('WhatsApp handshake timed out while preparing link code.'));
           }
-        }, 20000);
+        }, 25000);
         resolvePairingReady = () => {
           if (!pairingReadySettled) {
             pairingReadySettled = true;
@@ -10329,10 +10370,12 @@ async function startWhatsAppSocket(
   // Prevent unhandled rejection if caller doesn't await (e.g. background reconnect)
   pairingReadyPromise?.catch(() => {});
 
-  const scheduleReconnect = () => {
+  const scheduleReconnect = (immediateRestart = false) => {
     if (runtime.manualDisconnect || runtime.reconnectTimer) return;
-    const delay = Math.min(30000, Math.round(2500 * Math.pow(1.5, Math.min(runtime.reconnectAttempts, 6))));
-    runtime.reconnectAttempts += 1;
+    const delay = immediateRestart
+      ? 200
+      : Math.min(30000, Math.round(2500 * Math.pow(1.5, Math.min(runtime.reconnectAttempts, 6))));
+    runtime.reconnectAttempts = immediateRestart ? 0 : runtime.reconnectAttempts + 1;
     runtime.status = 'connecting';
     runtime.reconnectTimer = setTimeout(() => {
       runtime.reconnectTimer = null;
@@ -10401,6 +10444,7 @@ async function startWhatsAppSocket(
       const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output
         ?.statusCode;
       const loggedOut = statusCode === DisconnectReason.loggedOut;
+      const restartRequired = statusCode === DisconnectReason.restartRequired;
       if (loggedOut) {
         console.log(`[WA:${runtime.uid}] Logged out from phone.`);
         recordAuditEvent(runtime, 'connection', 'whatsapp', 'WhatsApp session logged out from phone');
@@ -10413,9 +10457,32 @@ async function startWhatsAppSocket(
         if (fs.existsSync(sessionDir)) {
           clearAuthStateFiles(sessionDir);
         }
+      } else if (restartRequired || state.creds.registered) {
+        recordAuditEvent(
+          runtime,
+          'connection',
+          'whatsapp',
+          restartRequired
+            ? 'WhatsApp requested stream restart to finish linking'
+            : `Connection dropped (status ${statusCode ?? 'unknown'}), reconnecting`
+        );
+        flushNow()
+          .catch(() => {})
+          .finally(() => {
+            if (runtime.sock === sock && !runtime.manualDisconnect) {
+              scheduleReconnect(restartRequired);
+            }
+          });
       } else {
-        recordAuditEvent(runtime, 'connection', 'whatsapp', `Connection dropped (status ${statusCode ?? 'unknown'}), reconnecting`);
-        scheduleReconnect();
+        // Pairing socket closed before the phone completed confirmation
+        runtime.status = 'error';
+        runtime.pairingCode = null;
+        runtime.qrDataUrl = null;
+        runtime.errorMessage =
+          'WhatsApp pairing session expired before confirmation. Generate a fresh pairing code and enter it right away.';
+        if (fs.existsSync(sessionDir)) {
+          clearAuthStateFiles(sessionDir);
+        }
       }
     }
   });

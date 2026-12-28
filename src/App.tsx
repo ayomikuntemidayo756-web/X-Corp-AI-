@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  getRedirectResult,
+  linkWithPopup,
+  linkWithRedirect,
+  onAuthStateChanged,
+  onIdTokenChanged,
+  sendEmailVerification,
+  signInWithCredential,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   Home,
   SlidersHorizontal,
@@ -14,6 +26,12 @@ import {
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
+import {
+  createGoogleProvider,
+  isPopupBlockedOrCancelledError,
+  isRunningInIframe,
+  mapAuthError,
+} from './lib/authHelpers';
 import { readApiJson } from './lib/api';
 import {
   addContactDoc,
@@ -199,6 +217,10 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<BotTelemetryStats | undefined>(undefined);
   const [uptimeFormatted, setUptimeFormatted] = useState<string>('0m');
   const [activeGamesCount, setActiveGamesCount] = useState<number>(0);
+  const [emailVerified, setEmailVerified] = useState<boolean>(true);
+  const [verifyBusy, setVerifyBusy] = useState<boolean>(false);
+  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+  const [verifyPopupFallback, setVerifyPopupFallback] = useState<boolean>(false);
 
   const threadsRef = useRef<Record<string, ConversationThread>>({});
   threadsRef.current = threads;
@@ -207,10 +229,42 @@ export default function App() {
   const pairActionSeqRef = useRef(0);
   const pairingInFlightRef = useRef(false);
 
-  // 1. Firebase Auth state listener
+  // 1. Firebase Auth state listener & redirect completion handler
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+    let active = true;
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!active || !result?.user) return;
+        await result.user.reload();
+        await result.user.getIdToken(true);
+        if (!active) return;
+        setEmailVerified(Boolean(result.user.emailVerified));
+      })
+      .catch((err) => {
+        if (!active) return;
+        const code = (err as { code?: string })?.code ?? '';
+        if (
+          code === 'auth/credential-already-in-use' ||
+          code === 'auth/email-already-in-use' ||
+          code === 'auth/account-exists-with-different-credential'
+        ) {
+          const pendingCred = GoogleAuthProvider.credentialFromError(err as never);
+          if (pendingCred) {
+            signInWithCredential(auth, pendingCred).catch((signInErr) => {
+              if (!active) return;
+              setVerifyMessage(mapAuthError(signInErr, 'verify'));
+            });
+            return;
+          }
+        }
+        setVerifyMessage(mapAuthError(err, 'verify'));
+      });
+
+    const unsubAuth = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      setEmailVerified(firebaseUser ? Boolean(firebaseUser.emailVerified) : true);
+      setVerifyMessage(null);
+      setVerifyPopupFallback(false);
       setAuthReady(true);
       if (!firebaseUser) {
         setConfig(createDefaultBotConfig());
@@ -228,7 +282,18 @@ export default function App() {
         setDataLoading(false);
       }
     });
-    return () => unsub();
+
+    const unsubToken = onIdTokenChanged(auth, (firebaseUser) => {
+      if (firebaseUser) {
+        setEmailVerified(Boolean(firebaseUser.emailVerified));
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+      unsubToken();
+    };
   }, []);
 
   // 2. Ensure user Firestore docs & subscribe to real-time data
@@ -361,12 +426,12 @@ export default function App() {
   }, [user, dataLoading, config, advancedConfig, contacts, groupConfigs, rules, threads, getAuthHeaders]);
 
   // 4. Poll Linked Device status, live dashboard telemetry & persist incoming WhatsApp events into Firestore
-  const pollWhatsAppStatus = useCallback(async () => {
+  const pollWhatsAppStatus = useCallback(async (forceRefreshToken = false) => {
     const current = auth.currentUser;
     if (!current) return;
     try {
       const pollSeq = pairActionSeqRef.current;
-      let headers = await getAuthHeaders();
+      let headers = await getAuthHeaders(forceRefreshToken);
       let [statusRes, dashRes] = await Promise.all([
         fetch('/api/wa/status', { headers }),
         fetch('/api/bot/dashboard', { headers }).catch(() => null),
@@ -1385,6 +1450,146 @@ export default function App() {
     [user, contacts, rules, getAuthHeaders]
   );
 
+  async function handleVerifyWithGoogle() {
+    const current = auth.currentUser;
+    if (!current) return;
+    setVerifyBusy(true);
+    setVerifyMessage(null);
+    setVerifyPopupFallback(false);
+    const provider = createGoogleProvider(current.email);
+    try {
+      let verifiedUser = current;
+      try {
+        const res = await linkWithPopup(current, provider);
+        verifiedUser = res.user;
+      } catch (err) {
+        const code = (err as { code?: string })?.code ?? '';
+        if (
+          code === 'auth/credential-already-in-use' ||
+          code === 'auth/email-already-in-use' ||
+          code === 'auth/provider-already-linked' ||
+          code === 'auth/account-exists-with-different-credential'
+        ) {
+          const pendingCred = GoogleAuthProvider.credentialFromError(err as never);
+          if (pendingCred) {
+            const res = await signInWithCredential(auth, pendingCred);
+            verifiedUser = res.user;
+          } else {
+            await current.reload();
+            if (!auth.currentUser?.emailVerified) {
+              if (!isRunningInIframe()) {
+                await signInWithRedirect(auth, provider);
+                return;
+              }
+              setVerifyMessage(mapAuthError(err, 'verify'));
+              return;
+            }
+            verifiedUser = auth.currentUser;
+          }
+        } else {
+          throw err;
+        }
+      }
+      await verifiedUser.reload();
+      const latest = auth.currentUser ?? verifiedUser;
+      await latest.getIdToken(true);
+      setEmailVerified(Boolean(latest.emailVerified));
+      if (!latest.emailVerified) {
+        setVerifyMessage(
+          `Google linked, but ${latest.email || 'this account'} is still unverified because a different Google email may have been selected. Click "Sign Out & Use Google" to sign in directly with ${current.email || 'your admin Google account'}, or use Send Email Link.`
+        );
+      }
+      await pollWhatsAppStatus(true);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-blocked' && !isRunningInIframe()) {
+        try {
+          await linkWithRedirect(current, provider);
+          return;
+        } catch (redirectErr) {
+          setVerifyMessage(mapAuthError(redirectErr, 'verify'));
+          return;
+        }
+      }
+      if (isPopupBlockedOrCancelledError(err)) {
+        setVerifyPopupFallback(true);
+      }
+      setVerifyMessage(mapAuthError(err, 'verify'));
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function handleVerifyWithGoogleRedirect() {
+    const current = auth.currentUser;
+    if (!current) return;
+    setVerifyBusy(true);
+    setVerifyMessage(null);
+    try {
+      const provider = createGoogleProvider(current.email);
+      await linkWithRedirect(current, provider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (
+        code === 'auth/credential-already-in-use' ||
+        code === 'auth/email-already-in-use' ||
+        code === 'auth/provider-already-linked'
+      ) {
+        try {
+          await signInWithRedirect(auth, createGoogleProvider(current.email));
+          return;
+        } catch (signInErr) {
+          setVerifyMessage(mapAuthError(signInErr, 'verify'));
+        }
+      } else {
+        setVerifyMessage(mapAuthError(err, 'verify'));
+      }
+      setVerifyBusy(false);
+    }
+  }
+
+  async function handleSendVerificationEmail() {
+    const current = auth.currentUser;
+    if (!current) return;
+    setVerifyBusy(true);
+    setVerifyMessage(null);
+    try {
+      await sendEmailVerification(current);
+      setVerifyMessage(
+        `Verification email sent to ${current.email} (check Inbox and Spam). Open the link, then click Refresh.`
+      );
+    } catch (err) {
+      setVerifyMessage(mapAuthError(err, 'verify'));
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function handleRefreshVerification() {
+    const current = auth.currentUser;
+    if (!current) return;
+    setVerifyBusy(true);
+    setVerifyMessage(null);
+    try {
+      await current.reload();
+      const refreshed = auth.currentUser;
+      if (refreshed) {
+        await refreshed.getIdToken(true);
+      }
+      setEmailVerified(Boolean(refreshed?.emailVerified));
+      await pollWhatsAppStatus(true);
+      if (!refreshed?.emailVerified) {
+        setVerifyMessage(
+          'Email is still unverified. Click the link in your inbox (check Spam too) or sign out and tap "Continue with Google".'
+        );
+      }
+    } catch (err) {
+      setVerifyMessage(mapAuthError(err, 'verify'));
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#05080F] command-grid-bg text-slate-100 flex items-center justify-center p-6">
@@ -1548,6 +1753,76 @@ export default function App() {
 
         {/* Scrollable Workspace */}
         <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full min-w-0 mx-auto space-y-5 sm:space-y-6">
+          {!emailVerified && !isAdminUser && (
+            <div className="px-4 py-3.5 rounded-2xl bg-amber-950/35 border border-amber-500/35 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs sm:text-sm text-amber-100">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-semibold text-white">
+                    Verify your email ({user.email}) to unlock Admin Console &amp; full access
+                  </p>
+                  <p className="text-xs text-amber-200/85">
+                    {verifyMessage ||
+                      'Password accounts start unverified. Verify instantly with Google or via email link so admin privileges apply automatically.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void handleVerifyWithGoogle()}
+                  className="min-h-[34px] px-3 py-1.5 text-xs font-bold bg-[#5FF7CE] hover:bg-[#4ae5bc] text-[#05080F] rounded-xl whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                >
+                  Verify with Google
+                </button>
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void handleSendVerificationEmail()}
+                  className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-amber-900/60 hover:bg-amber-900 rounded-xl whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                >
+                  Send Email Link
+                </button>
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void handleRefreshVerification()}
+                  className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-xl whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                >
+                  Refresh
+                </button>
+                {verifyPopupFallback && isRunningInIframe() && (
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.href : '#'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-xl whitespace-nowrap inline-flex items-center"
+                  >
+                    Open in Full Tab
+                  </a>
+                )}
+                {verifyPopupFallback && !isRunningInIframe() && (
+                  <button
+                    type="button"
+                    disabled={verifyBusy}
+                    onClick={() => void handleVerifyWithGoogleRedirect()}
+                    className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-xl whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                  >
+                    Try Google Redirect
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={() => void signOut(auth)}
+                  className="min-h-[34px] px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-xl whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                >
+                  Sign Out &amp; Use Google
+                </button>
+              </div>
+            </div>
+          )}
           {loadError && (
             <div className="px-4 py-3.5 rounded-2xl bg-rose-950/35 border border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-rose-100">
               <div className="flex items-start gap-2.5 min-w-0">

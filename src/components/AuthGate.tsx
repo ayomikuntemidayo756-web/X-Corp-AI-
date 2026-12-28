@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
   sendPasswordResetEmail,
   updateProfile,
 } from 'firebase/auth';
@@ -17,30 +20,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import {
+  createGoogleProvider,
+  isPopupBlockedOrCancelledError,
+  isRunningInIframe,
+  mapAuthError,
+} from '../lib/authHelpers';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
-
-function mapAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code ?? '';
-  switch (code) {
-    case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Switch to Sign In instead.';
-    case 'auth/invalid-email':
-      return 'Please enter a valid email address.';
-    case 'auth/weak-password':
-      return 'Password must be at least 6 characters long.';
-    case 'auth/user-not-found':
-    case 'auth/wrong-password':
-    case 'auth/invalid-credential':
-      return 'Incorrect email or password. Please check your credentials and try again.';
-    case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is disabled in Firebase Console. Open Authentication → Sign-in method and enable Email/Password.';
-    case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a moment and try again.';
-    default:
-      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
-  }
-}
 
 export default function AuthGate() {
   const [mode, setMode] = useState<AuthMode>('signup');
@@ -50,6 +37,60 @@ export default function AuthGate() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [showPopupFallback, setShowPopupFallback] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getRedirectResult(auth).catch((err) => {
+      if (!active) return;
+      setError(mapAuthError(err, 'signin'));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleGoogleRedirect() {
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+    try {
+      const provider = createGoogleProvider(email.trim() || null);
+      await signInWithRedirect(auth, provider);
+    } catch (err) {
+      setError(mapAuthError(err, 'signin'));
+      setSubmitting(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setError(null);
+    setNotice(null);
+    setShowPopupFallback(false);
+    setSubmitting(true);
+    try {
+      const provider = createGoogleProvider(email.trim() || null);
+      await signInWithPopup(auth, provider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-blocked' && !isRunningInIframe()) {
+        try {
+          const provider = createGoogleProvider(email.trim() || null);
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirectErr) {
+          setError(mapAuthError(redirectErr, 'signin'));
+          return;
+        }
+      }
+      if (isPopupBlockedOrCancelledError(err)) {
+        setShowPopupFallback(true);
+      }
+      setError(mapAuthError(err, 'signin'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -108,7 +149,7 @@ export default function AuthGate() {
               Your personal WhatsApp command deck.
             </h1>
             <p className="text-sm text-slate-400 leading-relaxed max-w-md mx-auto lg:mx-0">
-              Sign in with email and pair any WhatsApp number inside the app for automatic AI replies, voice notes, free GIF reactions, chat games, and deleted message recovery.
+              Sign in with Google or email and pair any WhatsApp number inside the app for automatic AI replies, voice notes, free GIF reactions, chat games, and deleted message recovery.
             </p>
           </div>
 
@@ -150,44 +191,104 @@ export default function AuthGate() {
         {/* Right Auth Card */}
         <div className="lg:col-span-7 w-full max-w-md mx-auto deck-panel rounded-2xl p-5 sm:p-7 space-y-5 min-w-0">
           {mode !== 'reset' && (
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#060A13] border border-slate-800/90 rounded-xl">
+            <>
               <button
                 type="button"
-                onClick={() => {
-                  setMode('signup');
-                  setError(null);
-                  setNotice(null);
-                }}
-                className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                  mode === 'signup'
-                    ? 'deck-primary-btn'
-                    : 'text-slate-400 hover:text-white'
-                }`}
+                disabled={submitting}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm inline-flex items-center justify-center gap-2.5 disabled:opacity-50 cursor-pointer"
               >
-                Create Account
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>Continue with Google</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signin');
-                  setError(null);
-                  setNotice(null);
-                }}
-                className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                  mode === 'signin'
-                    ? 'deck-primary-btn'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Sign In
-              </button>
-            </div>
+
+              <div className="flex items-center gap-3 text-[11px] uppercase tracking-wider text-slate-500">
+                <span className="h-px flex-1 bg-slate-800" />
+                <span>or email</span>
+                <span className="h-px flex-1 bg-slate-800" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#060A13] border border-slate-800/90 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signup');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                    mode === 'signup'
+                      ? 'deck-primary-btn'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Create Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signin');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                    mode === 'signin'
+                      ? 'deck-primary-btn'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Sign In
+                </button>
+              </div>
+            </>
           )}
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/35 flex items-start gap-2.5 text-xs text-rose-200 leading-relaxed">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <span className="break-words min-w-0">{error}</span>
+            <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/35 space-y-2 text-xs text-rose-200 leading-relaxed">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="break-words min-w-0">{error}</span>
+              </div>
+              {showPopupFallback && (
+                <div className="flex flex-wrap gap-2 pl-6">
+                  {isRunningInIframe() ? (
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold"
+                    >
+                      Open in Full Tab
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleGoogleRedirect()}
+                      className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Try Google Redirect
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

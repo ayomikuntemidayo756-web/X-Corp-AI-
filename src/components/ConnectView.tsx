@@ -317,7 +317,7 @@ export default function ConnectView({
 
   return (
     <div className="space-y-6 min-w-0">
-      {onSubmitPremiumClaim && (
+      {onSubmitPremiumClaim && !waStatus.telemetry?.premium?.isAdmin && !waStatus.telemetry?.quota?.isAdmin && (
         <PremiumCard
           premium={waStatus.telemetry?.premium}
           onSubmitClaim={onSubmitPremiumClaim}

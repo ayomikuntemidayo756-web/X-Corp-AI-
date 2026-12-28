@@ -512,7 +512,7 @@ export default function HomeView({
 
   return (
     <div className="space-y-6 min-w-0">
-      {telemetry?.premium && !telemetry.premium.hasAccess && (
+      {telemetry?.premium && !telemetry.premium.hasAccess && !telemetry.premium.isAdmin && !telemetry.quota?.isAdmin && (
         <div className="rounded-2xl border border-amber-500/35 bg-amber-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
           <div className="flex items-start gap-3 min-w-0">
             <Crown className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
