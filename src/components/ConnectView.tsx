@@ -17,12 +17,16 @@ import {
   PhoneOff,
   PhoneCall,
   QrCode,
+  Volume2,
+  Square,
+  Loader2,
 } from 'lucide-react';
 import type {
   AiModelChoice,
   AnalyticsSnapshot,
   BotAdvancedConfig,
   BotConfig,
+  VoiceReplyMode,
   WhatsAppLinkStatus,
 } from '../types/bot';
 
@@ -41,7 +45,27 @@ interface ConnectViewProps {
     blocked?: boolean
   ) => Promise<void | { callsBlocked: boolean; message: string }>;
   onFetchAnalytics?: () => Promise<AnalyticsSnapshot>;
+  onPreviewVoice?: (
+    voice: string,
+    lang: string
+  ) => Promise<{ audioBase64: string; mimeType: string; voice: string; engineUsed: string }>;
+  onFetchVoiceMode?: () => Promise<VoiceReplyMode>;
+  onSaveVoiceMode?: (mode: VoiceReplyMode) => Promise<VoiceReplyMode>;
 }
+
+const AI_VOICE_CHOICES: ReadonlyArray<{
+  id: string;
+  label: string;
+  meta: string;
+  description: string;
+}> = [
+  { id: 'Kore', label: 'Kore', meta: 'Female · AI', description: 'Warm, clear & friendly' },
+  { id: 'Zephyr', label: 'Zephyr', meta: 'Female · AI', description: 'Bright, upbeat & energetic' },
+  { id: 'Puck', label: 'Puck', meta: 'Male · AI', description: 'Expressive, casual & playful' },
+  { id: 'Charon', label: 'Charon', meta: 'Male · AI', description: 'Calm, deep & reassuring' },
+  { id: 'Fenrir', label: 'Fenrir', meta: 'Male · AI', description: 'Bold, rich & confident' },
+  { id: 'natural', label: 'Standard', meta: 'Classic TTS', description: 'Fast fallback, no AI quota' },
+];
 
 const PENDING_WA_PHONE_KEY = 'xcorp_pending_wa_phone';
 
@@ -58,6 +82,9 @@ export default function ConnectView({
   onUpdateWaProfile,
   onToggleCallBlocking,
   onFetchAnalytics,
+  onPreviewVoice,
+  onFetchVoiceMode,
+  onSaveVoiceMode,
 }: ConnectViewProps) {
   const [phoneInput, setPhoneInput] = useState(() => {
     try {
@@ -83,10 +110,90 @@ export default function ConnectView({
   const [profileNotice, setProfileNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [voicePreviewError, setVoicePreviewError] = useState<string | null>(null);
+  const [voiceReplyMode, setVoiceReplyMode] = useState<VoiceReplyMode>(
+    config.voiceAutoReplyTts ? 'voice_notes' : 'off'
+  );
+  const [savingVoiceMode, setSavingVoiceMode] = useState(false);
+  const previewAudioRef = React.useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    if (!onFetchVoiceMode) return;
+    onFetchVoiceMode()
+      .then((mode) => setVoiceReplyMode(mode))
+      .catch(() => undefined);
+  }, [onFetchVoiceMode]);
+
+  const handleChangeVoiceMode = async (mode: VoiceReplyMode) => {
+    setVoiceReplyMode(mode);
+    setSavingVoiceMode(true);
+    try {
+      if (onSaveVoiceMode) {
+        await onSaveVoiceMode(mode);
+      }
+      await onUpdateConfig({ voiceAutoReplyTts: mode !== 'off' });
+    } catch (err) {
+      setVoicePreviewError(err instanceof Error ? err.message : 'Unable to save voice reply mode.');
+    } finally {
+      setSavingVoiceMode(false);
+    }
+  };
 
   useEffect(() => {
     setBotDisplayName(config.botName);
   }, [config.botName]);
+
+  useEffect(() => {
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  const stopPreviewAudio = () => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current = null;
+    }
+    setPlayingVoiceId(null);
+  };
+
+  const handlePreviewVoiceChoice = async (voiceId: string) => {
+    if (!onPreviewVoice) return;
+    if (playingVoiceId === voiceId) {
+      stopPreviewAudio();
+      return;
+    }
+    stopPreviewAudio();
+    setVoicePreviewError(null);
+    setPreviewLoadingId(voiceId);
+    try {
+      const res = await onPreviewVoice(voiceId, config.ttsLanguage ?? 'en');
+      const audio = new Audio(`data:${res.mimeType};base64,${res.audioBase64}`);
+      previewAudioRef.current = audio;
+      setPlayingVoiceId(voiceId);
+      audio.onended = () => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+        }
+        setPlayingVoiceId((cur) => (cur === voiceId ? null : cur));
+      };
+      audio.onerror = () => {
+        setPlayingVoiceId((cur) => (cur === voiceId ? null : cur));
+        setVoicePreviewError('Could not play voice preview audio.');
+      };
+      await audio.play();
+    } catch (err) {
+      setPlayingVoiceId(null);
+      setVoicePreviewError(err instanceof Error ? err.message : 'Unable to preview voice.');
+    } finally {
+      setPreviewLoadingId((cur) => (cur === voiceId ? null : cur));
+    }
+  };
 
   useEffect(() => {
     if (!onFetchAnalytics) return;
@@ -805,7 +912,7 @@ export default function ConnectView({
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              TTS Voice &amp; Language
+              Voice Language
             </label>
             <select
               value={config.ttsLanguage ?? 'en'}
@@ -839,6 +946,105 @@ export default function ConnectView({
           </div>
         </div>
 
+        {/* AI Voice Choice Picker */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <div>
+              <p className="text-xs font-semibold text-slate-100">AI Voice Choice</p>
+              <p className="text-[11px] text-slate-400">
+                Used for automatic voice-note replies and <span className="font-mono text-slate-300">!tts</span> / <span className="font-mono text-slate-300">!speak</span>. Type <span className="font-mono text-slate-300">!tts voices</span> on WhatsApp to switch per message.
+              </p>
+            </div>
+            <span className="text-[11px] font-medium text-[#5FF7CE] shrink-0">
+              Active:{' '}
+              {
+                (
+                  AI_VOICE_CHOICES.find(
+                    (v) => v.id.toLowerCase() === (config.ttsVoice || 'Kore').toLowerCase()
+                  ) ?? AI_VOICE_CHOICES[0]
+                ).label
+              }
+            </span>
+          </div>
+
+          {voicePreviewError && (
+            <div className="px-3 py-2 rounded-xl bg-rose-950/35 border border-rose-500/35 text-[11px] text-rose-100 flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>{voicePreviewError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {AI_VOICE_CHOICES.map((voice) => {
+              const currentRaw = (config.ttsVoice || 'Kore').toLowerCase();
+              const selected =
+                voice.id.toLowerCase() === currentRaw ||
+                (voice.id === 'Kore' && currentRaw === 'default');
+              const loadingPreview = previewLoadingId === voice.id;
+              const playing = playingVoiceId === voice.id;
+              return (
+                <div
+                  key={voice.id}
+                  onClick={() => void onUpdateConfig({ ttsVoice: voice.id })}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void onUpdateConfig({ ttsVoice: voice.id });
+                    }
+                  }}
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[#5FF7CE]/[0.10] border-[#5FF7CE]/45'
+                      : 'bg-[#060A13] border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-xs font-semibold ${
+                          selected ? 'text-[#5FF7CE]' : 'text-slate-100'
+                        }`}
+                      >
+                        {voice.label}
+                      </span>
+                      <span className="text-[10px] text-slate-400">{voice.meta}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate mt-0.5">{voice.description}</p>
+                  </div>
+
+                  {onPreviewVoice && (
+                    <button
+                      type="button"
+                      disabled={loadingPreview}
+                      aria-label={playing ? `Stop ${voice.label} preview` : `Preview ${voice.label} voice`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePreviewVoiceChoice(voice.id);
+                      }}
+                      className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60 ${
+                        playing
+                          ? 'bg-[#5FF7CE]/20 border-[#5FF7CE]/50 text-[#5FF7CE]'
+                          : 'bg-[#0B1220] border-slate-700/80 text-slate-200 hover:border-[#5FF7CE]/40'
+                      }`}
+                    >
+                      {loadingPreview ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : playing ? (
+                        <Square className="w-3 h-3" />
+                      ) : (
+                        <Volume2 className="w-3 h-3" />
+                      )}
+                      <span>{loadingPreview ? '...' : playing ? 'Stop' : 'Play'}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-2 border-t border-slate-800/80">
           <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#060A13] border border-slate-800">
             <div className="min-w-0">
@@ -862,26 +1068,39 @@ export default function ConnectView({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#060A13] border border-slate-800">
+          <div className="p-3.5 rounded-xl bg-[#060A13] border border-slate-800 space-y-2.5">
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-slate-100">Spoken Voice-Note Replies (TTS)</p>
+              <p className="text-xs font-semibold text-slate-100">Auto Voice-Note Replies</p>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Also replies with an OGG Opus voice note when answering incoming DM voice notes
+                Choose when the bot automatically sends an OGG Opus voice note in your chosen voice
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateConfig({ voiceAutoReplyTts: !config.voiceAutoReplyTts })
-              }
-              className={`min-h-[36px] px-3.5 py-1 rounded-lg text-xs font-semibold border shrink-0 cursor-pointer ${
-                config.voiceAutoReplyTts
-                  ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
-                  : 'bg-slate-800 text-slate-400 border-slate-700'
-              }`}
-            >
-              {config.voiceAutoReplyTts ? 'On' : 'Off'}
-            </button>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'off' as const, label: 'Off' },
+                  { id: 'voice_notes' as const, label: 'Voice Notes' },
+                  { id: 'all_dms' as const, label: 'All DMs' },
+                ]
+              ).map((opt) => {
+                const active = voiceReplyMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={savingVoiceMode}
+                    onClick={() => void handleChangeVoiceMode(opt.id)}
+                    className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                      active
+                        ? 'bg-[#5FF7CE]/15 text-[#5FF7CE] border-[#5FF7CE]/40'
+                        : 'bg-[#0B1220] text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>

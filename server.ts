@@ -111,7 +111,42 @@ import {
 } from './server/replyDelay.ts';
 import { formatTextForWhatsApp } from './server/whatsappFormat.ts';
 import { renderAnswerCardPng } from './server/visualCard.ts';
-import { parseTtsCommandInput, synthesizeVoiceNote } from './server/voiceNote.ts';
+import {
+  DEFAULT_AI_VOICE_ID,
+  formatVoiceChoicesForWhatsApp,
+  parseTtsCommandInput,
+  resolveAiVoice,
+  synthesizeVoiceNote,
+  synthesizeVoicePreview,
+} from './server/voiceNote.ts';
+import {
+  buildBookingStatusCustomerMessage,
+  buildBookingsCsv,
+  buildBusinessSystemPrompt,
+  buildHumanEmotionDirective,
+  buildOrderStatusCustomerMessage,
+  buildOrdersCsv,
+  buildPaymentReceiptCustomerReply,
+  buildPaymentReceiptOwnerAlert,
+  calculateOrderTotals,
+  createDefaultBusinessProfile,
+  evaluateReceiptAgainstOrder,
+  findCatalogItem,
+  findMatchingBusinessFaq,
+  formatCatalogForWhatsApp,
+  formatFaqsForWhatsApp,
+  formatMoney,
+  hasActiveBusinessData,
+  normalizeBookingStatus,
+  normalizeOrderStatus,
+  parsePaymentReceiptAnalysis,
+  sanitizeBookingsArray,
+  sanitizeBusinessProfile,
+  sanitizeOrdersArray,
+  type BusinessBooking,
+  type BusinessOrder,
+  type BusinessProfile,
+} from './server/business.ts';
 import { registerAdminRoutes } from './server/adminRoutes.ts';
 import { registerWhatsAppRoutes } from './server/whatsappRoutes.ts';
 import { canStartNewSession, clampMaxSessions } from './server/sessionCap.ts';
@@ -164,6 +199,17 @@ const adminAuth = getAuth(adminApp);
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+// Audio transcription and TTS require v1beta (@google/genai >= 3.0.0 defaults to v1).
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
   httpOptions: {
     headers: {
       'User-Agent': 'aistudio-build',
@@ -705,8 +751,14 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'savestatus', description: 'Save recent WhatsApp Status media to Vault', category: 'MEDIA', usage: 'savestatus [contact]', example: 'savestatus', defaultPermission: 'everyone' },
   { command: 'vault', description: 'View recovered deleted & View-Once Vault summary', category: 'MEDIA', usage: 'vault', example: 'vault', defaultPermission: 'everyone' },
   { command: 'qr', description: 'Generate a scannable QR code image', category: 'MEDIA', usage: 'qr <text or url>', example: 'qr https://example.com', defaultPermission: 'everyone' },
-  { command: 'tts', description: 'Convert text (or lang+text) into a WhatsApp voice note', category: 'MEDIA', usage: 'tts [lang] <text>', example: 'tts Welcome aboard', defaultPermission: 'everyone' },
-  { command: 'speak', description: 'Spoken AI voice note in your configured language', category: 'MEDIA', usage: 'speak <text>', example: 'speak Meeting starts at 3 PM', defaultPermission: 'everyone' },
+  { command: 'tts', description: 'Convert text into a WhatsApp voice note with voice choices', category: 'MEDIA', usage: 'tts [voice] [lang] <text>', example: 'tts kore Welcome aboard', defaultPermission: 'everyone' },
+  { command: 'speak', description: 'Spoken AI voice note in your chosen voice & language', category: 'MEDIA', usage: 'speak <text>', example: 'speak Meeting starts at 3 PM', defaultPermission: 'everyone' },
+  { command: 'shop', description: 'View business products, services & exact prices', category: 'BUSINESS', usage: 'shop', example: 'shop', defaultPermission: 'everyone' },
+  { command: 'faq', description: 'View business hours, location, contact & FAQs', category: 'BUSINESS', usage: 'faq', example: 'faq', defaultPermission: 'everyone' },
+  { command: 'book', description: 'Book an appointment with name, service, date & time', category: 'BUSINESS', usage: 'book', example: 'book', defaultPermission: 'everyone' },
+  { command: 'order', description: 'Start a product or service order & checkout', category: 'BUSINESS', usage: 'order', example: 'order', defaultPermission: 'everyone' },
+  { command: 'bookings', description: 'List recent customer appointment bookings', category: 'BUSINESS', usage: 'bookings', example: 'bookings', defaultPermission: 'owner' },
+  { command: 'orders', description: 'List recent customer orders & payment totals', category: 'BUSINESS', usage: 'orders', example: 'orders', defaultPermission: 'owner' },
   { command: 'getpp', description: 'Fetch profile photo of user or group', category: 'MEDIA', usage: 'getpp [@user]', example: 'getpp', defaultPermission: 'everyone' },
 
   // 7. UTILITIES
@@ -1002,6 +1054,10 @@ interface UserBotRuntime {
     count: number;
     mediaCount: number;
   };
+  businessProfile: BusinessProfile;
+  bookings: BusinessBooking[];
+  orders: BusinessOrder[];
+  voiceReplyMode?: 'off' | 'voice_notes' | 'all_dms';
 }
 
 const userRuntimes = new Map<string, UserBotRuntime>();
@@ -1018,8 +1074,8 @@ function defaultRuntimeConfig(): BotConfig {
     tone: 'casual',
     botName: 'X-Corp AI',
     systemPrompt:
-      'You are X-Corp AI, created by Temidayo Ayomide Odunayo, replying to WhatsApp messages on behalf of the account owner. Sound natural, warm, and helpful, and prioritize strict accuracy without inventing facts.',
-    maxWords: 45,
+      'You are X-Corp AI, created by Temidayo Ayomide Odunayo, chatting on WhatsApp on behalf of the account owner. Talk like a real, warm, emotionally expressive human — empathetic when someone is frustrated or stressed, excited when they share good news or place an order, lighthearted when joking, and always honest and accurate with prices, hours, bookings, and facts.',
+    maxWords: 60,
     appendAutoTag: false,
     autoTagText: '[Auto-reply]',
     useConversationMemory: true,
@@ -1051,7 +1107,7 @@ function defaultRuntimeConfig(): BotConfig {
     voiceAutoTranscribe: true,
     voiceAutoReplyTts: false,
     ttsLanguage: 'en',
-    ttsVoice: 'default',
+    ttsVoice: DEFAULT_AI_VOICE_ID,
     quietHoursEnabled: false,
     quietHoursStart: '23:00',
     quietHoursEnd: '07:00',
@@ -1254,6 +1310,10 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       accountEmail: null,
       isAdminAccount: false,
       dailyAiUsage: { date: getUtcDateKey(), count: 0, mediaCount: 0 },
+      businessProfile: createDefaultBusinessProfile(),
+      bookings: [],
+      orders: [],
+      voiceReplyMode: 'off',
     };
     rt.replyDelayScheduler = new ReplyDelayScheduler<PersistedPendingReply>(
       canonicalThreadKey,
@@ -3077,7 +3137,10 @@ async function sendWhatsAppMessageAction(
 
     if (!sent && options?.asVoiceNote && cleanMsg) {
       try {
-        const vn = await synthesizeVoiceNote(cleanMsg, runtime.config.ttsLanguage || 'en');
+        const vn = await synthesizeVoiceNote(cleanMsg, runtime.config.ttsLanguage || 'en', {
+          voice: runtime.config.ttsVoice,
+          audioAi: process.env.GEMINI_API_KEY?.trim() ? audioAi : null,
+        });
         const audioPayload: AnyMessageContent = {
           audio: vn.buffer,
           mimetype: vn.mimetype,
@@ -6648,26 +6711,41 @@ async function runMenuCommand(
 
   // Text-to-Speech voice note (!tts / !speak)
   if (cmd === 'tts' || cmd === 'speak') {
+    if (cmd === 'tts' && /^(voices|list)$/i.test(arg.trim())) {
+      return {
+        matched: true,
+        reply: formatVoiceChoicesForWhatsApp(runtime.config.ttsVoice),
+        reason: 'Command: tts voices',
+      };
+    }
     const ctxInfo = extractContextInfo(ctx?.rawMsg?.message);
     const quotedText = ctxInfo?.quotedMessage ? extractWhatsAppText({ message: ctxInfo.quotedMessage }).trim() : '';
     const parsedInput = cmd === 'tts'
-      ? parseTtsCommandInput(arg, runtime.config.ttsLanguage || 'en')
-      : { lang: runtime.config.ttsLanguage || 'en', text: arg.trim() };
+      ? parseTtsCommandInput(arg, runtime.config.ttsLanguage || 'en', runtime.config.ttsVoice || DEFAULT_AI_VOICE_ID)
+      : {
+          lang: runtime.config.ttsLanguage || 'en',
+          voice: resolveAiVoice(runtime.config.ttsVoice).id,
+          text: arg.trim(),
+        };
     const ttsText = (parsedInput.text || quotedText).trim();
     const ttsLang = parsedInput.lang || runtime.config.ttsLanguage || 'en';
+    const ttsVoice = parsedInput.voice;
     if (!ttsText) {
       return {
         matched: true,
-        reply: `Usage: *${prefix}${cmd} Hello everyone!* (or *${prefix}tts fr Bonjour*, or reply to a text message)`,
+        reply: `Usage: *${prefix}${cmd} Hello everyone!*\nTry a voice: *${prefix}tts kore Hi!*, *${prefix}tts puck Hey!*, or *${prefix}tts voices* to see all choices.`,
         reason: `Command: ${cmd} hint`,
       };
     }
     if (!ctx?.sock || !ctx.remoteJid) {
-      return { matched: true, reply: `🔊 TTS ready (${ttsLang}): "${ttsText.slice(0, 120)}"`, reason: `Command: ${cmd}` };
+      return { matched: true, reply: `🔊 TTS ready (${ttsVoice}, ${ttsLang}): "${ttsText.slice(0, 120)}"`, reason: `Command: ${cmd}` };
     }
     try {
       ctx.onWillReply?.();
-      const vn = await synthesizeVoiceNote(ttsText, ttsLang);
+      const vn = await synthesizeVoiceNote(ttsText, ttsLang, {
+        voice: ttsVoice,
+        audioAi: process.env.GEMINI_API_KEY?.trim() ? audioAi : null,
+      });
       await sendMediaOrTextToJid(
         runtime,
         ctx.sock,
@@ -6683,7 +6761,7 @@ async function runMenuCommand(
       );
       return {
         matched: true,
-        reply: `Sent voice note (${vn.seconds}s, ${ttsLang}) for "${ttsText.slice(0, 50)}"`,
+        reply: `Sent voice note (${vn.voiceUsed}, ${vn.seconds}s, ${ttsLang}) for "${ttsText.slice(0, 50)}"`,
         alreadySentOnWhatsApp: true,
         reason: `Command: ${cmd}`,
       };
@@ -6790,6 +6868,70 @@ async function runMenuCommand(
     }
     const infoReport = await probeMediaBufferInfo(buf, mimeType, mediaType, fileNameHint);
     return { matched: true, reply: infoReport, reason: 'Command: mediainfo' };
+  }
+
+  // Local Business Commands (!shop / !catalog / !faq / !book / !order / !bookings / !orders)
+  if (cmd === 'shop' || cmd === 'catalog' || cmd === 'services' || cmd === 'menu_shop') {
+    return {
+      matched: true,
+      reply: formatCatalogForWhatsApp(runtime.businessProfile),
+      reason: `Command: ${cmd}`,
+    };
+  }
+  if (cmd === 'faq' || cmd === 'hours' || cmd === 'location') {
+    return {
+      matched: true,
+      reply: formatFaqsForWhatsApp(runtime.businessProfile),
+      reason: `Command: ${cmd}`,
+    };
+  }
+  if (cmd === 'book') {
+    const biz = runtime.businessProfile;
+    const svcHint = biz.catalog.filter((c) => c.category === 'service').map((s) => `${s.name} (${formatMoney(s.price, biz.currency)})`).slice(0, 6).join(', ');
+    return {
+      matched: true,
+      reply: formatTextForWhatsApp(
+        `I'd love to get you booked in! 😊\nJust reply naturally with:\n• Your *name*\n• The *service* you want${svcHint ? ` (${svcHint})` : ''}\n• Preferred *date*\n• Preferred *time*\n\nI'll confirm your slot right away!`
+      ),
+      reason: 'Command: book',
+    };
+  }
+  if (cmd === 'order') {
+    return {
+      matched: true,
+      reply: formatTextForWhatsApp(
+        `Awesome, let's get your order sorted! 🛒\nJust reply with what you'd like to order, the *quantity*, your *name*, and *delivery address* (if needed).\nI'll calculate your exact total and share payment instructions smoothly.`
+      ),
+      reason: 'Command: order',
+    };
+  }
+  if (cmd === 'bookings') {
+    const recent = runtime.bookings.slice(0, 10);
+    if (recent.length === 0) {
+      return { matched: true, reply: 'No customer bookings yet.', reason: 'Command: bookings' };
+    }
+    const lines = recent.map(
+      (b) => `• *${b.id}* (${b.status}) — ${b.customerName}: ${b.serviceName} on ${b.date} at ${b.time}`
+    );
+    return {
+      matched: true,
+      reply: formatTextForWhatsApp(`*Recent Bookings (${runtime.bookings.length}):*\n${lines.join('\n')}`),
+      reason: 'Command: bookings',
+    };
+  }
+  if (cmd === 'orders') {
+    const recent = runtime.orders.slice(0, 10);
+    if (recent.length === 0) {
+      return { matched: true, reply: 'No customer orders yet.', reason: 'Command: orders' };
+    }
+    const lines = recent.map(
+      (o) => `• *${o.id}* (${o.status}) — ${o.customerName}: ${formatMoney(o.total, o.currency)} (${o.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')})`
+    );
+    return {
+      matched: true,
+      reply: formatTextForWhatsApp(`*Recent Orders (${runtime.orders.length}):*\n${lines.join('\n')}`),
+      reason: 'Command: orders',
+    };
   }
 
   // Persisted Scheduled Message (!schedule 30m John | Hello!)
@@ -8203,12 +8345,12 @@ async function runMenuCommand(
 }
 
 const PERSONALITY_DESCRIPTIONS: Record<PersonalityStyle, string> = {
-  professional: 'Courteous, poised, articulate, and helpful business communication.',
-  friendly: 'Warm, welcoming, approachable, and genuinely helpful like a caring friend.',
-  funny: 'Lighthearted, witty, playful, and entertaining while still answering clearly.',
-  sarcastic: 'Dry humor and clever playful sarcasm, never mean or robotic.',
-  intelligent: 'Sharp, insightful, structured, and thoughtful without sounding stiff.',
-  casual: 'Natural everyday WhatsApp texting rhythm — short, realistic, conversational.',
+  professional: 'Warm, reassuring, emotionally intelligent, and polished business communication — sounds like a genuinely caring human team member.',
+  friendly: 'Warm, expressive, empathetic, and genuinely human — celebrates good news, comforts frustration, and texts like someone who truly cares.',
+  funny: 'Lighthearted, witty, playful, and warm while still helping clearly and reading the room emotionally.',
+  sarcastic: 'Dry humor and clever playful sarcasm, never mean, cold, or robotic.',
+  intelligent: 'Sharp, empathetic, insightful, and thoughtful without sounding stiff or robotic.',
+  casual: 'Natural everyday WhatsApp texting rhythm — genuine emotion, relaxed contractions, realistic warmth.',
   nigerian_pidgin:
     'Speak naturally in entertaining, authentic Nigerian Pidgin English ("How far", "no wahala", "sharpaly", "abeg", "dey").',
   nigerian_english:
@@ -8685,22 +8827,35 @@ async function generateAutoReplyForRuntime(
       minute: '2-digit',
     });
 
+    const businessActive = hasActiveBusinessData(runtime.businessProfile);
+    const businessPromptBlock = businessActive
+      ? buildBusinessSystemPrompt(runtime.businessProfile)
+      : '';
+    const matchedFaq = businessActive
+      ? findMatchingBusinessFaq(cleanMsg, runtime.businessProfile)
+      : null;
+
     const systemParts: string[] = [
       `Assistant identity: ${runtime.config.botName || 'X-Corp AI'} (X-Corp AI), created by ${BOT_CREATOR_NAME}.`,
       BOT_IDENTITY_DIRECTIVE,
       runtime.config.systemPrompt,
+      buildHumanEmotionDirective(),
       `Personality & Language Style: ${personalityGuidance}`,
       effectiveLanguage && effectiveLanguage !== 'auto'
         ? `Reply language: ALWAYS write your reply naturally in ${effectiveLanguage}.`
         : 'Reply language: Match the language of the incoming message naturally (or user context).',
       `Emoji preference: ${emojiRule}`,
       `Current date & time: ${nowDate} (${new Date().toISOString().slice(0, 10)})`,
-      'ACCURACY & HONESTY (MANDATORY): Think carefully before replying. Double-check any math, logic, dates, or factual claims silently first. NEVER guess, bluff, or invent unknown private plans, prices, locations, schedules, or promises on behalf of the owner. If you are not sure about a private detail or live external fact not present in Verified Facts or this chat, be honest and say you will check or ask for clarification instead of giving a wrong answer.',
-      `Target length: Keep reply natural and concise (around or under ${effectiveMaxWords} words). Output ONLY clean WhatsApp text (no quotes, NO ### headings, NO --- rules, NO **double asterisks**, and NO LaTeX like $$, $, \\frac, or \\text). Put the direct answer first, use plain fractions like 17/30, and use Unicode math (×, ÷, ², √, ≤, ≥, ≠).`,
+      'ACCURACY & HONESTY (MANDATORY): Think carefully before replying. Double-check any math, logic, dates, prices, totals, or factual claims silently first. NEVER guess, bluff, or invent unknown private plans, prices, locations, schedules, or payment details. If you are not sure about a detail not present in Verified Facts, Business Catalog, or this chat, warmly say you will check with the owner instead of guessing.',
+      `Target length: Keep reply natural and conversational (around or under ${businessActive ? Math.max(effectiveMaxWords, 95) : effectiveMaxWords} words). Output ONLY clean WhatsApp text (no quotes, NO ### headings, NO --- rules, NO **double asterisks**, and NO LaTeX like $$, $, \\frac, or \\text). Put the direct answer first, use plain fractions like 17/30, and use Unicode math (×, ÷, ², √, ≤, ≥, ≠).`,
       'CRITICAL ISOLATION: Stay strictly focused on THIS single conversation only. Never mention or carry over topics, names, or promises from any other chat.',
       `Current chat partner: ${senderLabel}${params.isGroup && groupConfig ? ` (in group "${groupConfig.subject}")` : ''}.`,
     ];
 
+    if (businessPromptBlock) systemParts.push(businessPromptBlock);
+    if (matchedFaq) {
+      systemParts.push(`Matched Business FAQ (use this exact answer): Q: ${matchedFaq.question} -> A: ${matchedFaq.answer}`);
+    }
     if (antiRepeat) systemParts.push(antiRepeat);
     if (matchedContact?.relationship) systemParts.push(`Relationship: ${matchedContact.relationship}.`);
     if (matchedContact?.customInstruction) systemParts.push(`Contact instruction: ${matchedContact.customInstruction}`);
@@ -8745,11 +8900,91 @@ async function generateAutoReplyForRuntime(
     const configuredTemp = typeof runtime.config.aiTemperature === 'number' ? runtime.config.aiTemperature : 0.7;
     const effectiveTemp = needsDeepReasoning ? Math.min(configuredTemp, 0.25) : configuredTemp;
 
-    const resp = await callGeminiWithResilience({
+    const enableBusinessTools =
+      businessActive &&
+      !params.isGroup &&
+      !underQuotaPressure &&
+      (runtime.businessProfile.bookingEnabled || runtime.businessProfile.ordersEnabled);
+
+    const customerBusinessTools: FunctionDeclaration[] = [];
+    if (enableBusinessTools && runtime.businessProfile.bookingEnabled) {
+      customerBusinessTools.push({
+        name: 'create_booking',
+        description:
+          'Save and confirm a real customer appointment booking once customer name, service type, preferred date, and preferred time are ALL provided.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            customer_name: { type: Type.STRING, description: 'Full name of the customer.' },
+            service_name: { type: Type.STRING, description: 'Requested service type.' },
+            preferred_date: { type: Type.STRING, description: 'Preferred date (e.g. 2026-12-30 or Tomorrow).' },
+            preferred_time: { type: Type.STRING, description: 'Preferred time (e.g. 2:00 PM).' },
+            notes: { type: Type.STRING, description: 'Optional extra requests or notes.' },
+          },
+          required: ['customer_name', 'service_name', 'preferred_date', 'preferred_time'],
+        },
+      });
+    }
+    if (enableBusinessTools && runtime.businessProfile.ordersEnabled) {
+      customerBusinessTools.push({
+        name: 'create_order',
+        description:
+          'Create a real customer product/service order, calculate exact verified server-side totals, and return the order ID plus checkout/payment instructions.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            customer_name: { type: Type.STRING, description: 'Customer full name.' },
+            items: {
+              type: Type.ARRAY,
+              description: 'List of items and quantities to order.',
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING, description: 'Exact product or service name from catalog.' },
+                  quantity: { type: Type.NUMBER, description: 'Quantity requested (positive integer).' },
+                },
+                required: ['name', 'quantity'],
+              },
+            },
+            delivery_address: { type: Type.STRING, description: 'Delivery address or "pickup".' },
+            notes: { type: Type.STRING, description: 'Optional order instructions.' },
+          },
+          required: ['customer_name', 'items'],
+        },
+      });
+    }
+    if (enableBusinessTools) {
+      customerBusinessTools.push({
+        name: 'lookup_customer_requests',
+        description: 'Look up this customer own recent bookings and orders in this chat.',
+        parameters: { type: Type.OBJECT, properties: {} },
+      });
+    }
+
+    const notifyOwnerSelf = async (notice: string) => {
+      try {
+        const sock = params.ctx?.sock;
+        if (!sock || runtime.status !== 'connected' || params.source !== 'whatsapp-linked') return;
+        const ownJid = getOwnWhatsAppJid(sock);
+        if (!ownJid) return;
+        const sent = await sock.sendMessage(ownJid, { text: formatTextForWhatsApp(notice) });
+        if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+      } catch {
+        // Non-fatal owner notification
+      }
+    };
+
+    const bizContents: Array<{ role: 'user' | 'model'; parts: any[] }> = [
+      { role: 'user', parts: [{ text: promptContent }] },
+    ];
+    let resp = await callGeminiWithResilience({
       primaryModel: selectedModel,
       fallbackModels,
-      contents: promptContent,
+      contents: enableBusinessTools ? bizContents : promptContent,
       systemInstruction: systemParts.join('\n\n'),
+      ...(enableBusinessTools && customerBusinessTools.length > 0
+        ? { tools: [{ functionDeclarations: customerBusinessTools }] }
+        : {}),
       thinkingLevel:
         needsDeepReasoning && !underQuotaPressure ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
       temperature: effectiveTemp,
@@ -8757,6 +8992,193 @@ async function generateAutoReplyForRuntime(
       timeoutMs: underQuotaPressure ? 20000 : 28000,
       onAudit: (ev) => recordAuditEvent(runtime, ev.category, 'auto-reply', ev.summary, ev),
     });
+
+    const businessActions: string[] = [];
+    if (enableBusinessTools && customerBusinessTools.length > 0) {
+      for (let step = 0; step < 3; step += 1) {
+        const calls = resp.response.functionCalls;
+        const modelContent = resp.response.candidates?.[0]?.content;
+        if (!calls || calls.length === 0 || !modelContent) break;
+
+        bizContents.push(modelContent as { role: 'user' | 'model'; parts: any[] });
+        const toolResponseParts: any[] = [];
+
+        for (const call of calls) {
+          const args = (call.args ?? {}) as Record<string, unknown>;
+          let output: Record<string, unknown> = { ok: false, error: 'Unknown business tool' };
+
+          if (call.name === 'create_booking') {
+            const custName = String(args.customer_name || senderLabel || '').trim().slice(0, 80);
+            const svcQuery = String(args.service_name || '').trim().slice(0, 80);
+            const prefDate = String(args.preferred_date || '').trim().slice(0, 60);
+            const prefTime = String(args.preferred_time || '').trim().slice(0, 40);
+            const notes = String(args.notes || '').trim().slice(0, 300);
+
+            if (!custName || !svcQuery || !prefDate || !prefTime) {
+              output = {
+                ok: false,
+                error: 'Missing required fields: customer_name, service_name, preferred_date, and preferred_time.',
+              };
+            } else {
+              const matchedSvc = findCatalogItem(runtime.businessProfile, svcQuery);
+              const nowIso = new Date().toISOString();
+              const booking: BusinessBooking = {
+                id: `BK-${Date.now().toString(36).slice(-5).toUpperCase()}${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
+                threadKey,
+                customerName: custName,
+                customerPhone: cleanPhone || params.phone || '',
+                serviceName: matchedSvc?.name ?? svcQuery,
+                servicePrice: matchedSvc?.price ?? 0,
+                date: prefDate,
+                time: prefTime,
+                notes,
+                status: 'confirmed',
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              };
+              runtime.bookings = [booking, ...runtime.bookings].slice(0, 200);
+              saveRuntimeCache(runtime);
+              businessActions.push(`booking:${booking.id}`);
+              recordAuditEvent(runtime, 'automation', 'business-booking', `New booking ${booking.id} for ${custName} (${booking.serviceName})`);
+              void notifyOwnerSelf(
+                `*New Booking ${booking.id}*\nCustomer: ${custName}${booking.customerPhone ? ` (+${booking.customerPhone})` : ''}\nService: ${booking.serviceName}${booking.servicePrice > 0 ? ` (${formatMoney(booking.servicePrice, runtime.businessProfile.currency)})` : ''}\nWhen: ${prefDate} at ${prefTime}${notes ? `\nNotes: ${notes}` : ''}`
+              );
+              output = {
+                ok: true,
+                booking_id: booking.id,
+                service: booking.serviceName,
+                price: booking.servicePrice > 0 ? formatMoney(booking.servicePrice, runtime.businessProfile.currency) : 'Price to be confirmed',
+                date: booking.date,
+                time: booking.time,
+                status: booking.status,
+              };
+            }
+          } else if (call.name === 'create_order') {
+            const custName = String(args.customer_name || senderLabel || '').trim().slice(0, 80);
+            const rawList = Array.isArray(args.items) ? args.items : [];
+            const deliveryAddr = String(args.delivery_address || 'pickup').trim().slice(0, 200);
+            const notes = String(args.notes || '').trim().slice(0, 300);
+
+            const resolvedItems: Array<{ catalogId?: string; name: string; unitPrice: number; quantity: number }> = [];
+            const missingItems: string[] = [];
+            for (const row of rawList) {
+              if (!row || typeof row !== 'object') continue;
+              const r = row as Record<string, unknown>;
+              const qName = String(r.name || '').trim();
+              const qty = Math.max(1, Math.min(500, Math.floor(Number(r.quantity) || 1)));
+              if (!qName) continue;
+              const found = findCatalogItem(runtime.businessProfile, qName);
+              if (!found) {
+                missingItems.push(qName);
+              } else if (!found.inStock) {
+                missingItems.push(`${found.name} (out of stock)`);
+              } else {
+                resolvedItems.push({
+                  catalogId: found.id,
+                  name: found.name,
+                  unitPrice: found.price,
+                  quantity: qty,
+                });
+              }
+            }
+
+            if (missingItems.length > 0 && resolvedItems.length === 0) {
+              output = {
+                ok: false,
+                error: `These items could not be ordered because they aren't available in the verified catalog: ${missingItems.join(', ')}. Ask the customer to pick from available items.`,
+              };
+            } else if (resolvedItems.length === 0) {
+              output = { ok: false, error: 'No valid catalog items provided.' };
+            } else {
+              const isPickup = deliveryAddr.toLowerCase().includes('pickup') || deliveryAddr.toLowerCase().includes('pick up');
+              const totals = calculateOrderTotals(
+                resolvedItems,
+                isPickup ? 0 : runtime.businessProfile.deliveryFee,
+                runtime.businessProfile.taxPercent
+              );
+              const nowIso = new Date().toISOString();
+              const order: BusinessOrder = {
+                id: `ORD-${Date.now().toString(36).slice(-5).toUpperCase()}${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
+                threadKey,
+                customerName: custName,
+                customerPhone: cleanPhone || params.phone || '',
+                items: totals.items,
+                subtotal: totals.subtotal,
+                deliveryFee: totals.deliveryFee,
+                taxAmount: totals.taxAmount,
+                total: totals.total,
+                currency: runtime.businessProfile.currency,
+                deliveryAddress: deliveryAddr,
+                notes,
+                status: 'awaiting_payment',
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              };
+              runtime.orders = [order, ...runtime.orders].slice(0, 200);
+              saveRuntimeCache(runtime);
+              businessActions.push(`order:${order.id}`);
+              recordAuditEvent(runtime, 'automation', 'business-order', `New order ${order.id} from ${custName} (${formatMoney(order.total, order.currency)})`);
+              void notifyOwnerSelf(
+                `*New Order ${order.id}*\nCustomer: ${custName}${order.customerPhone ? ` (+${order.customerPhone})` : ''}\nItems: ${order.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}\nTotal: ${formatMoney(order.total, order.currency)}\nDelivery: ${deliveryAddr}${notes ? `\nNotes: ${notes}` : ''}`
+              );
+              output = {
+                ok: true,
+                order_id: order.id,
+                items: order.items.map((i) => ({
+                  name: i.name,
+                  qty: i.quantity,
+                  unit_price: formatMoney(i.unitPrice, order.currency),
+                  line_total: formatMoney(i.lineTotal, order.currency),
+                })),
+                subtotal: formatMoney(order.subtotal, order.currency),
+                delivery_fee: formatMoney(order.deliveryFee, order.currency),
+                tax: formatMoney(order.taxAmount, order.currency),
+                total: formatMoney(order.total, order.currency),
+                payment_instructions: runtime.businessProfile.paymentInstructions || 'Owner will share payment details shortly.',
+                unavailable_skipped: missingItems,
+              };
+            }
+          } else if (call.name === 'lookup_customer_requests') {
+            const myBookings = runtime.bookings
+              .filter((b) => b.threadKey === threadKey)
+              .slice(0, 5)
+              .map((b) => ({ id: b.id, service: b.serviceName, date: b.date, time: b.time, status: b.status }));
+            const myOrders = runtime.orders
+              .filter((o) => o.threadKey === threadKey)
+              .slice(0, 5)
+              .map((o) => ({
+                id: o.id,
+                total: formatMoney(o.total, o.currency),
+                status: o.status,
+                items: o.items.map((i) => `${i.quantity}x ${i.name}`).join(', '),
+              }));
+            output = { ok: true, bookings: myBookings, orders: myOrders };
+          }
+
+          toolResponseParts.push({
+            functionResponse: {
+              ...(call.id ? { id: call.id } : {}),
+              name: call.name,
+              response: output,
+            },
+          });
+        }
+
+        bizContents.push({ role: 'user', parts: toolResponseParts });
+        resp = await callGeminiWithResilience({
+          primaryModel: selectedModel,
+          fallbackModels,
+          contents: bizContents,
+          systemInstruction: systemParts.join('\n\n'),
+          tools: [{ functionDeclarations: customerBusinessTools }],
+          thinkingLevel: ThinkingLevel.LOW,
+          temperature: effectiveTemp,
+          contextTag: 'auto-reply-business',
+          timeoutMs: 25000,
+          onAudit: (ev) => recordAuditEvent(runtime, ev.category, 'auto-reply-business', ev.summary, ev),
+        });
+      }
+    }
 
     const generated = resp.text.trim();
     if (!generated) throw new Error('Model returned an empty reply.');
@@ -8880,6 +9302,10 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
                 .filter((m): m is PersistedPendingReply => Boolean(m))
             : runtime.restoredPendingDmReplies,
         lastOwnerReplyAt: Object.fromEntries(Array.from(runtime.lastOwnerReplyAt.entries()).slice(-500)),
+        businessProfile: runtime.businessProfile,
+        bookings: runtime.bookings.slice(0, 200),
+        orders: runtime.orders.slice(0, 200),
+        voiceReplyMode: runtime.voiceReplyMode ?? (runtime.config.voiceAutoReplyTts ? 'voice_notes' : 'off'),
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
     } catch {
@@ -8916,6 +9342,9 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
       leaderboard?: LeaderboardEntry[];
       pendingDmReplies?: PersistedPendingReply[];
       lastOwnerReplyAt?: Record<string, number>;
+      businessProfile?: BusinessProfile;
+      bookings?: BusinessBooking[];
+      orders?: BusinessOrder[];
     };
     if (parsed.config) runtime.config = { ...runtime.config, ...parsed.config };
     if (parsed.advancedConfig) {
@@ -9030,8 +9459,137 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
         }
       }
     }
+    if (parsed.businessProfile) {
+      runtime.businessProfile = sanitizeBusinessProfile(parsed.businessProfile);
+    }
+    if (Array.isArray(parsed.bookings)) {
+      runtime.bookings = parsed.bookings.slice(0, 200);
+    }
+    if (Array.isArray(parsed.orders)) {
+      runtime.orders = parsed.orders.slice(0, 200);
+    }
+    const rawVm = (parsed as { voiceReplyMode?: unknown }).voiceReplyMode;
+    if (rawVm === 'off' || rawVm === 'voice_notes' || rawVm === 'all_dms') {
+      runtime.voiceReplyMode = rawVm;
+    }
   } catch {
     // Non-fatal cache read
+  }
+}
+
+function getEffectiveVoiceReplyMode(runtime: UserBotRuntime): 'off' | 'voice_notes' | 'all_dms' {
+  if (
+    runtime.voiceReplyMode === 'off' ||
+    runtime.voiceReplyMode === 'voice_notes' ||
+    runtime.voiceReplyMode === 'all_dms'
+  ) {
+    return runtime.voiceReplyMode;
+  }
+  return runtime.config.voiceAutoReplyTts ? 'voice_notes' : 'off';
+}
+
+function shouldSendAutoVoiceReply(
+  runtime: UserBotRuntime,
+  incomingWasVoiceNote: boolean,
+  replyText: string
+): boolean {
+  if (!replyText || replyText.length > 500) return false;
+  const mode = getEffectiveVoiceReplyMode(runtime);
+  if (mode === 'all_dms') return true;
+  if (mode === 'voice_notes') return incomingWasVoiceNote;
+  return false;
+}
+
+async function tryProcessCustomerPaymentReceipt(
+  runtime: UserBotRuntime,
+  sock: WASocket,
+  msg: WAMessage,
+  remoteJid: string,
+  threadKey: string,
+  rawPhone?: string
+): Promise<boolean> {
+  if (!process.env.GEMINI_API_KEY?.trim()) return false;
+  const cleanPhone = rawPhone ? rawPhone.replace(/[^\d]/g, '') : '';
+  const openOrder = runtime.orders.find(
+    (o) =>
+      o.status === 'awaiting_payment' &&
+      (o.threadKey === threadKey ||
+        (cleanPhone && o.customerPhone.replace(/[^\d]/g, '') === cleanPhone))
+  );
+  if (!openOrder) return false;
+
+  const imgMsg = unwrapMessageContent(msg.message)?.imageMessage;
+  if (!imgMsg) return false;
+
+  const buf = await downloadBaileysBuffer(sock, msg);
+  if (!buf || buf.length < 500 || buf.length > 8 * 1024 * 1024) return false;
+
+  const mime = (imgMsg.mimetype || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: [
+        {
+          type: 'image',
+          mime_type: mime,
+          data: buf.toString('base64'),
+        },
+        {
+          type: 'text',
+          text:
+            'Inspect this image and decide if it is a bank transfer receipt, payment confirmation screenshot, POS slip, or checkout proof. Extract any visible payment amount (number only), currency code (like NGN, USD, GBP), reference/transaction ID, sender name, recipient name, confidence (high/medium/low), and short notes. If this is NOT a payment receipt, set isPaymentReceipt to false.',
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            isPaymentReceipt: { type: 'boolean' },
+            amount: { type: 'number' },
+            currency: { type: 'string' },
+            reference: { type: 'string' },
+            senderName: { type: 'string' },
+            recipientName: { type: 'string' },
+            confidence: { type: 'string' },
+            notes: { type: 'string' },
+          },
+          required: ['isPaymentReceipt', 'confidence'],
+        },
+      },
+      store: false,
+    });
+
+    const analysis = parsePaymentReceiptAnalysis(interaction.output_text || '');
+    if (!analysis.isPaymentReceipt) return false;
+
+    const verdict = evaluateReceiptAgainstOrder(analysis, openOrder);
+    openOrder.paymentProofNote = verdict.proofNote;
+    openOrder.updatedAt = new Date().toISOString();
+    saveRuntimeCache(runtime);
+
+    recordAuditEvent(
+      runtime,
+      'automation',
+      'business:receipt',
+      `Receipt attached to ${openOrder.id} (${verdict.statusLabel})`
+    );
+
+    const customerReply = buildPaymentReceiptCustomerReply(openOrder, analysis, verdict);
+    const sent = await sock.sendMessage(remoteJid, { text: customerReply }, { quoted: msg }).catch(() => null);
+    if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+
+    const ownJid = getOwnWhatsAppJid(sock);
+    if (ownJid) {
+      const ownerAlert = buildPaymentReceiptOwnerAlert(openOrder, analysis, verdict);
+      const alertSent = await sock.sendMessage(ownJid, { text: ownerAlert }).catch(() => null);
+      if (alertSent?.key?.id) runtime.sentBotMessageIds.add(alertSent.key.id);
+    }
+    return true;
+  } catch (err) {
+    console.warn(`[WA:${runtime.uid}] Receipt check skipped:`, err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -9137,6 +9695,24 @@ async function deliverDeferredDmReply(
             result.reply,
             'text'
           );
+        }
+        if (shouldSendAutoVoiceReply(runtime, false, result.reply)) {
+          try {
+            const vn = await synthesizeVoiceNote(result.reply, runtime.config.ttsLanguage || 'en', {
+              voice: runtime.config.ttsVoice,
+              audioAi: process.env.GEMINI_API_KEY?.trim() ? audioAi : null,
+            });
+            const voiceSent = await sock.sendMessage(entry.remoteJid, {
+              audio: vn.buffer,
+              mimetype: vn.mimetype,
+              ptt: vn.ptt,
+              seconds: vn.seconds,
+              ...(vn.waveform ? { waveform: vn.waveform } : {}),
+            });
+            if (voiceSent?.key?.id) runtime.sentBotMessageIds.add(voiceSent.key.id);
+          } catch {
+            // Non-fatal optional voice reply failure
+          }
         }
         replyEntry = {
           id: makeId('msg'),
@@ -10406,6 +10982,28 @@ async function startWhatsAppSocket(
       }
     }
 
+    if (
+      !isSelfChat &&
+      !isGroup &&
+      !msg.key.fromMe &&
+      !isCommand &&
+      msg.message &&
+      runtime.businessProfile.ordersEnabled &&
+      detectMediaDescriptor(msg.message).mediaType === 'image'
+    ) {
+      const handledReceipt = await tryProcessCustomerPaymentReceipt(
+        runtime,
+        sock,
+        msg,
+        remoteJid,
+        canonicalThreadKey(remoteJid),
+        rawPhone
+      );
+      if (handledReceipt) {
+        return;
+      }
+    }
+
     if (!effectiveText) return;
 
     let presenceStarted = false;
@@ -10577,9 +11175,12 @@ async function startWhatsAppSocket(
               recordOutgoingMessageInArchive(runtime, remoteJid, contactName, sent, result.reply, 'text');
             }
 
-            if (incomingWasVoiceNote && runtime.config.voiceAutoReplyTts && result.reply.length <= 500) {
+            if (shouldSendAutoVoiceReply(runtime, incomingWasVoiceNote, result.reply)) {
               try {
-                const vn = await synthesizeVoiceNote(result.reply, runtime.config.ttsLanguage || 'en');
+                const vn = await synthesizeVoiceNote(result.reply, runtime.config.ttsLanguage || 'en', {
+                  voice: runtime.config.ttsVoice,
+                  audioAi: process.env.GEMINI_API_KEY?.trim() ? audioAi : null,
+                });
                 const voiceSent = await sock.sendMessage(
                   remoteJid,
                   {
@@ -12325,12 +12926,195 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, tasks: runtime.scheduledTasks });
   });
 
+  // Local Business Automation: FAQ profile, catalog, bookings & orders
+  app.get('/api/bot/business', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    res.json({
+      profile: runtime.businessProfile,
+      bookings: runtime.bookings,
+      orders: runtime.orders,
+    });
+  });
+
+  app.post('/api/bot/business', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    if (!isPlainObject(req.body)) {
+      res.status(400).json({ error: 'Invalid business profile payload.' });
+      return;
+    }
+    const runtime = getOrCreateRuntime(uid);
+    runtime.businessProfile = sanitizeBusinessProfile(req.body, runtime.businessProfile);
+    recordAuditEvent(runtime, 'admin', 'dashboard:business', `Updated business profile (${runtime.businessProfile.catalog.length} items, ${runtime.businessProfile.faqs.length} FAQs)`);
+    saveRuntimeCache(runtime);
+    res.json({
+      ok: true,
+      profile: runtime.businessProfile,
+      bookings: runtime.bookings,
+      orders: runtime.orders,
+    });
+  });
+
+  app.patch('/api/bot/bookings/:id', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const idx = runtime.bookings.findIndex((b) => b.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Booking not found.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { status?: unknown; notifyCustomer?: unknown };
+    const nextStatus = normalizeBookingStatus(body.status);
+    if (!nextStatus) {
+      res.status(400).json({ error: 'Invalid booking status.' });
+      return;
+    }
+    const prevStatus = runtime.bookings[idx].status;
+    runtime.bookings[idx] = {
+      ...runtime.bookings[idx],
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    saveRuntimeCache(runtime);
+
+    let customerNotified = false;
+    const shouldNotify =
+      prevStatus !== nextStatus &&
+      body.notifyCustomer !== false &&
+      runtime.businessProfile.notifyCustomersOnStatusChange &&
+      runtime.status === 'connected' &&
+      Boolean(runtime.sock) &&
+      Boolean(runtime.bookings[idx].threadKey);
+    if (shouldNotify && runtime.sock) {
+      const msgText = buildBookingStatusCustomerMessage(runtime.bookings[idx], runtime.businessProfile);
+      if (msgText) {
+        try {
+          const sent = await runtime.sock.sendMessage(runtime.bookings[idx].threadKey, { text: msgText });
+          if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+          customerNotified = true;
+        } catch {
+          // Non-fatal customer update failure
+        }
+      }
+    }
+    res.json({ ok: true, booking: runtime.bookings[idx], bookings: runtime.bookings, customerNotified });
+  });
+
+  app.delete('/api/bot/bookings/:id', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    runtime.bookings = runtime.bookings.filter((b) => b.id !== req.params.id);
+    saveRuntimeCache(runtime);
+    res.json({ ok: true, bookings: runtime.bookings });
+  });
+
+  app.get('/api/bot/bookings/export', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const csv = buildBookingsCsv(runtime.bookings);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="xcorp-bookings-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(csv);
+  });
+
+  app.patch('/api/bot/orders/:id', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const idx = runtime.orders.findIndex((o) => o.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { status?: unknown; notifyCustomer?: unknown };
+    const nextStatus = normalizeOrderStatus(body.status);
+    if (!nextStatus) {
+      res.status(400).json({ error: 'Invalid order status.' });
+      return;
+    }
+    const prevStatus = runtime.orders[idx].status;
+    runtime.orders[idx] = {
+      ...runtime.orders[idx],
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    saveRuntimeCache(runtime);
+
+    let customerNotified = false;
+    const shouldNotify =
+      prevStatus !== nextStatus &&
+      body.notifyCustomer !== false &&
+      runtime.businessProfile.notifyCustomersOnStatusChange &&
+      runtime.status === 'connected' &&
+      Boolean(runtime.sock) &&
+      Boolean(runtime.orders[idx].threadKey);
+    if (shouldNotify && runtime.sock) {
+      const msgText = buildOrderStatusCustomerMessage(runtime.orders[idx], runtime.businessProfile);
+      if (msgText) {
+        try {
+          const sent = await runtime.sock.sendMessage(runtime.orders[idx].threadKey, { text: msgText });
+          if (sent?.key?.id) runtime.sentBotMessageIds.add(sent.key.id);
+          customerNotified = true;
+        } catch {
+          // Non-fatal customer update failure
+        }
+      }
+    }
+    res.json({ ok: true, order: runtime.orders[idx], orders: runtime.orders, customerNotified });
+  });
+
+  app.delete('/api/bot/orders/:id', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    runtime.orders = runtime.orders.filter((o) => o.id !== req.params.id);
+    saveRuntimeCache(runtime);
+    res.json({ ok: true, orders: runtime.orders });
+  });
+
+  app.get('/api/bot/orders/export', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const csv = buildOrdersCsv(runtime.orders);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="xcorp-orders-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(csv);
+  });
+
+  app.get('/api/bot/voice-mode', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    res.json({ voiceReplyMode: getEffectiveVoiceReplyMode(runtime) });
+  });
+
+  app.post('/api/bot/voice-mode', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    const mode = (req.body as { voiceReplyMode?: unknown })?.voiceReplyMode;
+    if (mode !== 'off' && mode !== 'voice_notes' && mode !== 'all_dms') {
+      res.status(400).json({ error: 'Invalid voiceReplyMode. Use off, voice_notes, or all_dms.' });
+      return;
+    }
+    runtime.voiceReplyMode = mode;
+    runtime.config.voiceAutoReplyTts = mode !== 'off';
+    saveRuntimeCache(runtime);
+    res.json({ ok: true, voiceReplyMode: mode });
+  });
+
   app.get('/api/bot/backup', async (req, res) => {
     const uid = await requireFirebaseAuth(req, res);
     if (!uid) return;
     const runtime = getOrCreateRuntime(uid);
     res.json({
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       botName: runtime.config.botName,
       config: runtime.config,
@@ -12340,6 +13124,10 @@ async function startServer(): Promise<void> {
       rules: runtime.rules,
       scheduledTasks: runtime.scheduledTasks,
       leaderboard: getLeaderboardForUid(uid, 100),
+      businessProfile: runtime.businessProfile,
+      bookings: runtime.bookings,
+      orders: runtime.orders,
+      voiceReplyMode: getEffectiveVoiceReplyMode(runtime),
     });
   });
 
@@ -12352,7 +13140,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const body = req.body as Record<string, unknown>;
-    if (!body.config && !body.rules && !body.contacts && !body.groupConfigs) {
+    if (!body.config && !body.rules && !body.contacts && !body.groupConfigs && !body.businessProfile) {
       res.status(400).json({ error: 'Invalid X-Corp AI backup file.' });
       return;
     }
@@ -12451,8 +13239,20 @@ async function startServer(): Promise<void> {
     if (nextRules) runtime.rules = nextRules;
     if (nextTasks) runtime.scheduledTasks = nextTasks;
     if (nextLeaderboard) loadLeaderboardForUid(uid, nextLeaderboard);
+    if (body.businessProfile && isPlainObject(body.businessProfile)) {
+      runtime.businessProfile = sanitizeBusinessProfile(body.businessProfile, runtime.businessProfile);
+    }
+    if (Array.isArray(body.bookings)) {
+      runtime.bookings = sanitizeBookingsArray(body.bookings);
+    }
+    if (Array.isArray(body.orders)) {
+      runtime.orders = sanitizeOrdersArray(body.orders);
+    }
+    if (body.voiceReplyMode === 'off' || body.voiceReplyMode === 'voice_notes' || body.voiceReplyMode === 'all_dms') {
+      runtime.voiceReplyMode = body.voiceReplyMode;
+    }
 
-    recordAuditEvent(runtime, 'admin', 'dashboard:restore', 'Restored X-Corp AI configuration from JSON backup');
+    recordAuditEvent(runtime, 'admin', 'dashboard:restore', 'Restored X-Corp AI configuration & business data from JSON backup');
     saveRuntimeCache(runtime);
     res.json({
       ok: true,
@@ -12462,7 +13262,36 @@ async function startServer(): Promise<void> {
       groupConfigs: Array.from(runtime.groupConfigs.values()),
       rules: runtime.rules,
       scheduledTasks: runtime.scheduledTasks,
+      businessProfile: runtime.businessProfile,
+      bookings: runtime.bookings,
+      orders: runtime.orders,
+      voiceReplyMode: getEffectiveVoiceReplyMode(runtime),
     });
+  });
+
+  // Preview an AI voice choice inside the dashboard
+  app.post('/api/bot/voice-preview', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+
+    const runtime = getOrCreateRuntime(uid);
+    const body = (req.body ?? {}) as { voice?: unknown; lang?: unknown; text?: unknown };
+    const voice = typeof body.voice === 'string' ? body.voice.trim() : runtime.config.ttsVoice || DEFAULT_AI_VOICE_ID;
+    const lang = typeof body.lang === 'string' ? body.lang.trim() : runtime.config.ttsLanguage || 'en';
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 180) : undefined;
+
+    try {
+      const preview = await synthesizeVoicePreview(
+        voice,
+        lang,
+        process.env.GEMINI_API_KEY?.trim() ? audioAi : null,
+        text
+      );
+      res.json({ ok: true, ...preview });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to generate voice preview.';
+      res.status(500).json({ error: message });
+    }
   });
 
   // Evaluate bot reply / menu command directly from Chats screen

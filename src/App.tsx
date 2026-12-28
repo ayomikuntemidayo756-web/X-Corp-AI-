@@ -11,6 +11,7 @@ import {
   Terminal,
   Cpu,
   ShieldCheck,
+  Store,
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
@@ -61,18 +62,26 @@ import type {
   WhatsAppLinkStatus,
   WhatsAppStatusPrivacy,
   AdminOverviewSnapshot,
+  BookingStatus,
+  BusinessBooking,
+  BusinessOrder,
+  BusinessProfile,
+  BusinessSnapshot,
+  OrderStatus,
+  VoiceReplyMode,
 } from './types/bot';
 import AuthGate from './components/AuthGate';
 import HomeView from './components/HomeView';
 import VaultView from './components/VaultView';
 import RulesView from './components/RulesView';
+import BusinessView from './components/BusinessView';
 import CommandsView, { type GifTestResult } from './components/CommandsView';
 import CapabilitiesView from './components/CapabilitiesView';
 import ConnectView from './components/ConnectView';
 import AdminView from './components/AdminView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
-type TabKey = 'home' | 'rules' | 'commands' | 'capabilities' | 'vault' | 'connect' | 'admin';
+type TabKey = 'home' | 'rules' | 'business' | 'commands' | 'capabilities' | 'vault' | 'connect' | 'admin';
 
 const NAV_TABS: Array<{
   key: TabKey;
@@ -82,6 +91,7 @@ const NAV_TABS: Array<{
 }> = [
   { key: 'home', label: 'Dashboard', desktopLabel: 'Dashboard', icon: Home },
   { key: 'rules', label: 'Automation', desktopLabel: 'Automation Studio', icon: SlidersHorizontal },
+  { key: 'business', label: 'Business', desktopLabel: 'Business & Sales', icon: Store },
   { key: 'commands', label: 'Commands', desktopLabel: 'Commands & GIFs', icon: Terminal },
   { key: 'capabilities', label: 'Audit', desktopLabel: 'Capability Centre', icon: Cpu },
   { key: 'vault', label: 'Vault', desktopLabel: 'Recovery Vault', icon: Archive },
@@ -904,6 +914,209 @@ export default function App() {
     [getAuthHeaders]
   );
 
+  const handleFetchBusiness = useCallback(async (): Promise<BusinessSnapshot> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/business', { headers });
+    const data = await readApiJson<BusinessSnapshot & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to load business settings.');
+    }
+    return data;
+  }, [getAuthHeaders]);
+
+  const handleSaveBusiness = useCallback(
+    async (profile: BusinessProfile): Promise<BusinessProfile> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/bot/business', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(profile),
+      });
+      const data = await readApiJson<{ ok?: boolean; profile?: BusinessProfile; error?: string }>(res);
+      if (!res.ok || !data.profile) {
+        throw new Error(data.error || 'Failed to save business settings.');
+      }
+      return data.profile;
+    },
+    [getAuthHeaders]
+  );
+
+  const handleUpdateBookingStatus = useCallback(
+    async (
+      id: string,
+      status: BookingStatus
+    ): Promise<{ bookings: BusinessBooking[]; customerNotified?: boolean }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/bot/bookings/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status }),
+      });
+      const data = await readApiJson<{
+        bookings?: BusinessBooking[];
+        customerNotified?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update booking.');
+      }
+      return {
+        bookings: Array.isArray(data.bookings) ? data.bookings : [],
+        customerNotified: Boolean(data.customerNotified),
+      };
+    },
+    [getAuthHeaders]
+  );
+
+  const handleDeleteBooking = useCallback(
+    async (id: string): Promise<BusinessBooking[]> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/bot/bookings/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await readApiJson<{ bookings?: BusinessBooking[]; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete booking.');
+      }
+      return Array.isArray(data.bookings) ? data.bookings : [];
+    },
+    [getAuthHeaders]
+  );
+
+  const handleUpdateOrderStatus = useCallback(
+    async (
+      id: string,
+      status: OrderStatus
+    ): Promise<{ orders: BusinessOrder[]; customerNotified?: boolean }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/bot/orders/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status }),
+      });
+      const data = await readApiJson<{
+        orders?: BusinessOrder[];
+        customerNotified?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update order.');
+      }
+      return {
+        orders: Array.isArray(data.orders) ? data.orders : [],
+        customerNotified: Boolean(data.customerNotified),
+      };
+    },
+    [getAuthHeaders]
+  );
+
+  const handleExportBookingsCsv = useCallback(async (): Promise<void> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/bookings/export', { headers });
+    if (!res.ok) throw new Error('Failed to export bookings CSV.');
+    const csvText = await res.text();
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xcorp-bookings-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [getAuthHeaders]);
+
+  const handleExportOrdersCsv = useCallback(async (): Promise<void> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/orders/export', { headers });
+    if (!res.ok) throw new Error('Failed to export orders CSV.');
+    const csvText = await res.text();
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xcorp-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [getAuthHeaders]);
+
+  const handleFetchVoiceMode = useCallback(async (): Promise<VoiceReplyMode> => {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/bot/voice-mode', { headers });
+    const data = await readApiJson<{ voiceReplyMode?: VoiceReplyMode }>(res);
+    if (
+      data.voiceReplyMode === 'off' ||
+      data.voiceReplyMode === 'voice_notes' ||
+      data.voiceReplyMode === 'all_dms'
+    ) {
+      return data.voiceReplyMode;
+    }
+    return 'off';
+  }, [getAuthHeaders]);
+
+  const handleSaveVoiceMode = useCallback(
+    async (mode: VoiceReplyMode): Promise<VoiceReplyMode> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/bot/voice-mode', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ voiceReplyMode: mode }),
+      });
+      const data = await readApiJson<{ voiceReplyMode?: VoiceReplyMode; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to save voice reply mode.');
+      }
+      return data.voiceReplyMode ?? mode;
+    },
+    [getAuthHeaders]
+  );
+
+  const handleDeleteOrder = useCallback(
+    async (id: string): Promise<BusinessOrder[]> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/bot/orders/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await readApiJson<{ orders?: BusinessOrder[]; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete order.');
+      }
+      return Array.isArray(data.orders) ? data.orders : [];
+    },
+    [getAuthHeaders]
+  );
+
+  const handlePreviewVoice = useCallback(
+    async (
+      voice: string,
+      lang: string
+    ): Promise<{ audioBase64: string; mimeType: string; voice: string; engineUsed: string }> => {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/bot/voice-preview', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ voice, lang }),
+      });
+      const data = await readApiJson<{
+        audioBase64?: string;
+        mimeType?: string;
+        voice?: string;
+        engineUsed?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.audioBase64 || !data.mimeType) {
+        throw new Error(data.error || 'Could not generate voice preview.');
+      }
+      return {
+        audioBase64: data.audioBase64,
+        mimeType: data.mimeType,
+        voice: data.voice || voice,
+        engineUsed: data.engineUsed || 'classic',
+      };
+    },
+    [getAuthHeaders]
+  );
+
   const handleTestSandboxReply = useCallback(
     async (
       message: string,
@@ -1041,6 +1254,9 @@ export default function App() {
         contacts?: ApprovedContact[];
         groupConfigs?: GroupConfig[];
         rules?: ReplyRule[];
+        bookings?: BusinessBooking[];
+        orders?: BusinessOrder[];
+        businessProfile?: BusinessProfile;
         error?: string;
       }>(res);
       if (!res.ok) {
@@ -1109,8 +1325,11 @@ export default function App() {
           syncedRules += 1;
         }
       }
+      const bizCount = data.businessProfile
+        ? `, business profile (${data.bookings?.length ?? 0} bookings, ${data.orders?.length ?? 0} orders)`
+        : '';
       return {
-        summary: `Restored settings (${syncedContacts} new contacts, ${syncedGroups} groups, ${syncedRules} new keyword rules).`,
+        summary: `Restored settings (${syncedContacts} new contacts, ${syncedGroups} groups, ${syncedRules} new keyword rules${bizCount}).`,
       };
     },
     [user, contacts, rules, getAuthHeaders]
@@ -1360,6 +1579,18 @@ export default function App() {
                   onDeleteSchedule={handleDeleteSchedule}
                 />
               )}
+              {activeTab === 'business' && (
+                <BusinessView
+                  onFetchBusiness={handleFetchBusiness}
+                  onSaveBusiness={handleSaveBusiness}
+                  onUpdateBookingStatus={handleUpdateBookingStatus}
+                  onDeleteBooking={handleDeleteBooking}
+                  onUpdateOrderStatus={handleUpdateOrderStatus}
+                  onDeleteOrder={handleDeleteOrder}
+                  onExportBookingsCsv={handleExportBookingsCsv}
+                  onExportOrdersCsv={handleExportOrdersCsv}
+                />
+              )}
               {activeTab === 'commands' && (
                 <CommandsView
                   config={config}
@@ -1411,6 +1642,9 @@ export default function App() {
                   onUpdateWaProfile={handleUpdateWaProfile}
                   onToggleCallBlocking={handleToggleCallBlocking}
                   onFetchAnalytics={handleFetchAnalytics}
+                  onPreviewVoice={handlePreviewVoice}
+                  onFetchVoiceMode={handleFetchVoiceMode}
+                  onSaveVoiceMode={handleSaveVoiceMode}
                 />
               )}
               {effectiveTab === 'admin' && isAdminUser && (
@@ -1428,9 +1662,7 @@ export default function App() {
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Primary mobile navigation"
-        className={`lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#080D18]/95 backdrop-blur-lg border-t border-slate-800/85 grid ${
-          isAdminUser ? 'grid-cols-7' : 'grid-cols-6'
-        } items-center px-1`}
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#080D18]/95 backdrop-blur-lg border-t border-slate-800/85 grid grid-flow-col auto-cols-[minmax(52px,1fr)] overflow-x-auto items-center px-1"
       >
         {visibleNavTabs.map((tab) => {
           const Icon = tab.icon;

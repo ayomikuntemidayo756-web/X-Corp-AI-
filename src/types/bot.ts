@@ -425,3 +425,93 @@ export interface AdminOverviewSnapshot {
   aiHealth: AiModelHealthSnapshot;
   accounts: AdminAccountSummary[];
 }
+
+export type CatalogItemCategory = 'service' | 'product';
+export type BookingStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled';
+export type OrderStatus = 'awaiting_payment' | 'paid' | 'preparing' | 'completed' | 'cancelled';
+
+export interface BusinessCatalogItem {
+  id: string;
+  name: string;
+  category: CatalogItemCategory;
+  price: number;
+  description: string;
+  durationMin?: number;
+  inStock: boolean;
+}
+
+export interface BusinessFaqItem {
+  id: string;
+  question: string;
+  keywords: string[];
+  answer: string;
+}
+
+export interface BusinessProfile {
+  enabled: boolean;
+  businessName: string;
+  tagline: string;
+  currency: string;
+  operatingHours: string;
+  location: string;
+  contactPhone: string;
+  contactEmail: string;
+  paymentInstructions: string;
+  bookingEnabled: boolean;
+  ordersEnabled: boolean;
+  deliveryFee: number;
+  taxPercent: number;
+  notifyCustomersOnStatusChange: boolean;
+  catalog: BusinessCatalogItem[];
+  faqs: BusinessFaqItem[];
+}
+
+export type VoiceReplyMode = 'off' | 'voice_notes' | 'all_dms';
+
+export interface BusinessBooking {
+  id: string;
+  threadKey: string;
+  customerName: string;
+  customerPhone: string;
+  serviceName: string;
+  servicePrice: number;
+  date: string;
+  time: string;
+  notes: string;
+  status: BookingStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessOrderItem {
+  catalogId?: string;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+}
+
+export interface BusinessOrder {
+  id: string;
+  threadKey: string;
+  customerName: string;
+  customerPhone: string;
+  items: BusinessOrderItem[];
+  subtotal: number;
+  deliveryFee: number;
+  taxAmount: number;
+  total: number;
+  currency: string;
+  deliveryAddress: string;
+  notes: string;
+  status: OrderStatus;
+  paymentProofNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessSnapshot {
+  profile: BusinessProfile;
+  bookings: BusinessBooking[];
+  orders: BusinessOrder[];
+}

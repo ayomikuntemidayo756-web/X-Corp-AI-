@@ -2,14 +2,90 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import type { GoogleGenAI } from '@google/genai';
 import { formatTextForWhatsApp } from './whatsappFormat.ts';
+
+export type AiVoiceId = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir' | 'natural';
+
+export interface AiVoiceOption {
+  id: AiVoiceId;
+  label: string;
+  gender: 'Female' | 'Male' | 'Standard';
+  description: string;
+  stylePrompt: string;
+  engine: 'gemini' | 'classic';
+}
+
+export const DEFAULT_AI_VOICE_ID: AiVoiceId = 'Kore';
+
+export const AI_VOICE_OPTIONS: ReadonlyArray<AiVoiceOption> = [
+  {
+    id: 'Kore',
+    label: 'Kore',
+    gender: 'Female',
+    description: 'Warm, clear & friendly',
+    stylePrompt: 'Warm, empathetic, natural human voice with gentle clarity',
+    engine: 'gemini',
+  },
+  {
+    id: 'Zephyr',
+    label: 'Zephyr',
+    gender: 'Female',
+    description: 'Bright, upbeat & energetic',
+    stylePrompt: 'Bright, cheerful, conversational human voice with lively warmth',
+    engine: 'gemini',
+  },
+  {
+    id: 'Puck',
+    label: 'Puck',
+    gender: 'Male',
+    description: 'Expressive, casual & playful',
+    stylePrompt: 'Lively, expressive, friendly human voice with natural rhythm',
+    engine: 'gemini',
+  },
+  {
+    id: 'Charon',
+    label: 'Charon',
+    gender: 'Male',
+    description: 'Calm, deep & reassuring',
+    stylePrompt: 'Calm, grounded, reassuring human voice with steady pacing',
+    engine: 'gemini',
+  },
+  {
+    id: 'Fenrir',
+    label: 'Fenrir',
+    gender: 'Male',
+    description: 'Bold, rich & confident',
+    stylePrompt: 'Warm, confident, rich human voice with clear presence',
+    engine: 'gemini',
+  },
+  {
+    id: 'natural',
+    label: 'Standard',
+    gender: 'Standard',
+    description: 'Classic fast TTS fallback',
+    stylePrompt: '',
+    engine: 'classic',
+  },
+];
+
+const VOICE_LOOKUP = new Map<string, AiVoiceOption>(
+  AI_VOICE_OPTIONS.map((v) => [v.id.toLowerCase(), v])
+);
 
 export interface SynthesizedVoiceNote {
   buffer: Buffer;
   mimetype: string;
   ptt: boolean;
   seconds: number;
+  voiceUsed: AiVoiceId;
+  engineUsed: 'gemini' | 'classic';
   waveform?: Uint8Array;
+}
+
+export interface SynthesizeVoiceOptions {
+  voice?: string;
+  audioAi?: GoogleGenAI | null;
 }
 
 const KNOWN_TTS_LANGS = new Set([
@@ -18,9 +94,83 @@ const KNOWN_TTS_LANGS = new Set([
   'en-us', 'en-gb', 'en-ng', 'pt-br', 'pt-pt', 'es-mx', 'es-es', 'fr-ca', 'zh-cn', 'zh-tw',
 ]);
 
+const GEMINI_LANG_MAP: Record<string, string> = {
+  en: 'en-US',
+  'en-us': 'en-US',
+  'en-gb': 'en-GB',
+  'en-ng': 'en-NG',
+  fr: 'fr-FR',
+  'fr-ca': 'fr-CA',
+  es: 'es-ES',
+  'es-mx': 'es-MX',
+  'es-es': 'es-ES',
+  pt: 'pt-BR',
+  'pt-br': 'pt-BR',
+  'pt-pt': 'pt-PT',
+  de: 'de-DE',
+  it: 'it-IT',
+  nl: 'nl-NL',
+  ru: 'ru-RU',
+  ar: 'ar-XA',
+  hi: 'hi-IN',
+  ja: 'ja-JP',
+  ko: 'ko-KR',
+  zh: 'zh-CN',
+  'zh-cn': 'zh-CN',
+  'zh-tw': 'zh-TW',
+  tr: 'tr-TR',
+  id: 'id-ID',
+  pl: 'pl-PL',
+  sv: 'sv-SE',
+  no: 'nb-NO',
+  da: 'da-DK',
+  fi: 'fi-FI',
+  uk: 'uk-UA',
+  vi: 'vi-VN',
+  th: 'th-TH',
+  af: 'af-ZA',
+};
+
+export function resolveAiVoice(raw?: string | null): AiVoiceOption {
+  const key = (raw ?? '').trim().toLowerCase();
+  if (!key || key === 'default') {
+    return VOICE_LOOKUP.get(DEFAULT_AI_VOICE_ID.toLowerCase())!;
+  }
+  if (key === 'classic' || key === 'standard') {
+    return VOICE_LOOKUP.get('natural')!;
+  }
+  return VOICE_LOOKUP.get(key) ?? VOICE_LOOKUP.get(DEFAULT_AI_VOICE_ID.toLowerCase())!;
+}
+
+export function isKnownAiVoiceToken(raw?: string | null): boolean {
+  const key = (raw ?? '').trim().toLowerCase();
+  return VOICE_LOOKUP.has(key) || key === 'standard' || key === 'classic';
+}
+
+export function toGeminiTtsLanguage(lang: string): string {
+  const clean = (lang || 'en').trim().toLowerCase();
+  return GEMINI_LANG_MAP[clean] ?? 'en-US';
+}
+
+export function formatVoiceChoicesForWhatsApp(activeVoice?: string | null): string {
+  const current = resolveAiVoice(activeVoice);
+  const lines = [
+    '*Available AI Voice Choices*',
+    `Current voice: *${current.label}* (${current.gender})`,
+    '',
+    ...AI_VOICE_OPTIONS.map(
+      (v) =>
+        `• *${v.label}* (${v.gender}) — ${v.description}${v.id === current.id ? ' ✓' : ''}`
+    ),
+    '',
+    'Try: *!tts puck Hey there, nice to hear from you!* or *!tts kore fr Bonjour!*',
+  ];
+  return formatTextForWhatsApp(lines.join('\n'));
+}
+
 /**
  * Strips WhatsApp/Markdown formatting, URLs, and emojis and expands common math symbols
- * so Google TTS speaks replies naturally without awkward pauses or failed chunks.
+ * so TTS speaks replies naturally without awkward pauses or failed chunks.
  */
 export function cleanTextForSpeech(raw: string): string {
   let s = formatTextForWhatsApp(raw || '');
@@ -75,21 +225,34 @@ export function splitSpeechChunks(text: string, maxLen = 175): string[] {
 }
 
 /**
- * Parses optional `[lang]` prefix for `!tts [lang] <text>` while never mistaking normal words for codes.
+ * Parses optional `[voice]` and `[lang]` prefixes for `!tts [voice] [lang] <text>`
+ * while never mistaking normal words for voice/language codes.
  */
 export function parseTtsCommandInput(
   rawArg: string,
-  defaultLang = 'en'
-): { lang: string; text: string } {
+  defaultLang = 'en',
+  defaultVoice: string = DEFAULT_AI_VOICE_ID
+): { lang: string; voice: AiVoiceId; text: string } {
   const fallbackLang = /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(defaultLang.trim())
     ? defaultLang.trim()
     : 'en';
-  const trimmed = rawArg.trim();
-  const match = trimmed.match(/^([a-z]{2}(?:-[a-z]{2})?)\s+([\s\S]+)$/i);
-  if (match && KNOWN_TTS_LANGS.has(match[1].toLowerCase())) {
-    return { lang: match[1], text: match[2].trim() };
+  let voice = resolveAiVoice(defaultVoice).id;
+  let lang = fallbackLang;
+  let rest = rawArg.trim();
+
+  const firstTokenMatch = rest.match(/^([a-z]{2,12}(?:-[a-z]{2})?)\s+([\s\S]+)$/i);
+  if (firstTokenMatch && isKnownAiVoiceToken(firstTokenMatch[1])) {
+    voice = resolveAiVoice(firstTokenMatch[1]).id;
+    rest = firstTokenMatch[2].trim();
   }
-  return { lang: fallbackLang, text: trimmed };
+
+  const langMatch = rest.match(/^([a-z]{2}(?:-[a-z]{2})?)\s+([\s\S]+)$/i);
+  if (langMatch && KNOWN_TTS_LANGS.has(langMatch[1].toLowerCase())) {
+    lang = langMatch[1];
+    rest = langMatch[2].trim();
+  }
+
+  return { lang, voice, text: rest };
 }
 
 /**
@@ -186,44 +349,72 @@ async function fetchTtsChunkWithRetry(part: string, lang: string): Promise<Buffe
   throw lastError ?? new Error('Unable to synthesize voice audio.');
 }
 
-/**
- * Generates a native WhatsApp Push-To-Talk voice note (`audio/ogg; codecs=opus`, mono 48kHz)
- * along with real duration (`seconds`) and a 64-bar `waveform` so WhatsApp never shows `0:00` or fails playback.
- * Never returns `ptt: true` if FFmpeg falls back to MP3.
- */
-export async function synthesizeVoiceNote(
+async function generateGeminiTtsWav(
+  audioAi: GoogleGenAI,
   text: string,
-  lang = 'en'
-): Promise<SynthesizedVoiceNote> {
-  const safeLang = /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(lang.trim()) ? lang.trim() : 'en';
-  const chunks = splitSpeechChunks(text, 175).slice(0, 8);
-  if (chunks.length === 0) throw new Error('No speakable text provided for voice note.');
+  lang: string,
+  voiceOption: AiVoiceOption
+): Promise<Buffer> {
+  const clean = cleanTextForSpeech(text).slice(0, 900);
+  if (!clean) throw new Error('No speakable text provided for voice note.');
 
-  const mp3Buffers: Buffer[] = [];
-  for (const part of chunks) {
-    mp3Buffers.push(await fetchTtsChunkWithRetry(part, safeLang));
+  const interaction = await audioAi.interactions.create({
+    model: 'gemini-3.8-flash-lite-tts',
+    input: [
+      {
+        type: 'text',
+        text: clean,
+        annotations: [
+          {
+            type: 'speech_metadata',
+            style: voiceOption.stylePrompt || 'Warm, natural human voice',
+          },
+        ],
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: [
+        {
+          language: toGeminiTtsLanguage(lang),
+          voice: voiceOption.id,
+        },
+      ],
+    },
+    store: false,
+  });
+
+  const audio = interaction.output_audio;
+  if (!audio?.data) {
+    throw new Error('Gemini TTS returned no audio data.');
   }
+  const wavBuffer = Buffer.from(audio.data, 'base64');
+  if (wavBuffer.length < 300) {
+    throw new Error('Gemini TTS returned empty audio.');
+  }
+  return wavBuffer;
+}
 
+async function encodeFilesToWhatsAppVoiceNote(
+  inputPaths: string[],
+  voiceUsed: AiVoiceId,
+  engineUsed: 'gemini' | 'classic',
+  fallbackBuffers: Buffer[],
+  fallbackMime: string
+): Promise<SynthesizedVoiceNote> {
   const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  const partPaths: string[] = [];
   const tmpOut = path.join(os.tmpdir(), `xcorp_vn_${id}.ogg`);
 
   try {
-    for (let i = 0; i < mp3Buffers.length; i += 1) {
-      const p = path.join(os.tmpdir(), `xcorp_vn_${id}_${i}.mp3`);
-      await fs.promises.writeFile(p, mp3Buffers[i]);
-      partPaths.push(p);
-    }
-
     const ffmpegArgs: string[] = ['-y', '-loglevel', 'error'];
-    for (const p of partPaths) {
+    for (const p of inputPaths) {
       ffmpegArgs.push('-i', p);
     }
-    if (partPaths.length > 1) {
-      const concatInputs = partPaths.map((_, idx) => `[${idx}:a]`).join('');
+    if (inputPaths.length > 1) {
+      const concatInputs = inputPaths.map((_, idx) => `[${idx}:a]`).join('');
       ffmpegArgs.push(
         '-filter_complex',
-        `${concatInputs}concat=n=${partPaths.length}:v=0:a=1[aout]`,
+        `${concatInputs}concat=n=${inputPaths.length}:v=0:a=1[aout]`,
         '-map',
         '[aout]'
       );
@@ -271,22 +462,118 @@ export async function synthesizeVoiceNote(
           mimetype: 'audio/ogg; codecs=opus',
           ptt: true,
           seconds,
+          voiceUsed,
+          engineUsed,
           ...(waveform ? { waveform } : {}),
         };
       }
     }
 
-    // Fallback: only send as regular audio (ptt: false) so WhatsApp Android still plays it cleanly
-    const fallbackBuf = Buffer.concat(mp3Buffers);
-    const fallbackSec = partPaths[0] ? (await probeDurationSeconds(partPaths[0])) ?? 1 : 1;
+    const fallbackBuf = Buffer.concat(fallbackBuffers);
+    const fallbackSec = inputPaths[0] ? (await probeDurationSeconds(inputPaths[0])) ?? 1 : 1;
     return {
       buffer: fallbackBuf,
-      mimetype: 'audio/mpeg',
+      mimetype: fallbackMime,
       ptt: false,
       seconds: fallbackSec,
+      voiceUsed,
+      engineUsed,
     };
   } finally {
-    for (const p of partPaths) fs.promises.unlink(p).catch(() => {});
     fs.promises.unlink(tmpOut).catch(() => {});
+  }
+}
+
+/**
+ * Generates a browser-playable audio clip (`audio/wav` for Gemini voices, `audio/mpeg` for classic)
+ * for previewing voice choices directly in the dashboard.
+ */
+export async function synthesizeVoicePreview(
+  voice: string,
+  lang = 'en',
+  audioAi?: GoogleGenAI | null,
+  customText?: string
+): Promise<{ audioBase64: string; mimeType: string; voice: AiVoiceId; engineUsed: 'gemini' | 'classic' }> {
+  const voiceOption = resolveAiVoice(voice);
+  const sampleText =
+    (customText ?? '').trim().slice(0, 180) ||
+    `Hi! I'm ${voiceOption.label}, your WhatsApp assistant voice. Sounds good, right?`;
+
+  if (voiceOption.engine === 'gemini' && audioAi) {
+    try {
+      const wavBuf = await generateGeminiTtsWav(audioAi, sampleText, lang, voiceOption);
+      return {
+        audioBase64: wavBuf.toString('base64'),
+        mimeType: 'audio/wav',
+        voice: voiceOption.id,
+        engineUsed: 'gemini',
+      };
+    } catch {
+      // Fall back to classic TTS preview below if Gemini TTS is temporarily unavailable
+    }
+  }
+
+  const safeLang = /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(lang.trim()) ? lang.trim() : 'en';
+  const chunks = splitSpeechChunks(sampleText, 175).slice(0, 2);
+  const mp3Buffers: Buffer[] = [];
+  for (const part of chunks) {
+    mp3Buffers.push(await fetchTtsChunkWithRetry(part, safeLang));
+  }
+  return {
+    audioBase64: Buffer.concat(mp3Buffers).toString('base64'),
+    mimeType: 'audio/mpeg',
+    voice: voiceOption.engine === 'classic' ? voiceOption.id : 'natural',
+    engineUsed: 'classic',
+  };
+}
+
+/**
+ * Generates a native WhatsApp Push-To-Talk voice note (`audio/ogg; codecs=opus`, mono 48kHz)
+ * along with real duration (`seconds`) and a 64-bar `waveform`.
+ * Uses Gemini 3.8 TTS when a Gemini voice choice is selected and `audioAi` is supplied,
+ * falling back cleanly to Google Translate TTS if unavailable.
+ */
+export async function synthesizeVoiceNote(
+  text: string,
+  lang = 'en',
+  options?: SynthesizeVoiceOptions
+): Promise<SynthesizedVoiceNote> {
+  const safeLang = /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(lang.trim()) ? lang.trim() : 'en';
+  const voiceOption = resolveAiVoice(options?.voice);
+  const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  // 1) Try Gemini expressive voice first when chosen and available
+  if (voiceOption.engine === 'gemini' && options?.audioAi) {
+    const tmpWav = path.join(os.tmpdir(), `xcorp_vn_${id}.wav`);
+    try {
+      const wavBuf = await generateGeminiTtsWav(options.audioAi, text, safeLang, voiceOption);
+      await fs.promises.writeFile(tmpWav, wavBuf);
+      return await encodeFilesToWhatsAppVoiceNote([tmpWav], voiceOption.id, 'gemini', [wavBuf], 'audio/wav');
+    } catch {
+      // Graceful fallback to classic TTS so WhatsApp voice notes never fail silently
+    } finally {
+      fs.promises.unlink(tmpWav).catch(() => {});
+    }
+  }
+
+  // 2) Classic Google Translate TTS path (Standard choice or resilient fallback)
+  const chunks = splitSpeechChunks(text, 175).slice(0, 8);
+  if (chunks.length === 0) throw new Error('No speakable text provided for voice note.');
+
+  const mp3Buffers: Buffer[] = [];
+  for (const part of chunks) {
+    mp3Buffers.push(await fetchTtsChunkWithRetry(part, safeLang));
+  }
+
+  const partPaths: string[] = [];
+  try {
+    for (let i = 0; i < mp3Buffers.length; i += 1) {
+      const p = path.join(os.tmpdir(), `xcorp_vn_${id}_${i}.mp3`);
+      await fs.promises.writeFile(p, mp3Buffers[i]);
+      partPaths.push(p);
+    }
+    return await encodeFilesToWhatsAppVoiceNote(partPaths, 'natural', 'classic', mp3Buffers, 'audio/mpeg');
+  } finally {
+    for (const p of partPaths) fs.promises.unlink(p).catch(() => {});
   }
 }

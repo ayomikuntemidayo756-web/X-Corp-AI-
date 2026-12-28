@@ -38,11 +38,15 @@ import {
 import { formatTextForWhatsApp } from './whatsappFormat.ts';
 import { renderAnswerCardPng } from './visualCard.ts';
 import {
+  AI_VOICE_OPTIONS,
   cleanTextForSpeech,
   computeWaveformFromPcm,
+  formatVoiceChoicesForWhatsApp,
   parseTtsCommandInput,
+  resolveAiVoice,
   splitSpeechChunks,
   synthesizeVoiceNote,
+  toGeminiTtsLanguage,
 } from './voiceNote.ts';
 import { computeAccountKey, isValidAccountKey } from './adminRoutes.ts';
 import {
@@ -59,6 +63,28 @@ import {
   isValidString,
   validateIntRules,
 } from './validators.ts';
+import {
+  buildBookingStatusCustomerMessage,
+  buildBookingsCsv,
+  buildBusinessSystemPrompt,
+  buildHumanEmotionDirective,
+  buildOrderStatusCustomerMessage,
+  buildOrdersCsv,
+  buildPaymentReceiptCustomerReply,
+  buildPaymentReceiptOwnerAlert,
+  calculateOrderTotals,
+  createDefaultBusinessProfile,
+  csvEscapeCell,
+  evaluateReceiptAgainstOrder,
+  findCatalogItem,
+  findMatchingBusinessFaq,
+  formatCatalogForWhatsApp,
+  formatMoney,
+  parsePaymentReceiptAnalysis,
+  sanitizeBookingsArray,
+  sanitizeBusinessProfile,
+  sanitizeOrdersArray,
+} from './business.ts';
 
 describe('server/aiHealth', () => {
   it('detects transient errors accurately and formats readable messages', () => {
@@ -526,18 +552,45 @@ describe('server/voiceNote', () => {
     assert.ok(chunks.length >= 2);
     assert.ok(chunks.every((c) => c.length <= 45));
 
-    assert.deepEqual(parseTtsCommandInput('fr Bonjour le monde', 'en'), {
+    assert.deepEqual(parseTtsCommandInput('fr Bonjour le monde', 'en', 'Kore'), {
       lang: 'fr',
+      voice: 'Kore',
       text: 'Bonjour le monde',
     });
-    assert.deepEqual(parseTtsCommandInput('hello everyone', 'en'), {
+    assert.deepEqual(parseTtsCommandInput('puck Hey everyone', 'en', 'Kore'), {
       lang: 'en',
+      voice: 'Puck',
+      text: 'Hey everyone',
+    });
+    assert.deepEqual(parseTtsCommandInput('zephyr fr Bonjour', 'en', 'Kore'), {
+      lang: 'fr',
+      voice: 'Zephyr',
+      text: 'Bonjour',
+    });
+    assert.deepEqual(parseTtsCommandInput('hello everyone', 'en', 'Charon'), {
+      lang: 'en',
+      voice: 'Charon',
       text: 'hello everyone',
     });
-    assert.deepEqual(parseTtsCommandInput('do not skip me', 'es'), {
+    assert.deepEqual(parseTtsCommandInput('do not skip me', 'es', 'natural'), {
       lang: 'es',
+      voice: 'natural',
       text: 'do not skip me',
     });
+  });
+
+  it('resolves AI voice choices and formats WhatsApp voice menu cleanly', () => {
+    assert.ok(AI_VOICE_OPTIONS.length >= 6);
+    assert.equal(resolveAiVoice('kore').id, 'Kore');
+    assert.equal(resolveAiVoice('PUCK').id, 'Puck');
+    assert.equal(resolveAiVoice('standard').id, 'natural');
+    assert.equal(resolveAiVoice('unknown_voice').id, 'Kore');
+    assert.equal(toGeminiTtsLanguage('fr'), 'fr-FR');
+    assert.equal(toGeminiTtsLanguage('en-ng'), 'en-NG');
+    const menu = formatVoiceChoicesForWhatsApp('Zephyr');
+    assert.match(menu, /Kore/);
+    assert.match(menu, /Zephyr.*✓/);
+    assert.match(menu, /Standard/);
   });
 
   it('computes a 64-bar WhatsApp waveform from signed 16-bit PCM', () => {
@@ -555,9 +608,13 @@ describe('server/voiceNote', () => {
   });
 
   it('synthesizes a valid native WhatsApp OGG/Opus PTT voice note with duration and waveform', async () => {
-    const vn = await synthesizeVoiceNote('Hello there, your voice note is working now!', 'en');
+    const vn = await synthesizeVoiceNote('Hello there, your voice note is working now!', 'en', {
+      voice: 'natural',
+    });
     assert.equal(vn.mimetype, 'audio/ogg; codecs=opus');
     assert.equal(vn.ptt, true);
+    assert.equal(vn.voiceUsed, 'natural');
+    assert.equal(vn.engineUsed, 'classic');
     assert.ok(vn.seconds >= 1, `Expected duration >= 1s, got ${vn.seconds}`);
     assert.equal(vn.buffer.subarray(0, 4).toString('ascii'), 'OggS');
     assert.ok(vn.waveform && vn.waveform.length === 64, 'Expected 64-byte waveform');
@@ -675,5 +732,246 @@ describe('server/validators', () => {
 
     const wrongType = validateIntRules({ unansweredReplyDelayMin: '5' }, BOT_CONFIG_INT_RULES);
     assert.equal(wrongType.ok, false);
+  });
+});
+
+describe('server/business', () => {
+  it('sanitizes profiles, clamps invalid prices/tax, and filters blank entries', () => {
+    const profile = sanitizeBusinessProfile({
+      enabled: true,
+      businessName: '  Glow Studio  ',
+      currency: 'usd',
+      deliveryFee: -50,
+      taxPercent: 95,
+      catalog: [
+        { name: 'Haircut', category: 'service', price: 25, durationMin: 45, inStock: true },
+        { name: '   ', category: 'product', price: 10 },
+        { name: 'Shampoo', category: 'product', price: -5, inStock: false },
+      ],
+      faqs: [
+        { question: 'Parking?', keywords: ['park', '  CAR '], answer: 'Free lot behind the building.' },
+        { question: '', answer: 'Missing question' },
+      ],
+    });
+
+    assert.equal(profile.enabled, true);
+    assert.equal(profile.businessName, 'Glow Studio');
+    assert.equal(profile.currency, 'USD');
+    assert.equal(profile.deliveryFee, 0);
+    assert.equal(profile.taxPercent, 50);
+    assert.equal(profile.catalog.length, 2);
+    assert.equal(profile.catalog[0].durationMin, 45);
+    assert.equal(profile.catalog[1].price, 0);
+    assert.equal(profile.catalog[1].inStock, false);
+    assert.equal(profile.faqs.length, 1);
+    assert.deepEqual(profile.faqs[0].keywords, ['park', 'car']);
+  });
+
+  it('formats money cleanly across currencies', () => {
+    assert.equal(formatMoney(15000, 'NGN'), '₦15,000');
+    assert.equal(formatMoney(45.5, 'USD'), '$45.50');
+    assert.equal(formatMoney(99, 'GBP'), '£99');
+  });
+
+  it('calculates order totals accurately and rejects invalid quantities', () => {
+    const result = calculateOrderTotals(
+      [
+        { catalogId: 'i1', name: 'Serum', unitPrice: 10000, quantity: 2 },
+        { catalogId: 'i2', name: 'Bad Qty', unitPrice: 5000, quantity: 0 },
+        { catalogId: 'i3', name: 'Negative', unitPrice: 5000, quantity: -1 },
+      ],
+      1500,
+      7.5
+    );
+    assert.equal(result.items.length, 1);
+    assert.equal(result.subtotal, 20000);
+    assert.equal(result.deliveryFee, 1500);
+    assert.equal(result.taxAmount, 1500);
+    assert.equal(result.total, 23000);
+
+    const empty = calculateOrderTotals([{ name: 'Zero', unitPrice: 500, quantity: 0 }], 1500, 7.5);
+    assert.equal(empty.items.length, 0);
+    assert.equal(empty.deliveryFee, 0);
+    assert.equal(empty.total, 0);
+  });
+
+  it('finds catalog items and matches business FAQs only when enabled', () => {
+    const profile = sanitizeBusinessProfile({
+      enabled: true,
+      businessName: 'Nova Nails',
+      catalog: [
+        { name: 'Gel Manicure', category: 'service', price: 12000, inStock: true },
+        { name: 'Cuticle Oil', category: 'product', price: 4500, inStock: true },
+      ],
+      faqs: [
+        {
+          id: 'f1',
+          question: 'Do you accept bank transfers?',
+          keywords: ['transfer', 'bank'],
+          answer: 'Yes, we accept instant bank transfers and cards.',
+        },
+      ],
+    });
+
+    assert.equal(findCatalogItem(profile, 'gel manicure')?.price, 12000);
+    assert.equal(findCatalogItem(profile, 'cuticle')?.name, 'Cuticle Oil');
+    assert.equal(findCatalogItem(profile, 'nonexistent'), null);
+
+    assert.equal(findMatchingBusinessFaq('Can I pay by bank transfer?', profile)?.id, 'f1');
+    assert.equal(findMatchingBusinessFaq('What is the weather?', profile), null);
+
+    const disabled = { ...profile, enabled: false };
+    assert.equal(findMatchingBusinessFaq('bank transfer', disabled), null);
+  });
+
+  it('builds human emotion cues and complete grounded business prompts', () => {
+    const emotion = buildHumanEmotionDirective();
+    assert.match(emotion, /warm|empathetic|emotionally aware/i);
+    assert.match(emotion, /prices|accurate/i);
+
+    assert.equal(buildBusinessSystemPrompt(createDefaultBusinessProfile()), '');
+
+    const active = sanitizeBusinessProfile({
+      enabled: true,
+      businessName: 'Kora Bakery',
+      operatingHours: 'Daily 8 AM - 8 PM',
+      location: '12 Palm Ave, Ikeja',
+      contactPhone: '+15551234567',
+      paymentInstructions: 'Bank: Demo Bank, Acct: 0123456789',
+      currency: 'NGN',
+      catalog: [{ name: 'Red Velvet Cake', category: 'product', price: 18000, inStock: true }],
+      faqs: [{ question: 'Same day delivery?', keywords: ['same day'], answer: 'Order before 2 PM.' }],
+    });
+
+    const prompt = buildBusinessSystemPrompt(active);
+    assert.match(prompt, /Kora Bakery/);
+    assert.match(prompt, /Daily 8 AM - 8 PM/);
+    assert.match(prompt, /12 Palm Ave, Ikeja/);
+    assert.match(prompt, /₦18,000/);
+    assert.match(prompt, /Demo Bank/);
+    assert.match(prompt, /create_booking/);
+    assert.match(prompt, /create_order/);
+    assert.match(prompt, /Order before 2 PM/);
+
+    const waCatalog = formatCatalogForWhatsApp(active);
+    assert.match(waCatalog, /Red Velvet Cake/);
+    assert.match(waCatalog, /₦18,000/);
+  });
+
+  it('parses payment receipts, flags mismatches, and builds warm alerts without auto-paying', () => {
+    const order = {
+      id: 'ORD-101',
+      threadKey: '15550001111@s.whatsapp.net',
+      customerName: 'Ada Obi',
+      customerPhone: '15550001111',
+      items: [{ name: 'Red Velvet Cake', unitPrice: 18000, quantity: 1, lineTotal: 18000 }],
+      subtotal: 18000,
+      deliveryFee: 2000,
+      taxAmount: 0,
+      total: 20000,
+      currency: 'NGN',
+      deliveryAddress: '10 Oak St',
+      notes: '',
+      status: 'awaiting_payment' as const,
+      createdAt: '2026-12-28T10:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    };
+
+    const matched = parsePaymentReceiptAnalysis(
+      '```json\n{"isPaymentReceipt":true,"amount":"₦20,000","currency":"ngn","reference":"TX-99","senderName":"Ada Obi","confidence":"high"}\n```'
+    );
+    assert.equal(matched.isPaymentReceipt, true);
+    assert.equal(matched.amount, 20000);
+    assert.equal(matched.currency, 'NGN');
+
+    const okVerdict = evaluateReceiptAgainstOrder(matched, order);
+    assert.equal(okVerdict.matchesAmount, true);
+    assert.match(okVerdict.proofNote, /TX-99/);
+    assert.match(buildPaymentReceiptOwnerAlert(order, matched, okVerdict), /mark Paid/i);
+    assert.match(buildPaymentReceiptCustomerReply(order, matched, okVerdict), /Got your payment receipt, Ada/i);
+
+    const shortPaid = parsePaymentReceiptAnalysis(
+      JSON.stringify({ isPaymentReceipt: true, amount: 15000, currency: 'NGN', confidence: 'medium' })
+    );
+    const mismatch = evaluateReceiptAgainstOrder(shortPaid, order);
+    assert.equal(mismatch.matchesAmount, false);
+    assert.match(mismatch.statusLabel, /mismatch/i);
+  });
+
+  it('builds warm customer status update messages and safe formula-neutralized CSV exports', () => {
+    const profile = sanitizeBusinessProfile({
+      enabled: true,
+      businessName: 'Kora Bakery',
+      location: '12 Palm Ave',
+      notifyCustomersOnStatusChange: true,
+    });
+    assert.equal(profile.notifyCustomersOnStatusChange, true);
+
+    const confirmed = buildBookingStatusCustomerMessage(
+      {
+        id: 'BK-55',
+        threadKey: '15550001111@s.whatsapp.net',
+        customerName: 'Tunde Bello',
+        customerPhone: '15550001111',
+        serviceName: 'Cake Tasting',
+        servicePrice: 5000,
+        date: '2026-12-30',
+        time: '2:00 PM',
+        notes: '',
+        status: 'confirmed',
+        createdAt: '2026-12-28T10:00:00.000Z',
+        updatedAt: '2026-12-28T10:00:00.000Z',
+      },
+      profile
+    );
+    assert.match(confirmed ?? '', /Tunde/);
+    assert.match(confirmed ?? '', /confirmed/i);
+    assert.match(confirmed ?? '', /12 Palm Ave/);
+
+    const paidMsg = buildOrderStatusCustomerMessage(
+      {
+        id: 'ORD-55',
+        threadKey: '15550001111@s.whatsapp.net',
+        customerName: 'Tunde Bello',
+        customerPhone: '15550001111',
+        items: [{ name: 'Cake', unitPrice: 15000, quantity: 1, lineTotal: 15000 }],
+        subtotal: 15000,
+        deliveryFee: 0,
+        taxAmount: 0,
+        total: 15000,
+        currency: 'NGN',
+        deliveryAddress: 'Pickup',
+        notes: '',
+        status: 'paid',
+        createdAt: '2026-12-28T10:00:00.000Z',
+        updatedAt: '2026-12-28T10:00:00.000Z',
+      },
+      profile
+    );
+    assert.match(paidMsg ?? '', /Payment confirmed, Tunde/i);
+
+    assert.equal(csvEscapeCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+    assert.equal(csvEscapeCell('Hello, "World"'), '"Hello, ""World"""');
+
+    const orders = sanitizeOrdersArray([
+      {
+        id: 'ORD-55',
+        customerName: '=EVIL()',
+        items: [{ name: 'Cake', unitPrice: 15000, quantity: 1, lineTotal: 15000 }],
+        total: 15000,
+        status: 'paid',
+      },
+      { id: 'BAD' },
+    ]);
+    assert.equal(orders.length, 1);
+    const csv = buildOrdersCsv(orders);
+    assert.match(csv, /'=EVIL\(\)/);
+
+    const bookings = sanitizeBookingsArray([
+      { id: 'BK-1', customerName: 'Ada', serviceName: 'Trim', status: 'confirmed' },
+      { id: '', customerName: 'NoId', serviceName: 'Trim' },
+    ]);
+    assert.equal(bookings.length, 1);
+    assert.match(buildBookingsCsv(bookings), /BK-1/);
   });
 });
