@@ -11,7 +11,6 @@ import {
   Terminal,
   Cpu,
   ShieldCheck,
-  Store,
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
@@ -28,10 +27,15 @@ import {
   deleteRuleDoc,
   deleteVaultItemDoc,
   ensureUserDocuments,
+  fetchAllPaymentProofsForAdmin,
+  fetchUserPaymentProofs,
+  isTransientOfflineError,
   persistVaultItems,
   persistWhatsAppEvents,
+  reviewPaymentProofDoc,
   saveAdvancedConfig,
   saveBotConfig,
+  submitPaymentProofDoc,
   subscribeUserBotData,
   toggleRuleDoc,
   updateContactDoc,
@@ -62,26 +66,21 @@ import type {
   WhatsAppLinkStatus,
   WhatsAppStatusPrivacy,
   AdminOverviewSnapshot,
-  BookingStatus,
-  BusinessBooking,
-  BusinessOrder,
-  BusinessProfile,
-  BusinessSnapshot,
-  OrderStatus,
+  PaymentProofDoc,
   VoiceReplyMode,
+  PremiumStatusSnapshot,
 } from './types/bot';
 import AuthGate from './components/AuthGate';
 import HomeView from './components/HomeView';
 import VaultView from './components/VaultView';
 import RulesView from './components/RulesView';
-import BusinessView from './components/BusinessView';
 import CommandsView, { type GifTestResult } from './components/CommandsView';
 import CapabilitiesView from './components/CapabilitiesView';
 import ConnectView from './components/ConnectView';
 import AdminView from './components/AdminView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
-type TabKey = 'home' | 'rules' | 'business' | 'commands' | 'capabilities' | 'vault' | 'connect' | 'admin';
+type TabKey = 'home' | 'rules' | 'commands' | 'capabilities' | 'vault' | 'connect' | 'admin';
 
 const NAV_TABS: Array<{
   key: TabKey;
@@ -91,7 +90,6 @@ const NAV_TABS: Array<{
 }> = [
   { key: 'home', label: 'Dashboard', desktopLabel: 'Dashboard', icon: Home },
   { key: 'rules', label: 'Automation', desktopLabel: 'Automation Studio', icon: SlidersHorizontal },
-  { key: 'business', label: 'Business', desktopLabel: 'Business & Sales', icon: Store },
   { key: 'commands', label: 'Commands', desktopLabel: 'Commands & GIFs', icon: Terminal },
   { key: 'capabilities', label: 'Audit', desktopLabel: 'Capability Centre', icon: Cpu },
   { key: 'vault', label: 'Vault', desktopLabel: 'Recovery Vault', icon: Archive },
@@ -155,6 +153,9 @@ function formatAppError(raw: unknown, uid?: string | null): string {
       const target = parsed.path ? ` (${parsed.path})` : '';
       return `Database permission denied during ${action}${target}. Tap Retry to repair account records or sign in again.`;
     }
+    if (innerMsg.toLowerCase().includes('client is offline')) {
+      return 'Unable to reach cloud sync right now. Check your internet connection and tap Retry.';
+    }
     if (innerMsg) {
       const suffix = parsed.path ? ` (${parsed.path})` : '';
       return `${innerMsg}${suffix}`;
@@ -163,6 +164,9 @@ function formatAppError(raw: unknown, uid?: string | null): string {
     // Plain text message
   }
 
+  if (trimmed.toLowerCase().includes('client is offline')) {
+    return 'Unable to reach cloud sync right now. Check your internet connection and tap Retry.';
+  }
   if (
     trimmed.toLowerCase().includes('missing or insufficient permissions') ||
     trimmed.toLowerCase().includes('permission_denied')
@@ -188,6 +192,7 @@ export default function App() {
   const [threads, setThreads] = useState<Record<string, ConversationThread>>({});
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
+  const [paymentProofs, setPaymentProofs] = useState<PaymentProofDoc[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [waStatus, setWaStatus] = useState<WhatsAppLinkStatus>(INITIAL_WA_STATUS);
@@ -216,6 +221,7 @@ export default function App() {
         setThreads({});
         setLogs([]);
         setVaultItems([]);
+        setPaymentProofs([]);
         setWaStatus(INITIAL_WA_STATUS);
         setTelemetry(undefined);
         setLoadError(null);
@@ -228,46 +234,85 @@ export default function App() {
   // 2. Ensure user Firestore docs & subscribe to real-time data
   useEffect(() => {
     if (!user) return;
+    const activeUser = user;
     let active = true;
     let unsubscribe: (() => void) | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
     setDataLoading(true);
     setLoadError(null);
     void testConnection();
 
-    ensureUserDocuments(
-      user.uid,
-      user.email ?? `${user.uid}@user.local`,
-      user.displayName ?? (user.email?.split('@')[0] || 'User')
-    )
-      .then(() => {
-        if (!active) return;
-        unsubscribe = subscribeUserBotData(user.uid, {
-          onConfig: (next) => {
-            setConfig(next);
+    const startSubscription = () => {
+      if (!active || unsubscribe) return;
+      unsubscribe = subscribeUserBotData(activeUser.uid, {
+        onConfig: (next) => {
+          setConfig(next);
+          setLoadError(null);
+          setDataLoading(false);
+        },
+        onAdvancedConfig: (nextAdv) => setAdvancedConfig(nextAdv),
+        onContacts: (next) => setContacts(next),
+        onGroups: (nextGroups) => setGroupConfigs(nextGroups),
+        onRules: (next) => setRules(next),
+        onThreads: (next) => setThreads(next),
+        onLogs: (next) => setLogs(next),
+        onVault: (next) => setVaultItems(next),
+        onError: (err) => {
+          if (isTransientOfflineError(err)) {
             setDataLoading(false);
-          },
-          onAdvancedConfig: (nextAdv) => setAdvancedConfig(nextAdv),
-          onContacts: (next) => setContacts(next),
-          onGroups: (nextGroups) => setGroupConfigs(nextGroups),
-          onRules: (next) => setRules(next),
-          onThreads: (next) => setThreads(next),
-          onLogs: (next) => setLogs(next),
-          onVault: (next) => setVaultItems(next),
-          onError: (err) => {
-            setLoadError(formatAppError(err, user.uid));
-            setDataLoading(false);
-          },
-        });
-      })
-      .catch((err) => {
-        if (!active) return;
-        setLoadError(formatAppError(err, user.uid));
-        setDataLoading(false);
+            return;
+          }
+          setLoadError(formatAppError(err, activeUser.uid));
+          setDataLoading(false);
+        },
       });
+      void fetchUserPaymentProofs(activeUser.uid)
+        .then((proofs) => {
+          if (active) setPaymentProofs(proofs);
+        })
+        .catch(() => undefined);
+    };
+
+    const bootstrap = () => {
+      ensureUserDocuments(
+        activeUser.uid,
+        activeUser.email ?? `${activeUser.uid}@user.local`,
+        activeUser.displayName ?? (activeUser.email?.split('@')[0] || 'User')
+      )
+        .then(() => {
+          if (!active) return;
+          setLoadError(null);
+          startSubscription();
+        })
+        .catch((err) => {
+          if (!active) return;
+          if (isTransientOfflineError(err)) {
+            startSubscription();
+            setDataLoading(false);
+            retryTimer = setTimeout(() => {
+              if (active) bootstrap();
+            }, 3500);
+            return;
+          }
+          setLoadError(formatAppError(err, activeUser.uid));
+          setDataLoading(false);
+        });
+    };
+
+    bootstrap();
+
+    const onOnline = () => {
+      if (!active) return;
+      setLoadError(null);
+      bootstrap();
+    };
+    window.addEventListener('online', onOnline);
 
     return () => {
       active = false;
+      window.removeEventListener('online', onOnline);
+      if (retryTimer) clearTimeout(retryTimer);
       if (unsubscribe) unsubscribe();
     };
   }, [user]);
@@ -914,130 +959,157 @@ export default function App() {
     [getAuthHeaders]
   );
 
-  const handleFetchBusiness = useCallback(async (): Promise<BusinessSnapshot> => {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/bot/business', { headers });
-    const data = await readApiJson<BusinessSnapshot & { error?: string }>(res);
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to load business settings.');
-    }
-    return data;
-  }, [getAuthHeaders]);
-
-  const handleSaveBusiness = useCallback(
-    async (profile: BusinessProfile): Promise<BusinessProfile> => {
+  const handleAdminGrantPremium = useCallback(
+    async (accountKey: string, days = 30): Promise<void> => {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/bot/business', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(profile),
-      });
-      const data = await readApiJson<{ ok?: boolean; profile?: BusinessProfile; error?: string }>(res);
-      if (!res.ok || !data.profile) {
-        throw new Error(data.error || 'Failed to save business settings.');
+      const res = await fetch(
+        `/api/admin/accounts/${encodeURIComponent(accountKey)}/grant-premium`,
+        {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ days }),
+        }
+      );
+      const data = await readApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to activate premium.');
       }
-      return data.profile;
     },
     [getAuthHeaders]
   );
 
-  const handleUpdateBookingStatus = useCallback(
-    async (
-      id: string,
-      status: BookingStatus
-    ): Promise<{ bookings: BusinessBooking[]; customerNotified?: boolean }> => {
+  const handleAdminRevokePremium = useCallback(
+    async (accountKey: string): Promise<void> => {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/bot/bookings/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ status }),
-      });
-      const data = await readApiJson<{
-        bookings?: BusinessBooking[];
-        customerNotified?: boolean;
-        error?: string;
-      }>(res);
+      const res = await fetch(
+        `/api/admin/accounts/${encodeURIComponent(accountKey)}/revoke-premium`,
+        {
+          method: 'POST',
+          headers,
+        }
+      );
+      const data = await readApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to update booking.');
+        throw new Error(data.error || 'Unable to revoke premium.');
       }
+    },
+    [getAuthHeaders]
+  );
+
+  const handleSubmitPremiumClaim = useCallback(
+    async (payload: {
+      senderName: string;
+      reference: string;
+      note?: string;
+    }): Promise<PremiumStatusSnapshot> => {
+      if (!user) throw new Error('Please sign in first.');
+      const savedProof = await submitPaymentProofDoc(user.uid, user.email, {
+        senderName: payload.senderName,
+        reference: payload.reference,
+        note: payload.note,
+        bankName: 'Moniepoint / OPay',
+        amountNgn: 1600,
+      });
+      setPaymentProofs((prev) => [savedProof, ...prev.filter((p) => p.id !== savedProof.id)]);
+
+      // Best-effort sync to server memory so connected runtime reflects pending proof immediately.
+      let serverPremium: PremiumStatusSnapshot | undefined;
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/bot/premium/claim', {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await readApiJson<{ ok?: boolean; premium?: PremiumStatusSnapshot }>(res);
+        if (res.ok && data.premium) {
+          serverPremium = data.premium;
+        }
+        await pollWhatsAppStatus();
+      } catch {
+        // Proof is already permanently stored in Firestore.
+      }
+
+      if (serverPremium) return serverPremium;
       return {
-        bookings: Array.isArray(data.bookings) ? data.bookings : [],
-        customerNotified: Boolean(data.customerNotified),
+        status: 'pending_review',
+        isAdmin: false,
+        hasAccess: false,
+        priceNgn: 1600,
+        currency: 'NGN',
+        durationDays: 30,
+        bankName: 'Moniepoint / OPay',
+        accountNumber: '8060007253',
+        accountName: 'Temidayo Ayomide Odunayo',
+        activatedAt: null,
+        expiresAt: null,
+        daysRemaining: 0,
+        lastPaymentRequest: {
+          senderName: savedProof.senderName,
+          reference: savedProof.reference,
+          amountNgn: savedProof.amountNgn,
+          note: savedProof.note,
+          submittedAt: savedProof.submittedAt,
+        },
       };
     },
-    [getAuthHeaders]
+    [user, getAuthHeaders, pollWhatsAppStatus]
   );
 
-  const handleDeleteBooking = useCallback(
-    async (id: string): Promise<BusinessBooking[]> => {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`/api/bot/bookings/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers,
-      });
-      const data = await readApiJson<{ bookings?: BusinessBooking[]; error?: string }>(res);
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to delete booking.');
+  const handleFetchAllPaymentProofs = useCallback(async (): Promise<PaymentProofDoc[]> => {
+    return fetchAllPaymentProofsForAdmin();
+  }, []);
+
+  const handleReviewPaymentProof = useCallback(
+    async (proof: PaymentProofDoc, status: 'approved' | 'rejected'): Promise<void> => {
+      await reviewPaymentProofDoc(proof.id, status, user?.email ?? '');
+      setPaymentProofs((prev) =>
+        prev.map((p) =>
+          p.id === proof.id
+            ? {
+                ...p,
+                status,
+                reviewedAt: new Date().toISOString(),
+                reviewedBy: user?.email ?? '',
+              }
+            : p
+        )
+      );
+      if (status === 'approved' && proof.ownerUid) {
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch('/api/admin/premium/grant-uid', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uid: proof.ownerUid, days: 30, reference: proof.reference }),
+          });
+          if (!res.ok) {
+            const data = await readApiJson<{ error?: string }>(res);
+            throw new Error(data.error || 'Proof approved, but server activation failed.');
+          }
+          if (proof.ownerUid === user?.uid) {
+            await pollWhatsAppStatus();
+          }
+        } catch (err) {
+          if (err instanceof Error && /server activation failed/i.test(err.message)) {
+            throw err;
+          }
+        }
+      } else if (status === 'rejected' && proof.ownerUid) {
+        try {
+          const headers = await getAuthHeaders();
+          await fetch('/api/admin/premium/reject-uid', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uid: proof.ownerUid, reference: proof.reference }),
+          });
+        } catch {
+          // Best-effort WhatsApp notification; proof rejection is already persisted in Firestore.
+        }
       }
-      return Array.isArray(data.bookings) ? data.bookings : [];
     },
-    [getAuthHeaders]
+    [user, getAuthHeaders, pollWhatsAppStatus]
   );
-
-  const handleUpdateOrderStatus = useCallback(
-    async (
-      id: string,
-      status: OrderStatus
-    ): Promise<{ orders: BusinessOrder[]; customerNotified?: boolean }> => {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`/api/bot/orders/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ status }),
-      });
-      const data = await readApiJson<{
-        orders?: BusinessOrder[];
-        customerNotified?: boolean;
-        error?: string;
-      }>(res);
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to update order.');
-      }
-      return {
-        orders: Array.isArray(data.orders) ? data.orders : [],
-        customerNotified: Boolean(data.customerNotified),
-      };
-    },
-    [getAuthHeaders]
-  );
-
-  const handleExportBookingsCsv = useCallback(async (): Promise<void> => {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/bot/bookings/export', { headers });
-    if (!res.ok) throw new Error('Failed to export bookings CSV.');
-    const csvText = await res.text();
-    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `xcorp-bookings-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [getAuthHeaders]);
-
-  const handleExportOrdersCsv = useCallback(async (): Promise<void> => {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/bot/orders/export', { headers });
-    if (!res.ok) throw new Error('Failed to export orders CSV.');
-    const csvText = await res.text();
-    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `xcorp-orders-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [getAuthHeaders]);
 
   const handleFetchVoiceMode = useCallback(async (): Promise<VoiceReplyMode> => {
     const headers = await getAuthHeaders();
@@ -1066,22 +1138,6 @@ export default function App() {
         throw new Error(data.error || 'Failed to save voice reply mode.');
       }
       return data.voiceReplyMode ?? mode;
-    },
-    [getAuthHeaders]
-  );
-
-  const handleDeleteOrder = useCallback(
-    async (id: string): Promise<BusinessOrder[]> => {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`/api/bot/orders/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers,
-      });
-      const data = await readApiJson<{ orders?: BusinessOrder[]; error?: string }>(res);
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to delete order.');
-      }
-      return Array.isArray(data.orders) ? data.orders : [];
     },
     [getAuthHeaders]
   );
@@ -1254,9 +1310,6 @@ export default function App() {
         contacts?: ApprovedContact[];
         groupConfigs?: GroupConfig[];
         rules?: ReplyRule[];
-        bookings?: BusinessBooking[];
-        orders?: BusinessOrder[];
-        businessProfile?: BusinessProfile;
         error?: string;
       }>(res);
       if (!res.ok) {
@@ -1325,11 +1378,8 @@ export default function App() {
           syncedRules += 1;
         }
       }
-      const bizCount = data.businessProfile
-        ? `, business profile (${data.bookings?.length ?? 0} bookings, ${data.orders?.length ?? 0} orders)`
-        : '';
       return {
-        summary: `Restored settings (${syncedContacts} new contacts, ${syncedGroups} groups, ${syncedRules} new keyword rules${bizCount}).`,
+        summary: `Restored settings (${syncedContacts} new contacts, ${syncedGroups} groups, ${syncedRules} new keyword rules).`,
       };
     },
     [user, contacts, rules, getAuthHeaders]
@@ -1347,7 +1397,12 @@ export default function App() {
     return <AuthGate />;
   }
 
-  const isAdminUser = Boolean(telemetry?.quota?.isAdmin || waStatus.telemetry?.quota?.isAdmin);
+  const isAdminUser = Boolean(
+    telemetry?.quota?.isAdmin ||
+      waStatus.telemetry?.quota?.isAdmin ||
+      telemetry?.premium?.isAdmin ||
+      waStatus.telemetry?.premium?.isAdmin
+  );
   const visibleNavTabs = isAdminUser ? [...NAV_TABS, ADMIN_NAV_TAB] : NAV_TABS;
   const effectiveTab: TabKey = activeTab === 'admin' && !isAdminUser ? 'home' : activeTab;
   const currentTabMeta = visibleNavTabs.find((t) => t.key === effectiveTab) ?? NAV_TABS[0];
@@ -1579,18 +1634,6 @@ export default function App() {
                   onDeleteSchedule={handleDeleteSchedule}
                 />
               )}
-              {activeTab === 'business' && (
-                <BusinessView
-                  onFetchBusiness={handleFetchBusiness}
-                  onSaveBusiness={handleSaveBusiness}
-                  onUpdateBookingStatus={handleUpdateBookingStatus}
-                  onDeleteBooking={handleDeleteBooking}
-                  onUpdateOrderStatus={handleUpdateOrderStatus}
-                  onDeleteOrder={handleDeleteOrder}
-                  onExportBookingsCsv={handleExportBookingsCsv}
-                  onExportOrdersCsv={handleExportOrdersCsv}
-                />
-              )}
               {activeTab === 'commands' && (
                 <CommandsView
                   config={config}
@@ -1645,6 +1688,8 @@ export default function App() {
                   onPreviewVoice={handlePreviewVoice}
                   onFetchVoiceMode={handleFetchVoiceMode}
                   onSaveVoiceMode={handleSaveVoiceMode}
+                  onSubmitPremiumClaim={handleSubmitPremiumClaim}
+                  paymentProofs={paymentProofs}
                 />
               )}
               {effectiveTab === 'admin' && isAdminUser && (
@@ -1652,6 +1697,10 @@ export default function App() {
                   onFetchOverview={handleFetchAdminOverview}
                   onDisconnectSession={handleAdminDisconnectSession}
                   onResetQuota={handleAdminResetQuota}
+                  onGrantPremium={handleAdminGrantPremium}
+                  onRevokePremium={handleAdminRevokePremium}
+                  onFetchPaymentProofs={handleFetchAllPaymentProofs}
+                  onReviewPaymentProof={handleReviewPaymentProof}
                 />
               )}
             </>

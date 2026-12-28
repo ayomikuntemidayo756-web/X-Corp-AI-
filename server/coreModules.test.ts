@@ -24,6 +24,25 @@ import {
   parseAdminEmails,
   parseAdminPhones,
 } from './quota.ts';
+import {
+  PREMIUM_ACCOUNT_NAME,
+  PREMIUM_ACCOUNT_NUMBER,
+  PREMIUM_BANK_NAME,
+  PREMIUM_PRICE_NGN,
+  applyRenewalReminderSent,
+  buildPremiumStatusSnapshot,
+  canUseAutoReply,
+  createDefaultPremiumState,
+  evaluatePremiumRenewalReminder,
+  formatAdminPaymentAlertForWhatsApp,
+  formatPremiumPaymentInfoForWhatsApp,
+  formatUserPaymentStatusAlertForWhatsApp,
+  grantPremiumDays,
+  revokePremium,
+  sanitizePremiumState,
+  submitPremiumPaymentClaim,
+  suppressRawToolConfirmation,
+} from './premium.ts';
 import { buildConversationContextBlock, filterCleanMemoryTurns } from './memory.ts';
 import {
   DEFAULT_UNANSWERED_REPLY_DELAY_MIN,
@@ -159,11 +178,20 @@ describe('server/aiHealth', () => {
 });
 
 describe('server/quota', () => {
-  it('defaults admin emails and phone numbers to empty and enforces env-configured values', () => {
-    assert.deepEqual(DEFAULT_ADMIN_EMAILS, []);
-    assert.deepEqual(DEFAULT_ADMIN_PHONES, []);
-    assert.equal(parseAdminEmails().size, 0);
-    assert.equal(parseAdminPhones().size, 0);
+  it('includes configured default admin email and WhatsApp numbers and enforces env overrides', () => {
+    assert.deepEqual(DEFAULT_ADMIN_EMAILS, [
+      'ayomikuntemidayo756@gmail.com',
+      'ayomidetemidayo625@gmail.com',
+    ]);
+    assert.deepEqual(DEFAULT_ADMIN_PHONES, ['2348060007253', '2349037016012']);
+    const defaultEmails = parseAdminEmails();
+    assert.equal(isAdminEmail('ayomikuntemidayo756@gmail.com', true, defaultEmails), true);
+    assert.equal(isAdminEmail('ayomidetemidayo625@gmail.com', true, defaultEmails), true);
+    assert.equal(isAdminEmail('ayomikuntemidayo756@gmail.com', false, defaultEmails), false);
+    const defaultPhones = parseAdminPhones();
+    assert.equal(isAdminPhone('2348060007253@s.whatsapp.net', defaultPhones), true);
+    assert.equal(isAdminPhone('2349037016012@s.whatsapp.net', defaultPhones), true);
+    assert.equal(isAdminPhone('2348000000000@s.whatsapp.net', defaultPhones), false);
 
     const admins = parseAdminEmails('Owner@Example.com, second@example.com');
     assert.equal(isAdminEmail('owner@example.com', true, admins), true);
@@ -973,5 +1001,189 @@ describe('server/business', () => {
     ]);
     assert.equal(bookings.length, 1);
     assert.match(buildBookingsCsv(bookings), /BK-1/);
+  });
+});
+
+describe('server/premium', () => {
+  it('suppresses raw system confirmations after tool execution while preserving conversational replies', () => {
+    assert.equal(suppressRawToolConfirmation('Completed.', true), '');
+    assert.equal(suppressRawToolConfirmation('Done!', true), '');
+    assert.equal(suppressRawToolConfirmation('Done! (sent_message) [gemini-3.5-flash-lite]', true), '');
+    assert.equal(suppressRawToolConfirmation('sent_message, visual_card', true), '');
+    assert.equal(suppressRawToolConfirmation('Completed.', false), '');
+    assert.equal(
+      suppressRawToolConfirmation('Sent the reminder to John for 6 PM.', true),
+      'Sent the reminder to John for 6 PM.'
+    );
+    assert.equal(suppressRawToolConfirmation('Okay, got it!', false), 'Okay, got it!');
+  });
+
+  it('enforces NGN 1,600/month premium gating, exempts admins, and never auto-activates on claim', () => {
+    const now = new Date('2026-12-28T12:00:00.000Z');
+    const base = createDefaultPremiumState();
+
+    // Unpaid standard user blocked
+    const denied = canUseAutoReply(base, false, now);
+    assert.equal(denied.allowed, false);
+    assert.match(denied.reason ?? '', /1,600/);
+
+    // Admin exempt always allowed
+    assert.equal(canUseAutoReply(base, true, now).allowed, true);
+    assert.equal(buildPremiumStatusSnapshot(base, true, now).status, 'admin');
+
+    // Submitting payment claim validates and keeps access disabled until admin confirms
+    const badClaim = submitPremiumPaymentClaim(base, { senderName: 'A', reference: '12' }, now);
+    assert.equal(badClaim.ok, false);
+
+    const claim = submitPremiumPaymentClaim(
+      base,
+      { senderName: 'Adeola Ojo', reference: 'NIP-20261228-9911', amountNgn: 1600 },
+      now
+    );
+    assert.equal(claim.ok, true);
+    assert.equal(claim.state.active, false);
+    assert.equal(buildPremiumStatusSnapshot(claim.state, false, now).status, 'pending_review');
+    assert.equal(canUseAutoReply(claim.state, false, now).allowed, false);
+
+    // Admin grants 30 days -> unlocks access and clears pending claim
+    const granted = grantPremiumDays(claim.state, 30, 'admin:test', now);
+    assert.equal(granted.active, true);
+    assert.equal(granted.lastPaymentRequest, null);
+    assert.equal(canUseAutoReply(granted, false, now).allowed, true);
+    assert.equal(buildPremiumStatusSnapshot(granted, false, now).daysRemaining, 30);
+
+    // Granting again stacks onto existing expiry
+    const extended = grantPremiumDays(granted, 30, 'admin:test', now);
+    assert.equal(buildPremiumStatusSnapshot(extended, false, now).daysRemaining, 60);
+
+    // Expiry blocks access cleanly
+    const afterExpiry = new Date(Date.parse(extended.expiresAt!) + 60_000);
+    assert.equal(buildPremiumStatusSnapshot(extended, false, afterExpiry).status, 'expired');
+    assert.equal(canUseAutoReply(extended, false, afterExpiry).allowed, false);
+
+    // Revoke immediately removes access
+    const revoked = revokePremium(extended);
+    assert.equal(canUseAutoReply(revoked, false, now).allowed, false);
+
+    // Sanitizer handles malformed cache input safely
+    const sanitized = sanitizePremiumState({ active: 'yes', expiresAt: 'not-a-date' });
+    assert.equal(sanitized.active, false);
+    assert.equal(sanitized.expiresAt, null);
+
+    // WhatsApp billing info carries exact user-provided details
+    const waText = formatPremiumPaymentInfoForWhatsApp(buildPremiumStatusSnapshot(base, false, now));
+    assert.match(waText, new RegExp(String(PREMIUM_PRICE_NGN).replace('1600', '1,600')));
+    assert.match(waText, new RegExp(PREMIUM_BANK_NAME));
+    assert.match(waText, new RegExp(PREMIUM_ACCOUNT_NUMBER));
+    assert.match(waText, new RegExp(PREMIUM_ACCOUNT_NAME));
+  });
+
+  it('triggers 3-day expiry warning, daily renewal countdowns, deduplicates per threshold, and resets on renewal', () => {
+    const start = new Date('2026-12-01T12:00:00.000Z');
+    let state = grantPremiumDays(createDefaultPremiumState(), 30, 'admin:test', start);
+    const expMs = Date.parse(state.expiresAt!);
+
+    // Admins never get renewal countdown alerts
+    const at3Days = new Date(expMs - 2.5 * 86400000); // ceil = 3 days left
+    assert.equal(evaluatePremiumRenewalReminder(state, true, at3Days), null);
+
+    // Silent when > 3 days remaining
+    const at5Days = new Date(expMs - 4.2 * 86400000);
+    assert.equal(evaluatePremiumRenewalReminder(state, false, at5Days), null);
+
+    // 3-day warning fires once
+    const warn3 = evaluatePremiumRenewalReminder(state, false, at3Days);
+    assert.ok(warn3);
+    assert.equal(warn3.kind, 'countdown');
+    assert.equal(warn3.daysRemaining, 3);
+    assert.match(warn3.message, /3 Days Left/);
+    assert.match(warn3.message, new RegExp(PREMIUM_ACCOUNT_NUMBER));
+    state = applyRenewalReminderSent(state, warn3);
+
+    // Same 3-day window deduplicates cleanly
+    assert.equal(evaluatePremiumRenewalReminder(state, false, new Date(expMs - 2.2 * 86400000)), null);
+
+    // 2-day countdown fires once
+    const at2Days = new Date(expMs - 1.5 * 86400000);
+    const warn2 = evaluatePremiumRenewalReminder(state, false, at2Days);
+    assert.ok(warn2);
+    assert.equal(warn2.kind, 'countdown');
+    assert.equal(warn2.daysRemaining, 2);
+    assert.match(warn2.message, /2 Days Left/);
+    state = applyRenewalReminderSent(state, warn2);
+    assert.equal(evaluatePremiumRenewalReminder(state, false, at2Days), null);
+
+    // 1-day final reminder fires once
+    const at1Day = new Date(expMs - 0.5 * 86400000);
+    const warn1 = evaluatePremiumRenewalReminder(state, false, at1Day);
+    assert.ok(warn1);
+    assert.equal(warn1.kind, 'countdown');
+    assert.equal(warn1.daysRemaining, 1);
+    assert.match(warn1.message, /Expires Tomorrow/);
+    state = applyRenewalReminderSent(state, warn1);
+    assert.equal(evaluatePremiumRenewalReminder(state, false, at1Day), null);
+
+    // Expired reminder fires once and disables active flag
+    const afterExp = new Date(expMs + 60_000);
+    const expiredNotice = evaluatePremiumRenewalReminder(state, false, afterExp);
+    assert.ok(expiredNotice);
+    assert.equal(expiredNotice.kind, 'expired');
+    assert.equal(expiredNotice.daysRemaining, 0);
+    assert.match(expiredNotice.message, /Premium Plan Expired/);
+    state = applyRenewalReminderSent(state, expiredNotice);
+    assert.equal(state.active, false);
+    assert.equal(evaluatePremiumRenewalReminder(state, false, afterExp), null);
+
+    // Renewing resets warning state for the new cycle
+    const renewed = grantPremiumDays(state, 30, 'admin:test', afterExp);
+    assert.equal(renewed.active, true);
+    assert.equal(renewed.lastExpiryWarningDay, null);
+    assert.equal(renewed.lastExpiryWarningCycle, null);
+  });
+
+  it('formats WhatsApp admin payment alerts and user payment status alerts cleanly', () => {
+    const adminMsg = formatAdminPaymentAlertForWhatsApp({
+      senderName: 'Adeola Ojo',
+      reference: 'NIP-884210',
+      amountNgn: 1600,
+      userEmail: 'user@example.com',
+      userPhone: '2348012345678',
+      note: 'Paid via OPay',
+      submittedAt: '2026-12-28T12:00:00.000Z',
+    });
+    assert.match(adminMsg, /New X-Corp AI Payment Proof Alert/);
+    assert.match(adminMsg, /Adeola Ojo/);
+    assert.match(adminMsg, /NIP-884210/);
+    assert.match(adminMsg, /1,600/);
+    assert.match(adminMsg, /user@example\.com/);
+    assert.match(adminMsg, /\+2348012345678/);
+
+    const submittedMsg = formatUserPaymentStatusAlertForWhatsApp({
+      event: 'submitted',
+      senderName: 'Adeola Ojo',
+      reference: 'NIP-884210',
+      amountNgn: 1600,
+    });
+    assert.match(submittedMsg, /Payment Proof Received/);
+    assert.match(submittedMsg, /NIP-884210/);
+
+    const approvedMsg = formatUserPaymentStatusAlertForWhatsApp({
+      event: 'approved',
+      reference: 'NIP-884210',
+      days: 30,
+      expiresAt: '2027-01-27T12:00:00.000Z',
+    });
+    assert.match(approvedMsg, /Premium Activated/);
+    assert.match(approvedMsg, /!premium/);
+
+    const rejectedMsg = formatUserPaymentStatusAlertForWhatsApp({
+      event: 'rejected',
+      reference: 'NIP-884210',
+    });
+    assert.match(rejectedMsg, /Not Approved/);
+    assert.match(rejectedMsg, new RegExp(PREMIUM_ACCOUNT_NUMBER));
+
+    const revokedMsg = formatUserPaymentStatusAlertForWhatsApp({ event: 'revoked' });
+    assert.match(revokedMsg, /Premium Paused/);
   });
 });

@@ -26,9 +26,12 @@ import type {
   AnalyticsSnapshot,
   BotAdvancedConfig,
   BotConfig,
+  PaymentProofDoc,
+  PremiumStatusSnapshot,
   VoiceReplyMode,
   WhatsAppLinkStatus,
 } from '../types/bot';
+import PremiumCard from './PremiumCard';
 
 interface ConnectViewProps {
   config: BotConfig;
@@ -51,6 +54,12 @@ interface ConnectViewProps {
   ) => Promise<{ audioBase64: string; mimeType: string; voice: string; engineUsed: string }>;
   onFetchVoiceMode?: () => Promise<VoiceReplyMode>;
   onSaveVoiceMode?: (mode: VoiceReplyMode) => Promise<VoiceReplyMode>;
+  onSubmitPremiumClaim?: (payload: {
+    senderName: string;
+    reference: string;
+    note?: string;
+  }) => Promise<PremiumStatusSnapshot>;
+  paymentProofs?: PaymentProofDoc[];
 }
 
 const AI_VOICE_CHOICES: ReadonlyArray<{
@@ -85,6 +94,8 @@ export default function ConnectView({
   onPreviewVoice,
   onFetchVoiceMode,
   onSaveVoiceMode,
+  onSubmitPremiumClaim,
+  paymentProofs,
 }: ConnectViewProps) {
   const [phoneInput, setPhoneInput] = useState(() => {
     try {
@@ -306,6 +317,13 @@ export default function ConnectView({
 
   return (
     <div className="space-y-6 min-w-0">
+      {onSubmitPremiumClaim && (
+        <PremiumCard
+          premium={waStatus.telemetry?.premium}
+          onSubmitClaim={onSubmitPremiumClaim}
+          paymentProofs={paymentProofs}
+        />
+      )}
       {/* Linked Device Card */}
       <div className="bg-[#0B1220] border border-slate-800/90 rounded-2xl p-4 sm:p-6 space-y-5 min-w-0 overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">

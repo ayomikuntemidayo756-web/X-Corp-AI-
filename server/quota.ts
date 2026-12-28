@@ -1,6 +1,9 @@
-export const DEFAULT_ADMIN_EMAILS: string[] = [];
+export const DEFAULT_ADMIN_EMAILS: string[] = [
+  'ayomikuntemidayo756@gmail.com',
+  'ayomidetemidayo625@gmail.com',
+];
 
-export const DEFAULT_ADMIN_PHONES: string[] = [];
+export const DEFAULT_ADMIN_PHONES: string[] = ['2348060007253', '2349037016012'];
 
 export interface DailyAiUsageState {
   date: string;

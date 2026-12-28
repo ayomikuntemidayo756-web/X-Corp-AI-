@@ -245,6 +245,49 @@ export interface AiModelHealthSnapshot {
   models: AiModelHealthEntry[];
 }
 
+export type PremiumPlanStatus = 'admin' | 'active' | 'pending_review' | 'expired' | 'inactive';
+
+export interface PremiumPaymentRequest {
+  reference: string;
+  senderName: string;
+  amountNgn: number;
+  note?: string;
+  submittedAt: string;
+}
+
+export interface PremiumStatusSnapshot {
+  status: PremiumPlanStatus;
+  hasAccess: boolean;
+  isAdmin: boolean;
+  priceNgn: number;
+  currency: string;
+  durationDays: number;
+  accountNumber: string;
+  accountName: string;
+  bankName?: string;
+  activatedAt: string | null;
+  expiresAt: string | null;
+  daysRemaining: number;
+  lastPaymentRequest: PremiumPaymentRequest | null;
+}
+
+export type PaymentProofStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PaymentProofDoc {
+  id: string;
+  ownerUid: string;
+  ownerEmail?: string;
+  senderName: string;
+  reference: string;
+  amountNgn: number;
+  bankName: string;
+  note?: string;
+  status: PaymentProofStatus;
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
 export interface BotTelemetryStats {
   totalMessagesReceived: number;
   totalMessagesAnswered: number;
@@ -261,6 +304,7 @@ export interface BotTelemetryStats {
   };
   quota?: BotQuotaSnapshot;
   aiHealth?: AiModelHealthSnapshot;
+  premium?: PremiumStatusSnapshot;
 }
 
 export type CapabilityClassification =
@@ -412,6 +456,13 @@ export interface AdminAccountSummary {
   usedToday: number;
   mediaUsedToday: number;
   totalAnswered: number;
+  premiumStatus?: PremiumPlanStatus;
+  premiumHasAccess?: boolean;
+  premiumExpiresAt?: string | null;
+  premiumDaysRemaining?: number;
+  pendingPaymentRef?: string | null;
+  pendingPaymentSender?: string | null;
+  pendingPaymentAmount?: number | null;
 }
 
 export interface AdminOverviewSnapshot {

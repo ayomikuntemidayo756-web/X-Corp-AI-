@@ -159,6 +159,23 @@ import {
   validateIntRules,
   type ValidationResult,
 } from './server/validators.ts';
+import {
+  applyRenewalReminderSent,
+  buildPremiumStatusSnapshot,
+  canUseAutoReply,
+  createDefaultPremiumState,
+  evaluatePremiumRenewalReminder,
+  formatAdminPaymentAlertForWhatsApp,
+  formatPremiumPaymentInfoForWhatsApp,
+  formatUserPaymentStatusAlertForWhatsApp,
+  grantPremiumDays,
+  PREMIUM_BANK_NAME,
+  PREMIUM_DURATION_DAYS,
+  sanitizePremiumState,
+  submitPremiumPaymentClaim,
+  suppressRawToolConfirmation,
+  type PremiumSubscriptionState,
+} from './server/premium.ts';
 
 const SERVER_STARTED_AT = Date.now();
 
@@ -232,6 +249,11 @@ function isAdminEmail(email: string | undefined | null, emailVerified: boolean |
 
 function isAdminWhatsAppPhone(phoneOrJid: string | undefined | null): boolean {
   return checkAdminPhone(phoneOrJid, ADMIN_PHONES);
+}
+
+function isRuntimeAdminExempt(runtime: UserBotRuntime): boolean {
+  const verifiedWaPhone = runtime.status === 'connected' ? runtime.phoneNumber : null;
+  return Boolean(runtime.isAdminAccount || isAdminWhatsAppPhone(verifiedWaPhone));
 }
 
 function recordOwnerReplyAndCancelPending(
@@ -753,12 +775,6 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'qr', description: 'Generate a scannable QR code image', category: 'MEDIA', usage: 'qr <text or url>', example: 'qr https://example.com', defaultPermission: 'everyone' },
   { command: 'tts', description: 'Convert text into a WhatsApp voice note with voice choices', category: 'MEDIA', usage: 'tts [voice] [lang] <text>', example: 'tts kore Welcome aboard', defaultPermission: 'everyone' },
   { command: 'speak', description: 'Spoken AI voice note in your chosen voice & language', category: 'MEDIA', usage: 'speak <text>', example: 'speak Meeting starts at 3 PM', defaultPermission: 'everyone' },
-  { command: 'shop', description: 'View business products, services & exact prices', category: 'BUSINESS', usage: 'shop', example: 'shop', defaultPermission: 'everyone' },
-  { command: 'faq', description: 'View business hours, location, contact & FAQs', category: 'BUSINESS', usage: 'faq', example: 'faq', defaultPermission: 'everyone' },
-  { command: 'book', description: 'Book an appointment with name, service, date & time', category: 'BUSINESS', usage: 'book', example: 'book', defaultPermission: 'everyone' },
-  { command: 'order', description: 'Start a product or service order & checkout', category: 'BUSINESS', usage: 'order', example: 'order', defaultPermission: 'everyone' },
-  { command: 'bookings', description: 'List recent customer appointment bookings', category: 'BUSINESS', usage: 'bookings', example: 'bookings', defaultPermission: 'owner' },
-  { command: 'orders', description: 'List recent customer orders & payment totals', category: 'BUSINESS', usage: 'orders', example: 'orders', defaultPermission: 'owner' },
   { command: 'getpp', description: 'Fetch profile photo of user or group', category: 'MEDIA', usage: 'getpp [@user]', example: 'getpp', defaultPermission: 'everyone' },
 
   // 7. UTILITIES
@@ -836,6 +852,7 @@ const MENU_COMMANDS: MenuCommandMeta[] = [
   { command: 'setname', description: 'Update your WhatsApp profile display name', category: 'SETTINGS', usage: 'setname <name>', example: 'setname X-Corp AI', defaultPermission: 'owner' },
   { command: 'poststatus', description: 'Post text, photo or video WhatsApp Status', category: 'SETTINGS', usage: 'poststatus <text or reply media>', example: 'poststatus Blessed morning!', defaultPermission: 'owner' },
   { command: 'statusprivacy', description: 'Set Status audience (all / only / except)', category: 'SETTINGS', usage: 'statusprivacy <all|only|except>', example: 'statusprivacy all', defaultPermission: 'owner' },
+  { command: 'premium', description: 'View Premium auto-reply plan & payment details', category: 'SETTINGS', usage: 'premium', example: 'premium', defaultPermission: 'everyone' },
 ];
 
 const BUILTIN_JOKES = [
@@ -1058,6 +1075,7 @@ interface UserBotRuntime {
   bookings: BusinessBooking[];
   orders: BusinessOrder[];
   voiceReplyMode?: 'off' | 'voice_notes' | 'all_dms';
+  premium: PremiumSubscriptionState;
 }
 
 const userRuntimes = new Map<string, UserBotRuntime>();
@@ -1074,7 +1092,7 @@ function defaultRuntimeConfig(): BotConfig {
     tone: 'casual',
     botName: 'X-Corp AI',
     systemPrompt:
-      'You are X-Corp AI, created by Temidayo Ayomide Odunayo, chatting on WhatsApp on behalf of the account owner. Talk like a real, warm, emotionally expressive human — empathetic when someone is frustrated or stressed, excited when they share good news or place an order, lighthearted when joking, and always honest and accurate with prices, hours, bookings, and facts.',
+      'You are X-Corp AI, created by Temidayo Ayomide Odunayo, chatting on WhatsApp on behalf of the account owner. Talk like a real, warm, emotionally expressive human — empathetic when someone is frustrated or stressed, excited when they share good news, lighthearted when joking, and always honest and accurate.',
     maxWords: 60,
     appendAutoTag: false,
     autoTagText: '[Auto-reply]',
@@ -1314,6 +1332,7 @@ function getOrCreateRuntime(uid: string): UserBotRuntime {
       bookings: [],
       orders: [],
       voiceReplyMode: 'off',
+      premium: createDefaultPremiumState(),
     };
     rt.replyDelayScheduler = new ReplyDelayScheduler<PersistedPendingReply>(
       canonicalThreadKey,
@@ -5165,6 +5184,7 @@ async function runOwnerAssistantChat(
     '- VERBATIM MESSAGE RULE: Whenever the owner tells you what to send or reply to someone or to a group chat (e.g. "tell Tech Group I am on my way" or "reply to John in Family group saying Call me at 6"), call send_whatsapp_message with the owner’s EXACT wording unchanged. Never paraphrase or alter the owner’s words unless explicitly asked to compose/draft.',
     '- Never tell the user you lack WhatsApp capabilities listed above (deleting/editing messages, reading DM history, reading stickers/audio/PDFs, sending visual PNG answer cards, sending voice notes, sending real animated GIFs on WhatsApp, applying status privacy filters, or live web search) — USE the tools! Only external non-WhatsApp phone apps (banking, Instagram, phone OS settings) are outside WhatsApp.',
     '- Never claim you sent, edited, deleted, or posted anything unless the tool succeeded.',
+    '- Never output raw system confirmations like "Completed.", "Done!", or internal tool/action names (such as sent_message or visual_card). Output only your intended conversational reply, or leave the text empty when a visual card or poll already answered the user.',
     `- Current Bot Mode: ${(runtime.config.botMode || 'public').toUpperCase()} | Auto-Reply: ${runtime.config.automationEnabled ? 'Active' : 'Paused'} | Status Privacy Default: ${runtime.statusPrivacyMode}${runtime.statusPrivacyContacts.length ? ` (${runtime.statusPrivacyContacts.join(', ')})` : ''} | Prefix: ${prefix}`,
     contactsPreview ? `- Saved Contacts: ${contactsPreview}` : '',
   ]
@@ -5200,9 +5220,12 @@ async function runOwnerAssistantChat(
       const calls = resp.functionCalls;
       const modelContent = resp.candidates?.[0]?.content;
       if (!calls || calls.length === 0 || !modelContent) {
-        const textOut = formatTextForWhatsApp(respResult.text || resp.text || '');
+        const rawText = formatTextForWhatsApp(respResult.text || resp.text || '');
+        const cleanReply = alreadySentMediaOrPoll
+          ? ''
+          : suppressRawToolConfirmation(rawText, actionsTaken.length > 0);
         return {
-          reply: alreadySentMediaOrPoll ? '' : textOut || actionsTaken.join('\n') || 'Done!',
+          reply: cleanReply,
           alreadySentOnWhatsApp: alreadySentMediaOrPoll,
           reason:
             actionsTaken.length > 0
@@ -5737,9 +5760,12 @@ async function runOwnerAssistantChat(
     }
 
     return {
-      reply: alreadySentMediaOrPoll ? '' : actionsTaken.length > 0 ? `Done! (${actionsTaken.join(', ')}) [${modelUsedOverall}]` : 'Completed.',
+      reply: '',
       alreadySentOnWhatsApp: alreadySentMediaOrPoll,
-      reason: `Owner Assistant [${modelUsedOverall}]`,
+      reason:
+        actionsTaken.length > 0
+          ? `Owner Assistant (${actionsTaken.join(', ')}) [${modelUsedOverall}]`
+          : `Owner Assistant [${modelUsedOverall}]`,
     };
   } catch (err) {
     const readable = formatReadableAiError(err);
@@ -6870,67 +6896,12 @@ async function runMenuCommand(
     return { matched: true, reply: infoReport, reason: 'Command: mediainfo' };
   }
 
-  // Local Business Commands (!shop / !catalog / !faq / !book / !order / !bookings / !orders)
-  if (cmd === 'shop' || cmd === 'catalog' || cmd === 'services' || cmd === 'menu_shop') {
+  if (cmd === 'premium' || cmd === 'plan' || cmd === 'subscribe' || cmd === 'billing') {
+    const snap = buildPremiumStatusSnapshot(runtime.premium, isRuntimeAdminExempt(runtime));
     return {
       matched: true,
-      reply: formatCatalogForWhatsApp(runtime.businessProfile),
-      reason: `Command: ${cmd}`,
-    };
-  }
-  if (cmd === 'faq' || cmd === 'hours' || cmd === 'location') {
-    return {
-      matched: true,
-      reply: formatFaqsForWhatsApp(runtime.businessProfile),
-      reason: `Command: ${cmd}`,
-    };
-  }
-  if (cmd === 'book') {
-    const biz = runtime.businessProfile;
-    const svcHint = biz.catalog.filter((c) => c.category === 'service').map((s) => `${s.name} (${formatMoney(s.price, biz.currency)})`).slice(0, 6).join(', ');
-    return {
-      matched: true,
-      reply: formatTextForWhatsApp(
-        `I'd love to get you booked in! 😊\nJust reply naturally with:\n• Your *name*\n• The *service* you want${svcHint ? ` (${svcHint})` : ''}\n• Preferred *date*\n• Preferred *time*\n\nI'll confirm your slot right away!`
-      ),
-      reason: 'Command: book',
-    };
-  }
-  if (cmd === 'order') {
-    return {
-      matched: true,
-      reply: formatTextForWhatsApp(
-        `Awesome, let's get your order sorted! 🛒\nJust reply with what you'd like to order, the *quantity*, your *name*, and *delivery address* (if needed).\nI'll calculate your exact total and share payment instructions smoothly.`
-      ),
-      reason: 'Command: order',
-    };
-  }
-  if (cmd === 'bookings') {
-    const recent = runtime.bookings.slice(0, 10);
-    if (recent.length === 0) {
-      return { matched: true, reply: 'No customer bookings yet.', reason: 'Command: bookings' };
-    }
-    const lines = recent.map(
-      (b) => `• *${b.id}* (${b.status}) — ${b.customerName}: ${b.serviceName} on ${b.date} at ${b.time}`
-    );
-    return {
-      matched: true,
-      reply: formatTextForWhatsApp(`*Recent Bookings (${runtime.bookings.length}):*\n${lines.join('\n')}`),
-      reason: 'Command: bookings',
-    };
-  }
-  if (cmd === 'orders') {
-    const recent = runtime.orders.slice(0, 10);
-    if (recent.length === 0) {
-      return { matched: true, reply: 'No customer orders yet.', reason: 'Command: orders' };
-    }
-    const lines = recent.map(
-      (o) => `• *${o.id}* (${o.status}) — ${o.customerName}: ${formatMoney(o.total, o.currency)} (${o.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')})`
-    );
-    return {
-      matched: true,
-      reply: formatTextForWhatsApp(`*Recent Orders (${runtime.orders.length}):*\n${lines.join('\n')}`),
-      reason: 'Command: orders',
+      reply: formatPremiumPaymentInfoForWhatsApp(snap),
+      reason: 'Command: premium',
     };
   }
 
@@ -8345,7 +8316,7 @@ async function runMenuCommand(
 }
 
 const PERSONALITY_DESCRIPTIONS: Record<PersonalityStyle, string> = {
-  professional: 'Warm, reassuring, emotionally intelligent, and polished business communication — sounds like a genuinely caring human team member.',
+  professional: 'Warm, reassuring, emotionally intelligent, and polished communication — sounds like a thoughtful, attentive human assistant.',
   friendly: 'Warm, expressive, empathetic, and genuinely human — celebrates good news, comforts frustration, and texts like someone who truly cares.',
   funny: 'Lighthearted, witty, playful, and warm while still helping clearly and reading the room emotionally.',
   sarcastic: 'Dry humor and clever playful sarcasm, never mean, cold, or robotic.',
@@ -8489,21 +8460,44 @@ async function generateAutoReplyForRuntime(
   if (params.ctx?.isSelfChat) {
     const assistantRes = await runOwnerAssistantChat(runtime, cleanMsg, startMs, params.ctx);
     const latencyMs = Date.now() - startMs;
+    const cleanedReply = suppressRawToolConfirmation(
+      assistantRes.reply,
+      Boolean(assistantRes.reason?.includes('('))
+    );
     const finalReply =
-      assistantRes.reply ||
+      cleanedReply ||
       (assistantRes.error
         ? `⚠️ Google AI servers are currently experiencing peak demand. Please try again in a moment, or type ${runtime.config.menuPrefix || '!'}menu for direct bot actions.`
-        : 'Completed.');
+        : '');
     return {
-      reply: finalReply,
+      reply: finalReply || null,
       alreadySentOnWhatsApp: assistantRes.alreadySentOnWhatsApp,
-      skipped: false,
+      skipped: !finalReply && !assistantRes.alreadySentOnWhatsApp && !assistantRes.error,
       reason: assistantRes.reason || assistantRes.error || 'Owner Assistant',
       engine: 'gemini-3.5-flash-lite',
-      status: assistantRes.error ? 'error' : 'replied',
+      status: assistantRes.error
+        ? 'error'
+        : finalReply || assistantRes.alreadySentOnWhatsApp
+          ? 'replied'
+          : 'skipped',
       latencyMs,
       error: assistantRes.error,
     };
+  }
+
+  // 1c. Premium subscription check for auto-replying (admins exempted)
+  if (!params.ctx?.isOwnerSender && !isRuntimeAdminExempt(runtime)) {
+    const premiumCheck = canUseAutoReply(runtime.premium, false);
+    if (!premiumCheck.allowed) {
+      return {
+        reply: null,
+        skipped: true,
+        reason: premiumCheck.reason || 'Premium subscription required for auto-reply.',
+        engine: 'policy',
+        status: 'skipped',
+        latencyMs: Date.now() - startMs,
+      };
+    }
   }
 
   // 2. Global automation toggle & Temporary pause check
@@ -8827,13 +8821,7 @@ async function generateAutoReplyForRuntime(
       minute: '2-digit',
     });
 
-    const businessActive = hasActiveBusinessData(runtime.businessProfile);
-    const businessPromptBlock = businessActive
-      ? buildBusinessSystemPrompt(runtime.businessProfile)
-      : '';
-    const matchedFaq = businessActive
-      ? findMatchingBusinessFaq(cleanMsg, runtime.businessProfile)
-      : null;
+    const businessActive = false;
 
     const systemParts: string[] = [
       `Assistant identity: ${runtime.config.botName || 'X-Corp AI'} (X-Corp AI), created by ${BOT_CREATOR_NAME}.`,
@@ -8846,16 +8834,12 @@ async function generateAutoReplyForRuntime(
         : 'Reply language: Match the language of the incoming message naturally (or user context).',
       `Emoji preference: ${emojiRule}`,
       `Current date & time: ${nowDate} (${new Date().toISOString().slice(0, 10)})`,
-      'ACCURACY & HONESTY (MANDATORY): Think carefully before replying. Double-check any math, logic, dates, prices, totals, or factual claims silently first. NEVER guess, bluff, or invent unknown private plans, prices, locations, schedules, or payment details. If you are not sure about a detail not present in Verified Facts, Business Catalog, or this chat, warmly say you will check with the owner instead of guessing.',
-      `Target length: Keep reply natural and conversational (around or under ${businessActive ? Math.max(effectiveMaxWords, 95) : effectiveMaxWords} words). Output ONLY clean WhatsApp text (no quotes, NO ### headings, NO --- rules, NO **double asterisks**, and NO LaTeX like $$, $, \\frac, or \\text). Put the direct answer first, use plain fractions like 17/30, and use Unicode math (×, ÷, ², √, ≤, ≥, ≠).`,
+      'ACCURACY & HONESTY (MANDATORY): Think carefully before replying. Double-check any math, logic, dates, or factual claims silently first. NEVER guess, bluff, or invent unknown private plans, locations, schedules, or promises. If you are not sure about a detail not present in Verified Facts or this chat, warmly say you will check with the owner instead of guessing.',
+      `Target length: Keep reply natural and conversational (around or under ${effectiveMaxWords} words). Output ONLY clean WhatsApp text (no quotes, NO ### headings, NO --- rules, NO **double asterisks**, and NO LaTeX like $$, $, \\frac, or \\text). Put the direct answer first, use plain fractions like 17/30, and use Unicode math (×, ÷, ², √, ≤, ≥, ≠).`,
       'CRITICAL ISOLATION: Stay strictly focused on THIS single conversation only. Never mention or carry over topics, names, or promises from any other chat.',
       `Current chat partner: ${senderLabel}${params.isGroup && groupConfig ? ` (in group "${groupConfig.subject}")` : ''}.`,
     ];
 
-    if (businessPromptBlock) systemParts.push(businessPromptBlock);
-    if (matchedFaq) {
-      systemParts.push(`Matched Business FAQ (use this exact answer): Q: ${matchedFaq.question} -> A: ${matchedFaq.answer}`);
-    }
     if (antiRepeat) systemParts.push(antiRepeat);
     if (matchedContact?.relationship) systemParts.push(`Relationship: ${matchedContact.relationship}.`);
     if (matchedContact?.customInstruction) systemParts.push(`Contact instruction: ${matchedContact.customInstruction}`);
@@ -9306,6 +9290,7 @@ function saveRuntimeCache(runtime: UserBotRuntime): void {
         bookings: runtime.bookings.slice(0, 200),
         orders: runtime.orders.slice(0, 200),
         voiceReplyMode: runtime.voiceReplyMode ?? (runtime.config.voiceAutoReplyTts ? 'voice_notes' : 'off'),
+        premium: runtime.premium,
       });
       fs.promises.writeFile(cachePath, payload).catch(() => {});
     } catch {
@@ -9472,6 +9457,10 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     if (rawVm === 'off' || rawVm === 'voice_notes' || rawVm === 'all_dms') {
       runtime.voiceReplyMode = rawVm;
     }
+    const rawPremium = (parsed as { premium?: unknown }).premium;
+    if (rawPremium) {
+      runtime.premium = sanitizePremiumState(rawPremium);
+    }
   } catch {
     // Non-fatal cache read
   }
@@ -9605,6 +9594,9 @@ async function deliverDeferredDmReply(
     ? new Date(runtime.config.pauseUntil).getTime()
     : 0;
   if (!runtime.config.automationEnabled || (pauseUntilMs > 0 && pauseUntilMs > Date.now())) {
+    return;
+  }
+  if (!canUseAutoReply(runtime.premium, isRuntimeAdminExempt(runtime)).allowed) {
     return;
   }
   if (
@@ -10396,6 +10388,10 @@ async function startWhatsAppSocket(
       console.log(`[WA:${runtime.uid}] Connected as +${runtime.phoneNumber}`);
       recordAuditEvent(runtime, 'connection', 'whatsapp', `Linked device connected (+${runtime.phoneNumber || 'unknown'})`);
       resumePersistedDmReplies(runtime, sock);
+      void processPremiumNotificationsForRuntime(runtime);
+      if (isRuntimeAdminExempt(runtime)) {
+        void flushPendingAdminPaymentAlerts();
+      }
     } else if (connection === 'close') {
       if (runtime.manualDisconnect) {
         runtime.status = 'disconnected';
@@ -10982,28 +10978,6 @@ async function startWhatsAppSocket(
       }
     }
 
-    if (
-      !isSelfChat &&
-      !isGroup &&
-      !msg.key.fromMe &&
-      !isCommand &&
-      msg.message &&
-      runtime.businessProfile.ordersEnabled &&
-      detectMediaDescriptor(msg.message).mediaType === 'image'
-    ) {
-      const handledReceipt = await tryProcessCustomerPaymentReceipt(
-        runtime,
-        sock,
-        msg,
-        remoteJid,
-        canonicalThreadKey(remoteJid),
-        rawPhone
-      );
-      if (handledReceipt) {
-        return;
-      }
-    }
-
     if (!effectiveText) return;
 
     let presenceStarted = false;
@@ -11032,14 +11006,16 @@ async function startWhatsAppSocket(
     const unansweredDelayMin = clampUnansweredReplyDelayMin(
       runtime.config.unansweredReplyDelayMin
     );
-    const shouldDelayContactReply = shouldDelayDirectMessage({
-      isGroup,
-      isOwnerSender,
-      isSelfChat,
-      fromMe: Boolean(msg.key.fromMe),
-      shouldRunCommandImmediately,
-      delayMinutes: unansweredDelayMin,
-    });
+    const shouldDelayContactReply =
+      canUseAutoReply(runtime.premium, isRuntimeAdminExempt(runtime)).allowed &&
+      shouldDelayDirectMessage({
+        isGroup,
+        isOwnerSender,
+        isSelfChat,
+        fromMe: Boolean(msg.key.fromMe),
+        shouldRunCommandImmediately,
+        delayMinutes: unansweredDelayMin,
+      });
 
     const executeAndDeliverReply = async (options?: {
       alreadySavedIncoming?: boolean;
@@ -12321,6 +12297,7 @@ async function requireFirebaseAuth(
   res.locals.authenticatedUid = uid;
   res.locals.authenticatedEmail = email;
   res.locals.isAdmin = isAdmin;
+  res.locals.idToken = idToken;
 
   const rt = userRuntimes.get(uid);
   if (rt) {
@@ -12330,17 +12307,239 @@ async function requireFirebaseAuth(
   return uid;
 }
 
+let cachedFirebaseProjectMeta: { projectId: string; databaseId: string } | null = null;
+function getFirebaseProjectMeta(): { projectId: string; databaseId: string } | null {
+  if (cachedFirebaseProjectMeta) return cachedFirebaseProjectMeta;
+  try {
+    if (!fs.existsSync(FIREBASE_CONFIG_PATH)) return null;
+    const raw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf-8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    if (raw.projectId && raw.firestoreDatabaseId) {
+      cachedFirebaseProjectMeta = {
+        projectId: raw.projectId,
+        databaseId: raw.firestoreDatabaseId,
+      };
+      return cachedFirebaseProjectMeta;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+const lastFirestoreProofSyncByUid = new Map<string, number>();
+
+async function syncApprovedPaymentProofFromFirestore(
+  runtime: UserBotRuntime,
+  idToken: unknown
+): Promise<void> {
+  if (typeof idToken !== 'string' || !idToken) return;
+  if (isRuntimeAdminExempt(runtime)) return;
+  const currentSnap = buildPremiumStatusSnapshot(runtime.premium, false);
+  if (currentSnap.status === 'active') return;
+
+  const nowMs = Date.now();
+  const lastSync = lastFirestoreProofSyncByUid.get(runtime.uid) ?? 0;
+  if (nowMs - lastSync < 20_000) return;
+  lastFirestoreProofSyncByUid.set(runtime.uid, nowMs);
+
+  const meta = getFirebaseProjectMeta();
+  if (!meta) return;
+
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      meta.projectId
+    )}/databases/${encodeURIComponent(meta.databaseId)}/documents:runQuery`;
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'paymentProofs' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'ownerUid' },
+              op: 'EQUAL',
+              value: { stringValue: runtime.uid },
+            },
+          },
+          limit: 25,
+        },
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!resp.ok) return;
+    const rows = (await resp.json()) as Array<{
+      document?: {
+        fields?: Record<string, { stringValue?: string; integerValue?: string }>;
+      };
+    }>;
+    if (!Array.isArray(rows)) return;
+
+    const revokedMs = runtime.premium.revokedAt ? Date.parse(runtime.premium.revokedAt) : NaN;
+    let latestApprovedMs = 0;
+    let latestReviewedBy = '';
+
+    for (const row of rows) {
+      const fields = row.document?.fields;
+      if (!fields) continue;
+      const status = fields.status?.stringValue;
+      const reviewedAt = fields.reviewedAt?.stringValue;
+      const reviewedBy = fields.reviewedBy?.stringValue ?? '';
+      if (status !== 'approved' || !reviewedAt) continue;
+      if (!isAdminEmail(reviewedBy, true)) continue;
+      const reviewedMs = Date.parse(reviewedAt);
+      if (!Number.isFinite(reviewedMs)) continue;
+      if (Number.isFinite(revokedMs) && reviewedMs <= revokedMs) continue;
+      const expMs = reviewedMs + PREMIUM_DURATION_DAYS * 86400000;
+      if (expMs <= nowMs) continue;
+      if (reviewedMs > latestApprovedMs) {
+        latestApprovedMs = reviewedMs;
+        latestReviewedBy = reviewedBy;
+      }
+    }
+
+    if (latestApprovedMs > 0) {
+      runtime.premium = grantPremiumDays(
+        createDefaultPremiumState(),
+        PREMIUM_DURATION_DAYS,
+        `proof:${latestReviewedBy.slice(0, 60)}`,
+        new Date(latestApprovedMs)
+      );
+      saveRuntimeCache(runtime);
+    }
+  } catch {
+    // Non-fatal Firestore proof sync
+  }
+}
+
 async function requireAdmin(
   req: express.Request,
   res: express.Response
 ): Promise<string | null> {
   const uid = await requireFirebaseAuth(req, res);
   if (!uid) return null;
-  if (res.locals.isAdmin !== true) {
+  const rt = userRuntimes.get(uid);
+  const isVerifiedAdmin = res.locals.isAdmin === true || Boolean(rt && isRuntimeAdminExempt(rt));
+  if (!isVerifiedAdmin) {
     res.status(403).json({ error: 'Admin access required.' });
     return null;
   }
   return uid;
+}
+
+const MAX_PENDING_ADMIN_ALERTS = 50;
+const pendingAdminPaymentAlerts: string[] = [];
+const processingPremiumNotices = new Set<string>();
+
+async function notifyUserOwnWhatsApp(runtime: UserBotRuntime, message: string): Promise<boolean> {
+  if (!runtime.sock || runtime.status !== 'connected') return false;
+  const ownJid = getOwnWhatsAppJid(runtime.sock);
+  if (!ownJid) return false;
+  try {
+    const sent = await runtime.sock.sendMessage(ownJid, { text: formatTextForWhatsApp(message) });
+    if (sent?.key?.id) {
+      runtime.sentBotMessageIds.add(sent.key.id);
+    }
+    return true;
+  } catch (err) {
+    console.warn(`[PremiumNotify:${runtime.uid}] Failed to send self-chat WhatsApp alert:`, err);
+    return false;
+  }
+}
+
+async function deliverAlertViaAdminRunTime(message: string): Promise<boolean> {
+  const connectedAdmins = Array.from(userRuntimes.values()).filter(
+    (rt) => isRuntimeAdminExempt(rt) && rt.status === 'connected' && Boolean(rt.sock)
+  );
+  if (connectedAdmins.length === 0) return false;
+  const senderRuntime = connectedAdmins[0];
+  const sock = senderRuntime.sock;
+  if (!sock) return false;
+
+  const formatted = formatTextForWhatsApp(message);
+  let sentCount = 0;
+  for (const digits of ADMIN_PHONES) {
+    if (!digits) continue;
+    const targetJid = `${digits}@s.whatsapp.net`;
+    try {
+      const sent = await sock.sendMessage(targetJid, { text: formatted });
+      if (sent?.key?.id) {
+        senderRuntime.sentBotMessageIds.add(sent.key.id);
+      }
+      sentCount += 1;
+    } catch (err) {
+      console.warn(`[AdminPaymentAlert] Failed sending alert to ${digits}:`, err);
+    }
+  }
+  return sentCount > 0;
+}
+
+async function flushPendingAdminPaymentAlerts(): Promise<number> {
+  if (pendingAdminPaymentAlerts.length === 0) return 0;
+  let flushed = 0;
+  while (pendingAdminPaymentAlerts.length > 0) {
+    const nextMsg = pendingAdminPaymentAlerts[0];
+    const ok = await deliverAlertViaAdminRunTime(nextMsg);
+    if (!ok) break;
+    pendingAdminPaymentAlerts.shift();
+    flushed += 1;
+  }
+  return flushed;
+}
+
+async function notifyAdminsOnWhatsApp(message: string): Promise<boolean> {
+  const ok = await deliverAlertViaAdminRunTime(message);
+  if (ok) return true;
+  if (pendingAdminPaymentAlerts.length >= MAX_PENDING_ADMIN_ALERTS) {
+    pendingAdminPaymentAlerts.shift();
+  }
+  pendingAdminPaymentAlerts.push(message);
+  return false;
+}
+
+async function processPremiumNotificationsForRuntime(runtime: UserBotRuntime): Promise<void> {
+  if (!runtime.sock || runtime.status !== 'connected') return;
+  if (processingPremiumNotices.has(runtime.uid)) return;
+  processingPremiumNotices.add(runtime.uid);
+  try {
+    let dirty = false;
+    if (runtime.premium.pendingPaymentAlert) {
+      const deliveredPending = await notifyUserOwnWhatsApp(runtime, runtime.premium.pendingPaymentAlert);
+      if (deliveredPending) {
+        runtime.premium.pendingPaymentAlert = null;
+        dirty = true;
+      }
+    }
+
+    const reminder = evaluatePremiumRenewalReminder(runtime.premium, isRuntimeAdminExempt(runtime));
+    if (reminder) {
+      const deliveredReminder = await notifyUserOwnWhatsApp(runtime, reminder.message);
+      if (deliveredReminder) {
+        runtime.premium = applyRenewalReminderSent(runtime.premium, reminder);
+        recordAuditEvent(
+          runtime,
+          'automation',
+          'premium-renewal',
+          reminder.kind === 'expired'
+            ? 'Sent WhatsApp Premium expiry notice'
+            : `Sent WhatsApp Premium renewal reminder (${reminder.daysRemaining}d left)`
+        );
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      saveRuntimeCache(runtime);
+    }
+  } finally {
+    processingPremiumNotices.delete(runtime.uid);
+  }
 }
 
 async function requireFirebaseAuthMiddleware(
@@ -12495,10 +12694,95 @@ async function startServer(): Promise<void> {
     getTotalBlockedRequests: () => totalBlockedRequests,
     buildAiHealthSnapshot,
     getRuntimes: () => Array.from(userRuntimes.values()),
+    getOrCreateRuntimeByUid: getOrCreateRuntime,
+    isRuntimeAdminExempt,
     requireAdmin,
     disconnectRuntime: disconnectWhatsAppRuntime,
     saveRuntimeCache,
     recordAdminAudit: (runtime, summary) => recordAuditEvent(runtime, 'admin', 'admin-console', summary),
+    notifyUserWhatsApp: notifyUserOwnWhatsApp,
+  });
+
+  app.get('/api/bot/premium', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
+    runtime.isAdminAccount = res.locals.isAdmin === true;
+    await syncApprovedPaymentProofFromFirestore(runtime, res.locals.idToken);
+    res.json(buildPremiumStatusSnapshot(runtime.premium, isRuntimeAdminExempt(runtime)));
+  });
+
+  app.post('/api/bot/premium/claim', async (req, res) => {
+    const uid = await requireFirebaseAuth(req, res);
+    if (!uid) return;
+    const runtime = getOrCreateRuntime(uid);
+    runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
+    runtime.isAdminAccount = res.locals.isAdmin === true;
+
+    if (isRuntimeAdminExempt(runtime)) {
+      res.json({
+        ok: true,
+        premium: buildPremiumStatusSnapshot(runtime.premium, true),
+      });
+      return;
+    }
+
+    if (!isPlainObject(req.body)) {
+      res.status(400).json({ error: 'Invalid payment claim payload.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const claimRes = submitPremiumPaymentClaim(runtime.premium, {
+      reference: body.reference,
+      senderName: body.senderName,
+      amountNgn: body.amountNgn,
+      note: body.note,
+    });
+    if (!claimRes.ok) {
+      res.status(400).json({ error: claimRes.error });
+      return;
+    }
+    runtime.premium = claimRes.state;
+    saveRuntimeCache(runtime);
+    const claimReq = runtime.premium.lastPaymentRequest;
+    recordAuditEvent(
+      runtime,
+      'automation',
+      'premium',
+      `Payment claim submitted (ref: ${claimReq?.reference ?? 'n/a'})`
+    );
+
+    if (claimReq) {
+      const userAlert = formatUserPaymentStatusAlertForWhatsApp({
+        event: 'submitted',
+        senderName: claimReq.senderName,
+        reference: claimReq.reference,
+        amountNgn: claimReq.amountNgn,
+      });
+      const userNotified = await notifyUserOwnWhatsApp(runtime, userAlert);
+      if (!userNotified) {
+        runtime.premium.pendingPaymentAlert = userAlert;
+        saveRuntimeCache(runtime);
+      }
+
+      const adminAlert = formatAdminPaymentAlertForWhatsApp({
+        senderName: claimReq.senderName,
+        reference: claimReq.reference,
+        amountNgn: claimReq.amountNgn,
+        bankName: PREMIUM_BANK_NAME,
+        userEmail: runtime.accountEmail,
+        userPhone: runtime.phoneNumber,
+        note: claimReq.note,
+        submittedAt: claimReq.submittedAt,
+      });
+      void notifyAdminsOnWhatsApp(adminAlert);
+    }
+
+    res.json({
+      ok: true,
+      premium: buildPremiumStatusSnapshot(runtime.premium, false),
+    });
   });
 
   // Sync user's Firestore settings/advanced/groups/rules/contacts into server memory
@@ -12667,8 +12951,12 @@ async function startServer(): Promise<void> {
         tenor: Boolean(process.env.TENOR_API_KEY?.trim()),
         giphy: Boolean(process.env.GIPHY_API_KEY?.trim()),
       },
-      quota: buildQuotaSnapshot(runtime),
+      quota: {
+        ...buildQuotaSnapshot(runtime),
+        isAdmin: isRuntimeAdminExempt(runtime),
+      },
       aiHealth: buildAiHealthSnapshot(),
+      premium: buildPremiumStatusSnapshot(runtime.premium, isRuntimeAdminExempt(runtime)),
     };
   }
 
@@ -12679,6 +12967,7 @@ async function startServer(): Promise<void> {
     const runtime = getOrCreateRuntime(uid);
     runtime.accountEmail = (res.locals.authenticatedEmail as string | null) ?? runtime.accountEmail;
     runtime.isAdminAccount = res.locals.isAdmin === true;
+    await syncApprovedPaymentProofFromFirestore(runtime, res.locals.idToken);
     res.json({
       status: runtime.status,
       phoneNumber: runtime.phoneNumber,
@@ -13476,6 +13765,16 @@ async function startServer(): Promise<void> {
         if (dirty) saveRuntimeCache(runtime);
       }
     }, 15000);
+
+    // Premium 3-day expiry warning, daily renewal countdown & queued WhatsApp payment alerts (checks every 60 seconds)
+    setInterval(async () => {
+      await flushPendingAdminPaymentAlerts();
+      for (const runtime of userRuntimes.values()) {
+        if (runtime.sock && runtime.status === 'connected') {
+          await processPremiumNotificationsForRuntime(runtime);
+        }
+      }
+    }, 60_000);
 
     prewarmReactionGifs();
   });

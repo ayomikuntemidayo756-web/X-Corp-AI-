@@ -4,18 +4,32 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cpu,
+  Crown,
+  FileCheck2,
   PowerOff,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Users,
+  XCircle,
 } from 'lucide-react';
-import type { AdminAccountSummary, AdminOverviewSnapshot } from '../types/bot';
+import type {
+  AdminAccountSummary,
+  AdminOverviewSnapshot,
+  PaymentProofDoc,
+} from '../types/bot';
 
 interface AdminViewProps {
   onFetchOverview: () => Promise<AdminOverviewSnapshot>;
   onDisconnectSession?: (accountKey: string) => Promise<void>;
   onResetQuota?: (accountKey: string) => Promise<void>;
+  onGrantPremium?: (accountKey: string, days?: number) => Promise<void>;
+  onRevokePremium?: (accountKey: string) => Promise<void>;
+  onFetchPaymentProofs?: () => Promise<PaymentProofDoc[]>;
+  onReviewPaymentProof?: (
+    proof: PaymentProofDoc,
+    status: 'approved' | 'rejected'
+  ) => Promise<void>;
 }
 
 function formatDuration(seconds: number): string {
@@ -31,8 +45,13 @@ export default function AdminView({
   onFetchOverview,
   onDisconnectSession,
   onResetQuota,
+  onGrantPremium,
+  onRevokePremium,
+  onFetchPaymentProofs,
+  onReviewPaymentProof,
 }: AdminViewProps) {
   const [data, setData] = useState<AdminOverviewSnapshot | null>(null);
+  const [paymentProofs, setPaymentProofs] = useState<PaymentProofDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,8 +65,12 @@ export default function AdminView({
       else setLoading(true);
       setError(null);
       try {
-        const snapshot = await onFetchOverview();
+        const [snapshot, proofs] = await Promise.all([
+          onFetchOverview(),
+          onFetchPaymentProofs ? onFetchPaymentProofs().catch(() => []) : Promise.resolve([]),
+        ]);
         setData(snapshot);
+        setPaymentProofs(proofs);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load admin overview.');
       } finally {
@@ -55,7 +78,7 @@ export default function AdminView({
         setRefreshing(false);
       }
     },
-    [onFetchOverview]
+    [onFetchOverview, onFetchPaymentProofs]
   );
 
   useEffect(() => {
@@ -99,6 +122,61 @@ export default function AdminView({
     }
   };
 
+  const handleGrantPremium = async (acc: AdminAccountSummary) => {
+    if (!onGrantPremium || !acc.accountKey) return;
+    setBusyAction(`grant:${acc.accountKey}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await onGrantPremium(acc.accountKey, 30);
+      setNotice(`Activated 30 days of Premium for ${acc.maskedEmail || acc.uidPrefix}.`);
+      await load(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to activate premium.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRevokePremium = async (acc: AdminAccountSummary) => {
+    if (!onRevokePremium || !acc.accountKey) return;
+    setBusyAction(`revoke:${acc.accountKey}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await onRevokePremium(acc.accountKey);
+      setNotice(`Revoked Premium for ${acc.maskedEmail || acc.uidPrefix}.`);
+      await load(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to revoke premium.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReviewProof = async (
+    proof: PaymentProofDoc,
+    status: 'approved' | 'rejected'
+  ) => {
+    if (!onReviewPaymentProof) return;
+    setBusyAction(`proof:${proof.id}:${status}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await onReviewPaymentProof(proof, status);
+      setNotice(
+        status === 'approved'
+          ? `Approved proof ${proof.reference} from ${proof.senderName} (30 days Premium activated if session is online).`
+          : `Rejected proof ${proof.reference} from ${proof.senderName}.`
+      );
+      await load(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update payment proof.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div className="space-y-5 min-w-0">
       <div className="deck-panel rounded-2xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -111,7 +189,7 @@ export default function AdminView({
             System Overview &amp; Quotas
           </h2>
           <p className="text-xs text-slate-400">
-            Aggregate health and session controls across loaded accounts. Private chats, contacts, and phone numbers are never shown.
+            Aggregate health, premium approvals (₦1,600/mo), and session controls across loaded accounts. Private chats and contacts are never shown.
           </p>
         </div>
 
@@ -269,7 +347,7 @@ export default function AdminView({
                   <thead>
                     <tr className="border-b border-slate-800/80 text-slate-400 font-medium">
                       <th className="py-3 px-4">Account</th>
-                      <th className="py-3 px-4">Role</th>
+                      <th className="py-3 px-4">Plan</th>
                       <th className="py-3 px-4">WhatsApp</th>
                       <th className="py-3 px-4 text-right">Text Today</th>
                       <th className="py-3 px-4 text-right">Media Today</th>
@@ -290,11 +368,19 @@ export default function AdminView({
                         Boolean(acc.accountKey) && busyAction === `disconnect:${acc.accountKey}`;
                       const resetting =
                         Boolean(acc.accountKey) && busyAction === `quota:${acc.accountKey}`;
+                      const granting =
+                        Boolean(acc.accountKey) && busyAction === `grant:${acc.accountKey}`;
+                      const revoking =
+                        Boolean(acc.accountKey) && busyAction === `revoke:${acc.accountKey}`;
+                      const rowBusy = disconnecting || resetting || granting || revoking;
                       const canReset =
                         Boolean(onResetQuota && acc.accountKey) &&
                         (acc.usedToday > 0 || acc.mediaUsedToday > 0);
                       const canDisconnect =
                         Boolean(onDisconnectSession && acc.accountKey) && isSessionActive;
+                      const planStatus = acc.isAdmin
+                        ? 'admin'
+                        : acc.premiumStatus ?? 'inactive';
 
                       return (
                         <tr key={rowKey} className="hover:bg-slate-800/30">
@@ -307,13 +393,34 @@ export default function AdminView({
                             </div>
                           </td>
                           <td className="py-3 px-4">
-                            <span
-                              className={`font-semibold ${
-                                acc.isAdmin ? 'text-[#5FF7CE]' : 'text-slate-300'
-                              }`}
-                            >
-                              {acc.isAdmin ? 'Admin' : 'Standard'}
-                            </span>
+                            <div className="space-y-0.5">
+                              <span
+                                className={`font-semibold ${
+                                  planStatus === 'admin'
+                                    ? 'text-[#5FF7CE]'
+                                    : planStatus === 'active'
+                                      ? 'text-emerald-300'
+                                      : planStatus === 'pending_review'
+                                        ? 'text-amber-300'
+                                        : 'text-slate-400'
+                                }`}
+                              >
+                                {planStatus === 'admin'
+                                  ? 'Admin Free'
+                                  : planStatus === 'active'
+                                    ? `Premium (${acc.premiumDaysRemaining ?? 0}d)`
+                                    : planStatus === 'pending_review'
+                                      ? 'Pending Proof'
+                                      : planStatus === 'expired'
+                                        ? 'Expired'
+                                        : 'Unpaid'}
+                              </span>
+                              {acc.pendingPaymentRef && (
+                                <div className="text-[11px] text-amber-200/85 font-mono truncate max-w-[190px]">
+                                  {acc.pendingPaymentSender} · {acc.pendingPaymentRef}
+                                </div>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4">
                             <span
@@ -340,11 +447,36 @@ export default function AdminView({
                             {acc.totalAnswered}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                              {!acc.isAdmin && onGrantPremium && acc.accountKey && (
+                                <button
+                                  type="button"
+                                  disabled={rowBusy}
+                                  onClick={() => void handleGrantPremium(acc)}
+                                  className="min-h-[30px] px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-950/35 hover:bg-emerald-900/40 text-[11px] font-semibold text-emerald-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Crown className="w-3 h-3" />
+                                  <span>{granting ? 'Saving...' : 'Activate 30d'}</span>
+                                </button>
+                              )}
+                              {!acc.isAdmin &&
+                                planStatus === 'active' &&
+                                onRevokePremium &&
+                                acc.accountKey && (
+                                  <button
+                                    type="button"
+                                    disabled={rowBusy}
+                                    onClick={() => void handleRevokePremium(acc)}
+                                    className="min-h-[30px] px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-950/30 hover:bg-amber-900/40 text-[11px] font-semibold text-amber-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <XCircle className="w-3 h-3" />
+                                    <span>{revoking ? 'Revoking...' : 'Revoke'}</span>
+                                  </button>
+                                )}
                               {onResetQuota && acc.accountKey && (
                                 <button
                                   type="button"
-                                  disabled={!canReset || resetting || disconnecting}
+                                  disabled={!canReset || rowBusy}
                                   onClick={() => void handleResetQuota(acc)}
                                   className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-700 bg-[#060A13] hover:bg-slate-800 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
                                 >
@@ -357,7 +489,7 @@ export default function AdminView({
                               {onDisconnectSession && acc.accountKey && (
                                 <button
                                   type="button"
-                                  disabled={!canDisconnect || disconnecting || resetting}
+                                  disabled={!canDisconnect || rowBusy}
                                   onBlur={() => {
                                     if (isConfirming) setConfirmDisconnectKey(null);
                                   }}
@@ -388,6 +520,125 @@ export default function AdminView({
               </div>
             )}
           </div>
+
+          {onFetchPaymentProofs && (
+            <div className="deck-panel rounded-2xl overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-slate-800/80 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-[#5FF7CE]" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Submitted Payment Proofs (Permanent Record)
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Stored permanently in Firestore — proofs never expire or disappear on server restarts.
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs text-slate-400 tabular-nums shrink-0">
+                  {paymentProofs.filter((p) => p.status === 'pending').length} pending · {paymentProofs.length} total
+                </span>
+              </div>
+
+              {paymentProofs.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No payment proofs submitted yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800/80 text-slate-400 font-medium">
+                        <th className="py-3 px-4">Sender / User</th>
+                        <th className="py-3 px-4">Reference</th>
+                        <th className="py-3 px-4">Amount / Bank</th>
+                        <th className="py-3 px-4">Submitted</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {paymentProofs.map((proof) => {
+                        const approving = busyAction === `proof:${proof.id}:approved`;
+                        const rejecting = busyAction === `proof:${proof.id}:rejected`;
+                        const busy = approving || rejecting;
+                        return (
+                          <tr key={proof.id} className="hover:bg-slate-800/30">
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-slate-100">{proof.senderName}</div>
+                              <div className="text-[11px] text-slate-400 truncate max-w-[200px]">
+                                {proof.ownerEmail || `${proof.ownerUid.slice(0, 10)}…`}
+                              </div>
+                              {proof.note && (
+                                <div className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                                  {proof.note}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-[#5FF7CE] whitespace-nowrap">
+                              {proof.reference}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="text-slate-100 font-medium">
+                                ₦{proof.amountNgn.toLocaleString()}
+                              </div>
+                              <div className="text-[11px] text-slate-400">{proof.bankName}</div>
+                            </td>
+                            <td className="py-3 px-4 text-[11px] text-slate-400 whitespace-nowrap">
+                              {proof.submittedAt ? new Date(proof.submittedAt).toLocaleString() : '—'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`font-semibold capitalize ${
+                                  proof.status === 'approved'
+                                    ? 'text-emerald-300'
+                                    : proof.status === 'rejected'
+                                      ? 'text-rose-300'
+                                      : 'text-amber-300'
+                                }`}
+                              >
+                                {proof.status}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {proof.status === 'pending' && onReviewPaymentProof ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleReviewProof(proof, 'approved')}
+                                    className="min-h-[30px] px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-950/35 hover:bg-emerald-900/40 text-[11px] font-semibold text-emerald-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>{approving ? 'Approving...' : 'Approve (30d)'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleReviewProof(proof, 'rejected')}
+                                    className="min-h-[30px] px-2.5 py-1 rounded-lg border border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 text-[11px] font-semibold text-rose-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <XCircle className="w-3 h-3" />
+                                    <span>{rejecting ? 'Rejecting...' : 'Reject'}</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-500">
+                                  {proof.reviewedAt
+                                    ? `Reviewed ${new Date(proof.reviewedAt).toLocaleDateString()}`
+                                    : 'Saved'}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </>
       ) : null}
     </div>

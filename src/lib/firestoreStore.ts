@@ -2,7 +2,9 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   onSnapshot,
@@ -11,6 +13,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -28,6 +31,8 @@ import type {
   GroupConfig,
   PendingWhatsAppEvent,
   PersonalityStyle,
+  PaymentProofDoc,
+  PaymentProofStatus,
   ReplyRule,
   ResponseLength,
   VaultItem,
@@ -742,6 +747,34 @@ function sanitizeAdvancedConfigPayload(
   };
 }
 
+export function isTransientOfflineError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code).toLowerCase() : '';
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('document from cache') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
+async function getDocResilient(ref: DocumentReference) {
+  try {
+    return await getDoc(ref);
+  } catch (err) {
+    if (!isTransientOfflineError(err)) throw err;
+    await enableNetwork(db).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 650));
+    try {
+      return await getDoc(ref);
+    } catch (retryErr) {
+      if (!isTransientOfflineError(retryErr)) throw retryErr;
+      return await getDocFromCache(ref);
+    }
+  }
+}
+
 export async function ensureUserDocuments(
   uid: string,
   email: string,
@@ -759,7 +792,7 @@ export async function ensureUserDocuments(
 
     try {
       const userRef = doc(db, 'users', uid);
-      const userSnap = await getDoc(userRef);
+      const userSnap = await getDocResilient(userRef);
       const cleanEmail = truncateUtf8(email.trim() || `${uid}@user.local`, 254);
       const safeEmail = cleanEmail.length >= 3 ? cleanEmail : `${uid.slice(0, 12)}@user.local`;
       const safeName = truncateUtf8(displayName.trim() || 'User', 80) || 'User';
@@ -795,7 +828,7 @@ export async function ensureUserDocuments(
 
     try {
       const settingsRef = doc(db, 'users', uid, 'settings', 'bot');
-      const settingsSnap = await getDoc(settingsRef);
+      const settingsSnap = await getDocResilient(settingsRef);
       if (!settingsSnap.exists()) {
         await setDoc(settingsRef, sanitizeBotConfigPayload(uid, createDefaultBotConfig()));
       } else {
@@ -817,7 +850,7 @@ export async function ensureUserDocuments(
 
     try {
       const advRef = doc(db, 'users', uid, 'settings', 'advanced');
-      const advSnap = await getDoc(advRef);
+      const advSnap = await getDocResilient(advRef);
       if (!advSnap.exists()) {
         await setDoc(advRef, sanitizeAdvancedConfigPayload(uid, createDefaultAdvancedConfig()));
       } else {
@@ -1937,5 +1970,142 @@ export async function clearVaultDocs(uid: string): Promise<void> {
     await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function submitPaymentProofDoc(
+  uid: string,
+  ownerEmail: string | null | undefined,
+  payload: {
+    senderName: string;
+    reference: string;
+    amountNgn?: number;
+    bankName?: string;
+    note?: string;
+  }
+): Promise<PaymentProofDoc> {
+  const proofId = `proof_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `paymentProofs/${proofId}`;
+  const submittedAt = new Date().toISOString();
+  const senderName = truncateUtf8(payload.senderName.trim(), 80);
+  const reference = truncateUtf8(payload.reference.trim(), 80);
+  if (senderName.length < 2) {
+    throw new Error('Sender name must be at least 2 characters.');
+  }
+  if (reference.length < 4) {
+    throw new Error('Payment reference must be at least 4 characters.');
+  }
+  const amountNgn =
+    typeof payload.amountNgn === 'number' && Number.isFinite(payload.amountNgn) && payload.amountNgn > 0
+      ? Math.min(1000000, Math.round(payload.amountNgn))
+      : 1600;
+  const bankName = truncateUtf8((payload.bankName || 'Moniepoint / OPay').trim(), 80);
+  const cleanNote = payload.note?.trim() ? truncateUtf8(payload.note.trim(), 240) : undefined;
+  const cleanEmail = ownerEmail?.trim() ? truncateUtf8(ownerEmail.trim().toLowerCase(), 254) : undefined;
+
+  const docData: Record<string, unknown> = {
+    ownerUid: uid,
+    senderName,
+    reference,
+    amountNgn,
+    bankName,
+    status: 'pending',
+    submittedAt,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanEmail) docData.ownerEmail = cleanEmail;
+  if (cleanNote) docData.note = cleanNote;
+
+  try {
+    await setDoc(doc(db, 'paymentProofs', proofId), docData);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+    throw err;
+  }
+
+  return {
+    id: proofId,
+    ownerUid: uid,
+    ...(cleanEmail ? { ownerEmail: cleanEmail } : {}),
+    senderName,
+    reference,
+    amountNgn,
+    bankName,
+    ...(cleanNote ? { note: cleanNote } : {}),
+    status: 'pending',
+    submittedAt,
+  };
+}
+
+function mapPaymentProofDoc(id: string, data: Record<string, unknown>): PaymentProofDoc {
+  return {
+    id,
+    ownerUid: String(data.ownerUid || ''),
+    ownerEmail: typeof data.ownerEmail === 'string' ? data.ownerEmail : undefined,
+    senderName: String(data.senderName || ''),
+    reference: String(data.reference || ''),
+    amountNgn: typeof data.amountNgn === 'number' ? data.amountNgn : 1600,
+    bankName: String(data.bankName || 'Moniepoint / OPay'),
+    note: typeof data.note === 'string' ? data.note : undefined,
+    status:
+      data.status === 'approved' || data.status === 'rejected'
+        ? (data.status as PaymentProofStatus)
+        : 'pending',
+    submittedAt: String(data.submittedAt || ''),
+    reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : undefined,
+    reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+  };
+}
+
+export async function fetchUserPaymentProofs(uid: string): Promise<PaymentProofDoc[]> {
+  const path = 'paymentProofs';
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'paymentProofs'), where('ownerUid', '==', uid), limit(100))
+    );
+    return snap.docs
+      .map((d) => mapPaymentProofDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function fetchAllPaymentProofsForAdmin(): Promise<PaymentProofDoc[]> {
+  const path = 'paymentProofs';
+  try {
+    const snap = await getDocs(query(collection(db, 'paymentProofs'), limit(200)));
+    return snap.docs
+      .map((d) => mapPaymentProofDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => {
+        if (a.status === 'pending' && b.status !== 'pending') return -1;
+        if (b.status === 'pending' && a.status !== 'pending') return 1;
+        return b.submittedAt.localeCompare(a.submittedAt);
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function reviewPaymentProofDoc(
+  proofId: string,
+  status: 'approved' | 'rejected',
+  adminEmail: string
+): Promise<void> {
+  if (!isValidDocId(proofId)) return;
+  const path = `paymentProofs/${proofId}`;
+  try {
+    await updateDoc(doc(db, 'paymentProofs', proofId), {
+      status,
+      reviewedAt: new Date().toISOString(),
+      reviewedBy: truncateUtf8(adminEmail.trim().toLowerCase(), 254),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    throw err;
   }
 }

@@ -103,7 +103,7 @@ const STATUS_EMOJIS: Array<{ value: string; label: string }> = [
 ];
 
 const PERSONALITY_OPTIONS: Array<{ value: PersonalityStyle; label: string; desc: string }> = [
-  { value: 'professional', label: 'Professional', desc: 'Polite, concise & business-ready' },
+  { value: 'professional', label: 'Professional', desc: 'Polite, concise & well-structured' },
   { value: 'friendly', label: 'Friendly', desc: 'Warm, approachable & helpful' },
   { value: 'funny', label: 'Funny', desc: 'Playful wit & light banter' },
   { value: 'sarcastic', label: 'Sarcastic', desc: 'Sharp dry humor (never hostile)' },

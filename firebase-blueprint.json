@@ -332,6 +332,37 @@
         "timestamp",
         "createdAt"
       ]
+    },
+    "PaymentProof": {
+      "title": "PaymentProof",
+      "description": "Permanent non-expiring bank transfer payment proof submitted for Premium auto-reply verification.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 254 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "amountNgn": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "reviewedBy": { "type": "string", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "senderName",
+        "reference",
+        "amountNgn",
+        "bankName",
+        "status",
+        "submittedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -366,6 +397,10 @@
     "/users/{userId}/vault/{itemId}": {
       "schema": { "$ref": "#/entities/VaultItem" },
       "description": "User's recovered deleted messages, View-Once captures, and saved media metadata."
+    },
+    "/paymentProofs/{proofId}": {
+      "schema": { "$ref": "#/entities/PaymentProof" },
+      "description": "Permanent non-expiring payment proofs submitted by users and reviewed exclusively by verified admins."
     }
   }
 }

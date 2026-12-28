@@ -27,6 +27,7 @@ import {
   Phone,
   PhoneOff,
   PhoneCall,
+  Crown,
 } from 'lucide-react';
 import type {
   ActivityLogEntry,
@@ -511,6 +512,32 @@ export default function HomeView({
 
   return (
     <div className="space-y-6 min-w-0">
+      {telemetry?.premium && !telemetry.premium.hasAccess && (
+        <div className="rounded-2xl border border-amber-500/35 bg-amber-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+          <div className="flex items-start gap-3 min-w-0">
+            <Crown className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-semibold text-white">
+                {telemetry.premium.status === 'pending_review'
+                  ? 'Premium Payment Pending Verification'
+                  : `Auto-Reply Locked — ₦${telemetry.premium.priceNgn.toLocaleString()}/month`}
+              </p>
+              <p className="text-xs text-amber-100/85">
+                {telemetry.premium.status === 'pending_review'
+                  ? 'Your transfer reference is awaiting admin approval. Auto-reply turns on automatically once confirmed.'
+                  : `Pay to ${telemetry.premium.accountNumber} (${telemetry.premium.bankName || 'Moniepoint / OPay'} — ${telemetry.premium.accountName}) and submit proof in Settings to unlock auto-reply.`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('connect')}
+            className="min-h-[38px] px-4 py-2 rounded-xl bg-amber-300 hover:bg-amber-200 text-[#05080F] text-xs font-bold shrink-0 cursor-pointer"
+          >
+            {telemetry.premium.status === 'pending_review' ? 'View Status' : 'Activate Plan'}
+          </button>
+        </div>
+      )}
       {/* 3-Step Setup Guide when WhatsApp isn't linked yet */}
       {!isLinked && (
         <div className="deck-panel-accent rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
