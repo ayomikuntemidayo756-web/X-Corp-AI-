@@ -43,7 +43,7 @@ export default function AuthGate() {
     let active = true;
     getRedirectResult(auth).catch((err) => {
       if (!active) return;
-      setError(mapAuthError(err, 'signin'));
+      setError(mapAuthError(err));
     });
     return () => {
       active = false;
@@ -58,7 +58,7 @@ export default function AuthGate() {
       const provider = createGoogleProvider(email.trim() || null);
       await signInWithRedirect(auth, provider);
     } catch (err) {
-      setError(mapAuthError(err, 'signin'));
+      setError(mapAuthError(err));
       setSubmitting(false);
     }
   }
@@ -79,14 +79,14 @@ export default function AuthGate() {
           await signInWithRedirect(auth, provider);
           return;
         } catch (redirectErr) {
-          setError(mapAuthError(redirectErr, 'signin'));
+          setError(mapAuthError(redirectErr));
           return;
         }
       }
       if (isPopupBlockedOrCancelledError(err)) {
         setShowPopupFallback(true);
       }
-      setError(mapAuthError(err, 'signin'));
+      setError(mapAuthError(err));
     } finally {
       setSubmitting(false);
     }

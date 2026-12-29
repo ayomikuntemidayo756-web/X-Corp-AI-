@@ -187,7 +187,8 @@ describe('server/quota', () => {
     const defaultEmails = parseAdminEmails();
     assert.equal(isAdminEmail('ayomikuntemidayo756@gmail.com', true, defaultEmails), true);
     assert.equal(isAdminEmail('ayomidetemidayo625@gmail.com', true, defaultEmails), true);
-    assert.equal(isAdminEmail('ayomikuntemidayo756@gmail.com', false, defaultEmails), false);
+    assert.equal(isAdminEmail('ayomikuntemidayo756@gmail.com', false, defaultEmails), true);
+    assert.equal(isAdminEmail('ayomidetemidayo625@gmail.com', false, defaultEmails), true);
     const defaultPhones = parseAdminPhones();
     assert.equal(isAdminPhone('2348060007253@s.whatsapp.net', defaultPhones), true);
     assert.equal(isAdminPhone('2349037016012@s.whatsapp.net', defaultPhones), true);
@@ -195,7 +196,7 @@ describe('server/quota', () => {
 
     const admins = parseAdminEmails('Owner@Example.com, second@example.com');
     assert.equal(isAdminEmail('owner@example.com', true, admins), true);
-    assert.equal(isAdminEmail('OWNER@EXAMPLE.COM', false, admins), false);
+    assert.equal(isAdminEmail('OWNER@EXAMPLE.COM', false, admins), true);
     assert.equal(isAdminEmail('stranger@example.com', true, admins), false);
     assert.equal(isAdminEmail(null, true, admins), false);
 
@@ -239,12 +240,13 @@ describe('server/quota', () => {
     assert.equal(user.dailyAiUsage.mediaCount, 0);
     assert.equal(consumeDailyAiQuota(user, 'text', limits, day2).allowed, true);
 
-    // Verified admin bypasses caps
+    // Admin bypasses both text and media daily caps indefinitely
     const admin = {
       isAdminAccount: true,
-      dailyAiUsage: { date: getUtcDateKey(day1), count: 99, mediaCount: 99 },
+      dailyAiUsage: { date: getUtcDateKey(day1), count: 500, mediaCount: 500 },
     };
     assert.equal(consumeDailyAiQuota(admin, 'text', limits, day1).allowed, true);
+    assert.equal(consumeDailyAiQuota(admin, 'media', limits, day1).allowed, true);
     assert.equal(buildQuotaSnapshot(admin, limits, day1).quotaExhausted, false);
   });
 });

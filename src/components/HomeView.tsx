@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Power,
   ChevronRight,
@@ -59,6 +60,7 @@ interface HomeViewProps {
   activeGamesCount?: number;
   advancedConfig?: BotAdvancedConfig;
   isCallsBlocked?: boolean;
+  isAdmin?: boolean;
   onUpdateConfig: (patch: Partial<BotConfig>) => Promise<void>;
   onToggleCallBlocking?: (blocked?: boolean) => Promise<unknown>;
   onUpdateAdvancedConfig?: (patch: Partial<BotAdvancedConfig>) => Promise<void>;
@@ -165,6 +167,7 @@ export default function HomeView({
   activeGamesCount = 0,
   advancedConfig,
   isCallsBlocked,
+  isAdmin = false,
   onUpdateConfig,
   onToggleCallBlocking,
   onUpdateAdvancedConfig,
@@ -252,8 +255,9 @@ export default function HomeView({
 
   const quota = telemetry?.quota;
   const aiHealth = telemetry?.aiHealth;
+  const quotaIsAdmin = Boolean(isAdmin || quota?.isAdmin);
   const quotaPct =
-    quota && !quota.isAdmin && quota.limitToday > 0
+    quota && !quotaIsAdmin && quota.limitToday > 0
       ? Math.min(100, Math.round((quota.usedToday / quota.limitToday) * 100))
       : 0;
 
@@ -507,12 +511,51 @@ export default function HomeView({
     return base.slice(0, 25);
   }, [logs, logFilter]);
 
+  // Track which log IDs have already been displayed so newly arriving WhatsApp events animate in immediately
+  const seenLogIdsRef = useRef<Set<string> | null>(null);
+  const newLogIds = useMemo(() => {
+    if (seenLogIdsRef.current === null) {
+      return new Set<string>();
+    }
+    const fresh = new Set<string>();
+    for (const entry of logs) {
+      if (!seenLogIdsRef.current.has(entry.id)) {
+        fresh.add(entry.id);
+      }
+    }
+    return fresh;
+  }, [logs]);
+
+  useEffect(() => {
+    if (seenLogIdsRef.current === null) {
+      seenLogIdsRef.current = new Set(logs.map((entry) => entry.id));
+      return;
+    }
+    for (const entry of logs) {
+      seenLogIdsRef.current.add(entry.id);
+    }
+    if (seenLogIdsRef.current.size > 300) {
+      seenLogIdsRef.current = new Set(logs.map((entry) => entry.id));
+    }
+  }, [logs]);
+
+  const receivedCount = telemetry?.totalMessagesReceived ?? logs.length;
+  const answeredCount = telemetry?.totalMessagesAnswered ?? repliedLogs.length;
+  const gifsSentCount = telemetry?.totalReactionGifsSent ?? 0;
+  const approvedContactsLabel = config.enforceServerAllowlist
+    ? `${activeContacts.length} VIP`
+    : String(activeContacts.length);
+  const avgLatencyLabel = avgLatency > 0 ? `${avgLatency} ms` : '—';
+
   const recentErrors = telemetry?.recentErrors ?? [];
   const selectedGroup = groups.find((g) => g.id === selectedGroupId);
 
+  const effectiveIsAdmin = Boolean(isAdmin || telemetry?.premium?.isAdmin || telemetry?.quota?.isAdmin);
+
   return (
+    <MotionConfig reducedMotion="user">
     <div className="space-y-6 min-w-0">
-      {telemetry?.premium && !telemetry.premium.hasAccess && !telemetry.premium.isAdmin && !telemetry.quota?.isAdmin && (
+      {telemetry?.premium && !telemetry.premium.hasAccess && !effectiveIsAdmin && (
         <div className="rounded-2xl border border-amber-500/35 bg-amber-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
           <div className="flex items-start gap-3 min-w-0">
             <Crown className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
@@ -829,72 +872,90 @@ export default function HomeView({
 
           {/* 6 Real Telemetry Counters */}
           <div className="grid grid-cols-2 sm:grid-cols-3 pt-4 border-t border-slate-800/80 gap-4 min-w-0">
-            <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Messages Received</p>
-              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {telemetry?.totalMessagesReceived ?? logs.length}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Messages Answered</p>
-              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {telemetry?.totalMessagesAnswered ?? repliedLogs.length}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Reaction GIFs Sent</p>
-              <p className="text-lg sm:text-xl font-bold text-[#5FF7CE] font-mono tabular-nums mt-0.5 truncate">
-                {telemetry?.totalReactionGifsSent ?? 0}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Active Groups</p>
-              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {activeGroupsCount}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Approved Contacts</p>
-              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {config.enforceServerAllowlist ? `${activeContacts.length} VIP` : activeContacts.length}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-400 truncate">Avg Reply Speed</p>
-              <p className="text-lg sm:text-xl font-bold text-white font-mono tabular-nums mt-0.5 truncate">
-                {avgLatency > 0 ? `${avgLatency} ms` : '—'}
-              </p>
-            </div>
+            {[
+              { key: 'received', label: 'Messages Received', value: receivedCount, accent: false },
+              { key: 'answered', label: 'Messages Answered', value: answeredCount, accent: false },
+              { key: 'gifs', label: 'Reaction GIFs Sent', value: gifsSentCount, accent: true },
+              { key: 'groups', label: 'Active Groups', value: activeGroupsCount, accent: false },
+              { key: 'contacts', label: 'Approved Contacts', value: approvedContactsLabel, accent: false },
+              { key: 'latency', label: 'Avg Reply Speed', value: avgLatencyLabel, accent: false },
+            ].map((metric, idx) => (
+              <motion.div
+                key={metric.key}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.32,
+                  delay: idx * 0.04,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="min-w-0"
+              >
+                <p className="text-xs text-slate-400 truncate">{metric.label}</p>
+                <motion.p
+                  key={`${metric.key}-${metric.value}`}
+                  initial={{ opacity: 0.25, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                  className={`text-lg sm:text-xl font-bold font-mono tabular-nums mt-0.5 truncate ${
+                    metric.accent ? 'text-[#5FF7CE]' : 'text-white'
+                  }`}
+                >
+                  {metric.value}
+                </motion.p>
+              </motion.div>
+            ))}
           </div>
 
           {/* Daily AI Quota & Smart Fallback Summary */}
           {quota && (
-            <div className="pt-3 border-t border-slate-800/80 space-y-2 min-w-0">
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="pt-3 border-t border-slate-800/80 space-y-2 min-w-0"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-slate-300 font-medium">
                   Daily AI Quota
-                  {quota.isAdmin ? (
-                    <span className="ml-2 text-[#5FF7CE] font-semibold">Admin · Unlimited</span>
+                  {quotaIsAdmin ? (
+                    <motion.span
+                      key={`admin-quota-${quota.usedToday}-${quota.mediaUsedToday}`}
+                      initial={{ opacity: 0.35 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.25 }}
+                      className="ml-2 text-[#5FF7CE] font-semibold"
+                    >
+                      Admin · Unlimited ({quota.usedToday} text · {quota.mediaUsedToday} media today)
+                    </motion.span>
                   ) : (
-                    <span className="ml-2 text-slate-400 font-mono tabular-nums">
+                    <motion.span
+                      key={`user-quota-${quota.usedToday}-${quota.mediaUsedToday}`}
+                      initial={{ opacity: 0.35 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.25 }}
+                      className="ml-2 text-slate-400 font-mono tabular-nums"
+                    >
                       {quota.usedToday}/{quota.limitToday} text · {quota.mediaUsedToday}/{quota.mediaLimitToday} media
-                    </span>
+                    </motion.span>
                   )}
                 </span>
                 {aiHealth?.quotaPressureActive ? (
                   <span className="text-[11px] font-medium text-amber-300">
                     Concise fallback active
                   </span>
+                ) : quotaIsAdmin ? (
+                  <span className="text-[11px] text-[#5FF7CE]/80">No daily limit</span>
                 ) : (
                   <span className="text-[11px] text-slate-400">
                     Resets {quota.resetsAtUtc.slice(11, 16)} UTC
                   </span>
                 )}
               </div>
-              {!quota.isAdmin && (
+              {!quotaIsAdmin && (
                 <div className="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all ${
+                    className={`h-full rounded-full transition-all duration-500 ease-out ${
                       quota.quotaExhausted
                         ? 'bg-rose-400'
                         : quotaPct >= 80
@@ -905,7 +966,7 @@ export default function HomeView({
                   />
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
         </div>
 
@@ -1773,58 +1834,103 @@ export default function HomeView({
           </div>
         </div>
 
-        <div className="divide-y divide-slate-800/70 max-h-[420px] overflow-y-auto">
-          {filteredLogs.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">
-              No automation logs recorded yet for this filter.
-            </div>
-          ) : (
-            filteredLogs.map((entry) => (
-              <div key={entry.id} className="p-3.5 sm:px-5 sm:py-3.5 space-y-1.5 min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <span className="font-semibold text-white truncate max-w-[200px]">
-                      {entry.contact}
-                    </span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span
-                      className={`font-medium capitalize ${
-                        entry.status === 'replied'
-                          ? 'text-emerald-300'
-                          : entry.status === 'error'
-                            ? 'text-red-300'
-                            : entry.status === 'blocked'
-                              ? 'text-amber-300'
-                              : 'text-slate-400'
-                      }`}
-                    >
-                      {entry.status}
-                    </span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className="font-mono text-[11px] text-slate-400">{entry.engine}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                    {entry.latencyMs > 0 && <span>{entry.latencyMs} ms</span>}
-                    <span>{formatTime(entry.timestamp)}</span>
-                  </div>
-                </div>
+        <div className="divide-y divide-slate-800/70 max-h-[420px] overflow-y-auto overflow-x-hidden">
+          <AnimatePresence initial={true}>
+            {filteredLogs.length === 0 ? (
+              <motion.div
+                key={`empty-${logFilter}`}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.22 }}
+                className="p-8 text-center text-xs text-slate-400"
+              >
+                No automation logs recorded yet for this filter.
+              </motion.div>
+            ) : (
+              filteredLogs.map((entry, index) => {
+                const isIncomingNew = newLogIds.has(entry.id);
+                return (
+                  <motion.div
+                    key={entry.id}
+                    layout="position"
+                    initial={
+                      isIncomingNew
+                        ? { opacity: 0, y: -10, backgroundColor: 'rgba(95, 247, 206, 0.08)' }
+                        : { opacity: 0, y: 6 }
+                    }
+                    animate={{
+                      opacity: 1,
+                      y: 0,
+                      backgroundColor: 'rgba(95, 247, 206, 0)',
+                    }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{
+                      opacity: {
+                        duration: isIncomingNew ? 0.34 : 0.26,
+                        delay: isIncomingNew ? 0 : Math.min(index * 0.02, 0.16),
+                        ease: [0.22, 1, 0.36, 1],
+                      },
+                      y: {
+                        duration: isIncomingNew ? 0.34 : 0.26,
+                        delay: isIncomingNew ? 0 : Math.min(index * 0.02, 0.16),
+                        ease: [0.22, 1, 0.36, 1],
+                      },
+                      backgroundColor: {
+                        duration: 0.9,
+                        ease: 'easeOut',
+                      },
+                      layout: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+                    }}
+                    className="p-3.5 sm:px-5 sm:py-3.5 space-y-1.5 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-semibold text-white truncate max-w-[200px]">
+                          {entry.contact}
+                        </span>
+                        <span className="text-slate-600" aria-hidden="true">·</span>
+                        <span
+                          className={`font-medium capitalize ${
+                            entry.status === 'replied'
+                              ? 'text-emerald-300'
+                              : entry.status === 'error'
+                                ? 'text-red-300'
+                                : entry.status === 'blocked'
+                                  ? 'text-amber-300'
+                                  : 'text-slate-400'
+                          }`}
+                        >
+                          {entry.status}
+                        </span>
+                        <span className="text-slate-600" aria-hidden="true">·</span>
+                        <span className="font-mono text-[11px] text-slate-400">{entry.engine}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                        {entry.latencyMs > 0 && <span>{entry.latencyMs} ms</span>}
+                        <span>{formatTime(entry.timestamp)}</span>
+                      </div>
+                    </div>
 
-                <p className="text-xs text-slate-300 break-words [overflow-wrap:anywhere]">
-                  <span className="text-slate-500">In:</span> {entry.incomingMessage}
-                </p>
-                {entry.reply && (
-                  <p className="text-xs text-[#5FF7CE]/90 break-words [overflow-wrap:anywhere]">
-                    <span className="text-slate-500">Out:</span> {entry.reply}
-                  </p>
-                )}
-                {entry.reason && (
-                  <p className="text-[11px] text-slate-500">{entry.reason}</p>
-                )}
-              </div>
-            ))
-          )}
+                    <p className="text-xs text-slate-300 break-words [overflow-wrap:anywhere]">
+                      <span className="text-slate-500">In:</span> {entry.incomingMessage}
+                    </p>
+                    {entry.reply && (
+                      <p className="text-xs text-[#5FF7CE]/90 break-words [overflow-wrap:anywhere]">
+                        <span className="text-slate-500">Out:</span> {entry.reply}
+                      </p>
+                    )}
+                    {entry.reason && (
+                      <p className="text-[11px] text-slate-500">{entry.reason}</p>
+                    )}
+                  </motion.div>
+                );
+              })
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </div>
+    </MotionConfig>
   );
 }

@@ -32,40 +32,28 @@ export function isPopupBlockedOrCancelledError(err: unknown): boolean {
   );
 }
 
-export function isUnauthorizedDomainError(err: unknown): boolean {
-  const code = (err as { code?: string })?.code ?? '';
-  return code === 'auth/unauthorized-domain';
-}
-
-export function mapAuthError(err: unknown, context: 'signin' | 'verify' = 'signin'): string {
+export function mapAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code ?? '';
   const hostname = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
   switch (code) {
     case 'auth/email-already-in-use':
-      return context === 'verify'
-        ? 'That Google email already has its own account. Tap "Sign Out & Use Google" to sign in directly with Google.'
-        : 'An account with this email already exists. Switch to Sign In instead.';
-    case 'auth/credential-already-in-use':
-    case 'auth/provider-already-linked':
-      return 'That Google account is already linked. Tap "Sign Out & Use Google" to sign in directly with Google.';
+      return 'An account with this email already exists. Switch to Sign In instead.';
     case 'auth/account-exists-with-different-credential':
-      return 'This email already uses a password account. Sign in with your email and password, then verify inside the dashboard.';
+      return 'This email already uses an email/password account. Sign in with your email and password.';
     case 'auth/unauthorized-domain':
-      return `Google sign-in is not enabled for "${hostname}" yet. Add "${hostname}" in Firebase Console → Authentication → Settings → Authorized domains, or use Send Email Link.`;
+      return `Google sign-in is not authorized on "${hostname}". Sign in with your email and password or add "${hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`;
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return isRunningInIframe()
-        ? 'Google sign-in popup closed before finishing. Allow popups or tap "Open in Full Tab" and try again.'
-        : 'Google sign-in popup closed before finishing. Try again or tap "Try Google Redirect".';
+        ? 'Google sign-in popup closed before finishing. Allow popups, open in a full tab, or sign in with email and password.'
+        : 'Google sign-in popup closed before finishing. Try again, use Google Redirect, or sign in with email and password.';
     case 'auth/popup-blocked':
       return isRunningInIframe()
         ? 'Your browser blocked the Google popup inside this preview frame. Allow popups or tap "Open in Full Tab".'
         : 'Your browser blocked the Google popup. Allow popups or tap "Try Google Redirect".';
     case 'auth/operation-not-supported-in-this-environment':
-      return 'Popup sign-in is unsupported in this browser view. Open this page in Chrome/Safari or use Send Email Link.';
-    case 'auth/requires-recent-login':
-      return 'Please sign out and sign back in with "Continue with Google" to refresh your session.';
+      return 'Popup sign-in is unsupported in this browser view. Open in Chrome/Safari or sign in with email and password.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/weak-password':

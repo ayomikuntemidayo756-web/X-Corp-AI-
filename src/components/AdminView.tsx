@@ -437,11 +437,11 @@ export default function AdminView({
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-100">
                             {acc.usedToday}
-                            {!acc.isAdmin ? `/${data.dailyAiLimit}` : ''}
+                            {acc.isAdmin ? '/∞' : `/${data.dailyAiLimit}`}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
                             {acc.mediaUsedToday}
-                            {!acc.isAdmin ? `/${data.dailyMediaLimit}` : ''}
+                            {acc.isAdmin ? '/∞' : `/${data.dailyMediaLimit}`}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
                             {acc.totalAnswered}
@@ -473,7 +473,7 @@ export default function AdminView({
                                     <span>{revoking ? 'Revoking...' : 'Revoke'}</span>
                                   </button>
                                 )}
-                              {onResetQuota && acc.accountKey && (
+                              {!acc.isAdmin && onResetQuota && acc.accountKey && (
                                 <button
                                   type="button"
                                   disabled={!canReset || rowBusy}

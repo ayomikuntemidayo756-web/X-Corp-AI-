@@ -60,6 +60,7 @@ interface ConnectViewProps {
     note?: string;
   }) => Promise<PremiumStatusSnapshot>;
   paymentProofs?: PaymentProofDoc[];
+  isAdmin?: boolean;
 }
 
 const AI_VOICE_CHOICES: ReadonlyArray<{
@@ -96,6 +97,7 @@ export default function ConnectView({
   onSaveVoiceMode,
   onSubmitPremiumClaim,
   paymentProofs,
+  isAdmin = false,
 }: ConnectViewProps) {
   const [phoneInput, setPhoneInput] = useState(() => {
     try {
@@ -317,7 +319,7 @@ export default function ConnectView({
 
   return (
     <div className="space-y-6 min-w-0">
-      {onSubmitPremiumClaim && !waStatus.telemetry?.premium?.isAdmin && !waStatus.telemetry?.quota?.isAdmin && (
+      {onSubmitPremiumClaim && !isAdmin && !waStatus.telemetry?.premium?.isAdmin && !waStatus.telemetry?.quota?.isAdmin && (
         <PremiumCard
           premium={waStatus.telemetry?.premium}
           onSubmitClaim={onSubmitPremiumClaim}

@@ -238,10 +238,9 @@ const audioAi = new GoogleGenAI({
 
 const baileyLogger = pino({ level: 'error' });
 
-const ADMIN_EMAILS = new Set<string>([
-  ...DEFAULT_ADMIN_EMAILS.map((e) => e.trim().toLowerCase()),
-  ...parseAdminEmails(process.env.ADMIN_EMAILS),
-]);
+const ADMIN_EMAILS = new Set<string>(
+  DEFAULT_ADMIN_EMAILS.map((e) => e.trim().toLowerCase())
+);
 const ADMIN_PHONES = new Set<string>([
   ...DEFAULT_ADMIN_PHONES,
   ...parseAdminPhones(process.env.ADMIN_PHONES),
@@ -261,7 +260,11 @@ function isAdminWhatsAppPhone(phoneOrJid: string | undefined | null): boolean {
 
 function isRuntimeAdminExempt(runtime: UserBotRuntime): boolean {
   const verifiedWaPhone = runtime.status === 'connected' ? runtime.phoneNumber : null;
-  return Boolean(runtime.isAdminAccount || isAdminWhatsAppPhone(verifiedWaPhone));
+  return Boolean(
+    runtime.isAdminAccount ||
+      isAdminEmail(runtime.accountEmail, true) ||
+      isAdminWhatsAppPhone(verifiedWaPhone)
+  );
 }
 
 function recordOwnerReplyAndCancelPending(
@@ -9438,6 +9441,7 @@ function loadRuntimeCache(runtime: UserBotRuntime): void {
     }
     if (typeof parsed.accountEmail === 'string' && parsed.accountEmail.includes('@')) {
       runtime.accountEmail = parsed.accountEmail.trim().toLowerCase();
+      runtime.isAdminAccount = isAdminEmail(runtime.accountEmail, true);
     }
     if (Array.isArray(parsed.leaderboard)) {
       loadLeaderboardForUid(runtime.uid, parsed.leaderboard);
@@ -12313,7 +12317,13 @@ function consumeDailyAiQuota(
   runtime: UserBotRuntime,
   kind: 'text' | 'media' = 'text'
 ) {
-  const result = consumeDailyAiQuotaFromState(runtime, kind, DAILY_LIMITS);
+  const adminExempt = isRuntimeAdminExempt(runtime);
+  const target = {
+    isAdminAccount: adminExempt,
+    dailyAiUsage: runtime.dailyAiUsage,
+  };
+  const result = consumeDailyAiQuotaFromState(target, kind, DAILY_LIMITS);
+  runtime.dailyAiUsage = target.dailyAiUsage;
   if (result.allowed) {
     saveRuntimeCache(runtime);
   }
@@ -12321,7 +12331,14 @@ function consumeDailyAiQuota(
 }
 
 function buildQuotaSnapshot(runtime: UserBotRuntime) {
-  return buildQuotaSnapshotFromState(runtime, DAILY_LIMITS);
+  const adminExempt = isRuntimeAdminExempt(runtime);
+  const target = {
+    isAdminAccount: adminExempt,
+    dailyAiUsage: runtime.dailyAiUsage,
+  };
+  const snap = buildQuotaSnapshotFromState(target, DAILY_LIMITS);
+  runtime.dailyAiUsage = target.dailyAiUsage;
+  return snap;
 }
 
 async function requireFirebaseAuth(
@@ -12354,13 +12371,15 @@ async function requireFirebaseAuth(
     res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
     return null;
   }
-  const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
-  const uidLimit = isMutation ? 80 : 280;
-  if (!consumeRateLimit(`uid:${uid}:${isMutation ? 'w' : 'r'}`, uidLimit)) {
-    res.status(429).json({ error: 'Rate limit exceeded. Please slow down briefly.' });
-    return null;
-  }
   const isAdmin = isAdminEmail(email, emailVerified);
+  if (!isAdmin) {
+    const isMutation = req.method !== 'GET' && req.method !== 'HEAD';
+    const uidLimit = isMutation ? 80 : 280;
+    if (!consumeRateLimit(`uid:${uid}:${isMutation ? 'w' : 'r'}`, uidLimit)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please slow down briefly.' });
+      return null;
+    }
+  }
   res.locals.authenticatedUid = uid;
   res.locals.authenticatedEmail = email;
   res.locals.isAdmin = isAdmin;
@@ -13728,6 +13747,7 @@ async function startServer(): Promise<void> {
         allowedHosts: true,
         hmr: false,
         ws: { server: httpServer },
+        forwardConsole: false,
       },
       appType: 'spa',
     });

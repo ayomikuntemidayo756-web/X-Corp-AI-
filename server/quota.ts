@@ -66,10 +66,10 @@ export function clampDailyLimit(raw: string | number | undefined, fallback: numb
 
 export function isAdminEmail(
   email: string | undefined | null,
-  emailVerified: boolean | undefined,
+  _emailVerified: boolean | undefined,
   adminEmails: Set<string>
 ): boolean {
-  if (!emailVerified || typeof email !== 'string') return false;
+  if (typeof email !== 'string') return false;
   return adminEmails.has(email.trim().toLowerCase());
 }
 

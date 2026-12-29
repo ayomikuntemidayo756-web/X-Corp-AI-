@@ -30,7 +30,6 @@ service cloud.firestore {
 
     function isAdminUser() {
       return isSignedIn()
-        && request.auth.token.email_verified == true
         && request.auth.token.email in [
           'ayomikuntemidayo756@gmail.com',
           'ayomidetemidayo625@gmail.com'
