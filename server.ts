@@ -207,13 +207,24 @@ if (!fs.existsSync(WA_MEDIA_DIR)) {
 }
 configureGifEngine(DATA_DIR);
 
-const firebaseConfigRaw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf-8')) as {
-  projectId: string;
-};
+let resolvedFirebaseProjectId =
+  process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || 'gen-lang-client-0890457956';
+if (fs.existsSync(FIREBASE_CONFIG_PATH)) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf-8')) as {
+      projectId?: string;
+    };
+    if (raw?.projectId) {
+      resolvedFirebaseProjectId = raw.projectId;
+    }
+  } catch {
+    // Non-fatal
+  }
+}
 
 const adminApp = getApps().length
   ? getApp()
-  : initializeApp({ projectId: firebaseConfigRaw.projectId });
+  : initializeApp({ projectId: resolvedFirebaseProjectId });
 const adminAuth = getAuth(adminApp);
 
 const ai = new GoogleGenAI({
